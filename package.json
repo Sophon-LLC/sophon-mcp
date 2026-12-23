@@ -1,0 +1,37 @@
+{
+  "name": "@sophon-llc/sophon-mcp",
+  "version": "1.0.0",
+  "description": "Zero-dependency MIT MCP server (stdio + Streamable HTTP) for local PDF redaction/metadata leak auditing and querying 16 open voice-agent benchmarks + 25 PDF/OOXML fidelity fixtures.",
+  "license": "MIT",
+  "type": "module",
+  "main": "src/index.mjs",
+  "bin": {
+    "sophon-mcp": "src/index.mjs"
+  },
+  "scripts": {
+    "start": "node src/index.mjs",
+    "start:http": "node src/index.mjs --http --port 3333",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "streamable-http",
+    "pdf-redaction",
+    "metadata-audit",
+    "ooxml",
+    "voice-agent",
+    "benchmarks",
+    "sophon",
+    "cue",
+    "cue-office"
+  ],
+  "homepage": "https://sophon-llc.github.io/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Sophon-LLC/sophon-mcp.git"
+  }
+}

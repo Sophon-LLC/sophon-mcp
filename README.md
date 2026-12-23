@@ -1,0 +1,60 @@
+# Sophon MCP (`sophon-mcp`)
+
+Zero-dependency, MIT-licensed **Model Context Protocol (MCP)** server supporting both **stdio** and **Streamable HTTP** transports.
+
+Built by [Sophon LLC](https://sophoninc.com/) ([Cue by Sophon](https://heycue.io/) · [Cue Office](https://cueoffice.ai/) · [PDF AI](https://sophoninc.com/pdf-ai)) so developers and AI assistants (Claude Code, Codex, Cursor, ChatGPT Apps / Business custom connectors, and MCP clients) can locally audit PDF redaction leaks & metadata hygiene and query open voice-agent & document fidelity benchmarks with **zero external uploads**.
+
+## Tools (4 Strictly Read-Only Tools)
+
+All tools declare explicit MCP safety annotations (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`).
+
+| Tool | Description |
+| :--- | :--- |
+| `audit_pdf_bytes_locally` | Inspect a PDF locally in memory for fake black-box redaction overlays, residual `/Info` & XMP metadata, incremental `%%EOF` save history, unflattened `/AcroForm` fields, optional content layers, and leaked canary strings (zero network uploads). |
+| `search_voice_agent_benchmarks` | Search and filter all 16 source-audited voice-agent, ASR, diarization, full-duplex, and spoken tool-use benchmarks ([Zenodo DOI `10.5281/zenodo.25570051`](https://doi.org/10.5281/zenodo.25570051)). |
+| `get_voice_benchmark_by_id` | Retrieve the full 9-axis rubric, license, and audit record for one voice-agent benchmark. |
+| `list_pdf_ooxml_fixtures` | Filter the 25 deterministic open-source PDF redaction & OOXML (`DOCX`/`XLSX`/`PPTX`) fidelity benchmark fixtures. |
+
+## Quick Start
+
+### 1. Local `stdio` Mode (Claude Desktop, Claude Code, Cursor, Codex)
+
+```bash
+git clone https://github.com/Sophon-LLC/sophon-mcp.git
+cd sophon-mcp
+npm test
+node src/index.mjs
+```
+
+Example MCP client config:
+
+```json
+{
+  "mcpServers": {
+    "sophon-mcp": {
+      "command": "node",
+      "args": ["/path/to/sophon-mcp/src/index.mjs"]
+    }
+  }
+}
+```
+
+### 2. Streamable HTTP Mode (ChatGPT Business / Claude Custom Connectors / Remote MCP)
+
+```bash
+node src/index.mjs --http --port 3333
+# Health check: GET http://127.0.0.1:3333/health
+# MCP endpoint: POST http://127.0.0.1:3333/mcp
+```
+
+> Security note: Over HTTP transport, `file_path` is strictly disabled; pass `pdf_base64` (capped at 5 MiB) for stateless, sandboxed in-memory inspection.
+
+## Related Open-Source Resources & Interactive Tools
+
+- **Zero-Upload Browser PDF Redaction Checker**: https://sophon-llc.github.io/office-pdf-local-fidelity-benchmark/ ([Hugging Face Space](https://huggingface.co/spaces/Sophon-LLC/pdf-redaction-leak-checker) · [Read the Docs](https://office-pdf-local-fidelity-benchmark.readthedocs.io/en/latest/))
+- **16 Open Voice-Agent Benchmarks Explorer**: https://sophon-llc.github.io/voice-agent-benchmark-landscape/ ([Hugging Face Space](https://huggingface.co/spaces/Sophon-LLC/voice-agent-benchmark-explorer) · [Zenodo DOI](https://doi.org/10.5281/zenodo.25570051))
+- **Sophon LLC Product Verification Hub**: https://sophon-llc.github.io/ · [Cue by Sophon](https://heycue.io/) (featured in [Google DeepMind Gemmaverse](https://deepmind.google/models/gemma/gemmaverse/cue-ai/)) · [Cue Office](https://cueoffice.ai/) · [PDF AI](https://sophoninc.com/pdf-ai)
+
+## License
+
+MIT — see [LICENSE](LICENSE). Bundled benchmark catalogs follow their MIT / CC0-1.0 upstream datasets.

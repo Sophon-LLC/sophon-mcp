@@ -1,0 +1,163 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { handleJsonRpc, TOOLS } from '../src/server.mjs';
+import { auditPdfBuffer } from '../src/pdf-audit.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ENTRY = path.resolve(__dirname, '../src/index.mjs');
+
+test('initialize and tools/list expose 4 read-only annotated tools', () => {
+  const init = handleJsonRpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
+  assert.equal(init.result.serverInfo.name, 'sophon-mcp');
+  const list = handleJsonRpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
+  assert.equal(list.result.tools.length, 4);
+  for (const t of list.result.tools) {
+    assert.ok(t.name.length <= 64);
+    assert.equal(t.annotations.readOnlyHint, true);
+    assert.equal(t.annotations.destructiveHint, false);
+  }
+  assert.equal(TOOLS.length, 4);
+});
+
+test('search_voice_agent_benchmarks returns all 16 benchmarks and filters accurately', () => {
+  const all = handleJsonRpc({
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'tools/call',
+    params: { name: 'search_voice_agent_benchmarks', arguments: {} },
+  });
+  assert.equal(all.result.structuredContent.total_catalog_benchmarks, 16);
+  assert.equal(all.result.structuredContent.matched, 16);
+
+  const filtered = handleJsonRpc({
+    jsonrpc: '2.0',
+    id: 4,
+    method: 'tools/call',
+    params: { name: 'search_voice_agent_benchmarks', arguments: { tool_use: 'yes' } },
+  });
+  assert.ok(filtered.result.structuredContent.matched >= 1);
+  assert.ok(filtered.result.structuredContent.benchmarks.every((b) => b.tool_use === 'yes'));
+});
+
+test('get_voice_benchmark_by_id fetches voiceagentbench and rejects unknown id', () => {
+  const ok = handleJsonRpc({
+    jsonrpc: '2.0',
+    id: 5,
+    method: 'tools/call',
+    params: { name: 'get_voice_benchmark_by_id', arguments: { id: 'voiceagentbench' } },
+  });
+  assert.equal(ok.result.structuredContent.benchmark.name, 'VoiceAgentBench');
+
+  const miss = handleJsonRpc({
+    jsonrpc: '2.0',
+    id: 6,
+    method: 'tools/call',
+    params: { name: 'get_voice_benchmark_by_id', arguments: { id: 'nonexistent-id' } },
+  });
+  assert.equal(miss.result.isError, true);
+});
+
+test('list_pdf_ooxml_fixtures returns 25 fixtures and filters pdf leak cases', () => {
+  const all = handleJsonRpc({
+    jsonrpc: '2.0',
+    id: 7,
+    method: 'tools/call',
+    params: { name: 'list_pdf_ooxml_fixtures', arguments: {} },
+  });
+  assert.equal(all.result.structuredContent.total_corpus_fixtures, 25);
+
+  const leaks = handleJsonRpc({
+    jsonrpc: '2.0',
+    id: 8,
+    method: 'tools/call',
+    params: { name: 'list_pdf_ooxml_fixtures', arguments: { format: 'pdf', expect_leak: true } },
+  });
+  assert.ok(leaks.result.structuredContent.matched >= 3);
+});
+
+test('audit_pdf_bytes_locally detects fake black-box redaction, Info metadata, and incremental %%EOF', () => {
+  const fakeRedactedPdf = Buffer.from(
+    '%PDF-1.7\n' +
+    '1 0 obj << /Author (Jane Doe) /Producer (TestTool) >> endobj\n' +
+    '2 0 obj << /AcroForm 3 0 R >> endobj\n' +
+    'stream\nBT /F1 12 Tf (CONFIDENTIAL-SSN-9999) Tj ET\n0 0 0 rg 10 10 200 20 re f\nendstream\n' +
+    '%%EOF\n% incremental update\n%%EOF\n',
+    'latin1'
+  );
+  const report = auditPdfBuffer(fakeRedactedPdf, { canary: 'CONFIDENTIAL-SSN-9999' });
+  assert.equal(report.valid_pdf_header, true);
+  assert.equal(report.risk_level, 'high');
+  assert.equal(report.signals.canary_found_in_bytes, true);
+  assert.equal(report.signals.possible_overlay_redaction_risk, true);
+  assert.equal(report.signals.incremental_updates, true);
+  assert.equal(report.signals.has_acroform, true);
+  assert.equal(report.signals.info_metadata.Author, 'Jane Doe');
+
+  // HTTP transport rejects file_path for safety
+  const blocked = handleJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 9,
+      method: 'tools/call',
+      params: { name: 'audit_pdf_bytes_locally', arguments: { file_path: '/etc/passwd' } },
+    },
+    { transport: 'http' }
+  );
+  assert.equal(blocked.result.isError, true);
+});
+
+test('stdio transport responds cleanly to initialize + tools/list', async () => {
+  const proc = spawn(process.execPath, [ENTRY], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const lines = [];
+  proc.stdout.setEncoding('utf8');
+  proc.stdout.on('data', (chunk) => {
+    for (const l of chunk.split('\n')) {
+      if (l.trim()) lines.push(JSON.parse(l));
+    }
+  });
+  proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'initialize', params: {} }) + '\n');
+  proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 11, method: 'tools/list' }) + '\n');
+  proc.stdin.end();
+  await new Promise((resolve) => proc.on('close', resolve));
+  assert.equal(lines.length, 2);
+  assert.equal(lines[0].result.serverInfo.name, 'sophon-mcp');
+  assert.equal(lines[1].result.tools.length, 4);
+});
+
+test('Streamable HTTP transport serves /health and POST /mcp', async () => {
+  const port = 39481;
+  const proc = spawn(process.execPath, [ENTRY, '--http', '--port', String(port)], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('HTTP startup timeout')), 5000);
+    proc.stderr.on('data', (d) => {
+      if (String(d).includes('listening')) {
+        clearTimeout(timer);
+        resolve();
+      }
+    });
+  });
+  try {
+    const h = await fetch(`http://127.0.0.1:${port}/health`).then((r) => r.json());
+    assert.equal(h.status, 'ok');
+    assert.equal(h.tools.length, 4);
+
+    const r = await fetch(`http://127.0.0.1:${port}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 20,
+        method: 'tools/call',
+        params: { name: 'search_voice_agent_benchmarks', arguments: { limit: 3 } },
+      }),
+    }).then((res) => res.json());
+    assert.equal(r.result.structuredContent.benchmarks.length, 3);
+  } finally {
+    proc.kill('SIGTERM');
+  }
+});
