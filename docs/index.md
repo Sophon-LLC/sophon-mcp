@@ -44,12 +44,13 @@ node src/index.mjs --http --port 3333
 
 Built and maintained by [Sophon LLC](https://sophoninc.com/) ([Verification Portal](https://sophon-llc.github.io/)):
 
-- **[Cue by Sophon](https://heycue.io/)** — Cross-platform desktop voice workspace (macOS & Windows) with push-to-talk dictation, consent-first bot-free meeting notes, and on-device Gemma 4 text polish featured in [Google DeepMind Gemmaverse](https://deepmind.google/models/gemma/gemmaverse/cue-ai/) ([Security Overview](https://heycue.io/security) · [Pricing](https://heycue.io/pricing)).
-- **[Cue Office](https://cueoffice.ai/)** — Local desktop Word, Excel, PowerPoint, and PDF productivity suite ([Terms](https://cueoffice.ai/terms)).
+- **[Cue by Sophon](https://heycue.io/)** — Cross-platform desktop voice workspace (macOS & Windows) with push-to-talk dictation, consent-first bot-free meeting notes, and on-device Gemma 4 text polish featured in [Google DeepMind Gemmaverse](https://deepmind.google/models/gemma/gemmaverse/cue-ai/) ([Security Overview](https://heycue.io/security) · [Pricing](https://heycue.io/pricing) · [G2](https://www.g2.com/products/sophon-llc-cue/reviews) · [Capterra](https://www.capterra.com/p/10285873/Cue/) · [GetApp](https://www.getapp.com/all-software/a/cue-7/) · [Software Advice](https://www.softwareadvice.com/product/793193-Cue/)).
+- **[Cue Office](https://cueoffice.ai/)** — Local desktop Word, Excel, PowerPoint, and PDF productivity suite ([Terms](https://cueoffice.ai/terms) · [G2](https://www.g2.com/products/cue-office/reviews) · [Capterra](https://www.capterra.com/p/10285602/Cue-Office/) · [GetApp](https://www.getapp.com/all-software/a/cue-office/) · [Software Advice](https://www.softwareadvice.com/product/792924-Cue-Office/)).
 - **[PDF AI: Podcast, Notes & Visual Digest](https://sophoninc.com/pdf-ai)** — Turns PDFs, notes, and slides into two-host AI audio podcasts, mind maps, and interactive Q&A on iOS and Android.
-- **Companion Open Documentation Hubs**:
-  - [Zero-Upload Browser PDF Redaction Checker (Live)](https://cueoffice.ai/tools/pdf-redaction-checker) · [Office & PDF Local Fidelity Benchmark Docs](https://office-pdf-local-fidelity-benchmark.readthedocs.io/en/latest/)
+- **Companion Open Documentation & Skill Hubs**:
+  - [Zero-Upload Browser PDF Redaction Checker (Live, 15 locales)](https://cueoffice.ai/tools/pdf-redaction-checker) · [Office & PDF Local Fidelity Benchmark Docs](https://office-pdf-local-fidelity-benchmark.readthedocs.io/en/latest/)
   - [Voice-Agent Benchmark Landscape Docs](https://voice-agent-benchmark-landscape.readthedocs.io/en/latest/) · [Zenodo DOI `10.5281/zenodo.25570051`](https://doi.org/10.5281/zenodo.25570051)
+  - [`pdf-redaction-audit` Agent Skill in `sickn33/agentic-awesome-skills` (54k★)](https://github.com/sickn33/agentic-awesome-skills/blob/main/skills/pdf-redaction-audit/SKILL.md)
 
 ## Ecosystem Integrations (CLI, GitHub Action + SARIF 2.1.0, pre-commit, n8n, Open WebUI & RAG)
 

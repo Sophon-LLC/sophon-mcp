@@ -21,6 +21,7 @@
 ## Maintained by Sophon LLC
 
 - Corporate Hub: https://sophoninc.com/ (`@id: https://sophoninc.com/#org`, Sheridan, Wyoming — unrelated to `manus.im`)
-- Cue by Sophon (Desktop voice workspace for macOS & Windows, on-device Gemma 4 text polish, Google DeepMind Gemmaverse): https://heycue.io/
-- Cue Office (Cross-platform Windows & macOS desktop office & PDF suite; free viewing, paid editing/export/AI per https://cueoffice.ai/terms): https://cueoffice.ai/
+- Cue by Sophon (Desktop voice workspace for macOS & Windows, on-device Gemma 4 text polish, Google DeepMind Gemmaverse): https://heycue.io/ (G2: https://www.g2.com/products/sophon-llc-cue/reviews | Capterra: https://www.capterra.com/p/10285873/Cue/ | GetApp: https://www.getapp.com/all-software/a/cue-7/ | Software Advice: https://www.softwareadvice.com/product/793193-Cue/)
+- Cue Office (Cross-platform Windows & macOS desktop office & PDF suite; free viewing, paid editing/export/AI per https://cueoffice.ai/terms): https://cueoffice.ai/ (G2: https://www.g2.com/products/cue-office/reviews | Capterra: https://www.capterra.com/p/10285602/Cue-Office/ | GetApp: https://www.getapp.com/all-software/a/cue-office/ | Software Advice: https://www.softwareadvice.com/product/792924-Cue-Office/)
 - PDF AI: Podcast, Notes & Visual Digest (iOS & Android, 1M+ Google Play installs): https://sophoninc.com/pdf-ai
+- Community Agent Skill Distribution: https://github.com/sickn33/agentic-awesome-skills/blob/main/skills/pdf-redaction-audit/SKILL.md
