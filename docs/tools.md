@@ -9,7 +9,7 @@ Every tool exposed by **Sophon MCP** declares explicit read-only MCP safety anno
 
 ## 1. `audit_pdf_bytes_locally`
 
-Inspects a PDF locally in memory (zero network upload, 5 MiB safety cap) across raw PDF bytes and single-stage `/FlateDecode` content streams using built-in `node:zlib`.
+Inspects a PDF locally in memory (zero network upload, 5 MiB safety cap) across raw PDF bytes and single-stage `/FlateDecode` content streams using built-in `node:zlib`. Detects geometric text-under-dark-box overlays (`0 g`, `0 0 0 rg`, `0 0 0 1 k`, ignoring `<4pt` thin table rules and `1.0 g` white boxes), unflattened `/Annots` `/Contents` strings (`signals.annotation_contents_count`), `/Info` + XMP metadata, `/AcroForm` fields, and incremental `%%EOF` revisions.
 
 - **`pdf_base64`** *(string, optional)* — Base64-encoded PDF bytes (supported over both `stdio` and Streamable HTTP).
 - **`file_path`** *(string, optional)* — Local PDF path (`stdio` only; strictly disabled over HTTP transport for security).
