@@ -83,3 +83,5 @@ Beyond MCP clients and Agent Skills, the zero-dependency offline auditor ships a
   ```
 - **RAG Pre-Ingestion Gate** ([Docling / RAGFlow / Dify / Open WebUI / LlamaIndex guide](examples/integrations/rag-pre-ingestion-gate.md))
 - **Detect → Remediate → Re-Verify Loop** ([`qpdf` + `mat2` + `Dangerzone` + `Stirling-PDF` guide](examples/integrations/remediation-loop-qpdf-mat2.md))
+- **Self-Hosted `n8n` Workflow** ([importable workflow JSON](examples/integrations/n8n-pdf-redaction-gate-workflow.json) — built-in nodes only, HTTP 200/422 pass/block gate)
+- **Open WebUI Native Tool** ([paste-ready Python Tool](examples/integrations/open-webui-pdf-redaction-audit-tool.py) — pure Python stdlib, zero external dependencies)
