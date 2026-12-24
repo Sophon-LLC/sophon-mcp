@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "sophon-mcp",
   "display_name": "Sophon MCP",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "description": "Zero-dependency read-only MIT MCP server for local PDF redaction/metadata leak auditing and querying 16 open voice-agent benchmarks + 25 PDF/OOXML fidelity fixtures.",
   "author": {
     "name": "Sophon LLC",
@@ -19,7 +19,9 @@
     "entry_point": "src/index.mjs",
     "mcp_config": {
       "command": "node",
-      "args": ["${__dirname}/src/index.mjs"]
+      "args": [
+        "${__dirname}/src/index.mjs"
+      ]
     }
   },
   "tools": [
@@ -40,5 +42,13 @@
       "description": "Filter the 25 deterministic MIT/CC0 PDF redaction and OOXML (DOCX/XLSX/PPTX) fidelity benchmark fixtures."
     }
   ],
-  "keywords": ["mcp", "pdf-redaction", "metadata-audit", "security", "voice-agent", "benchmarks", "sophon"]
+  "keywords": [
+    "mcp",
+    "pdf-redaction",
+    "metadata-audit",
+    "security",
+    "voice-agent",
+    "benchmarks",
+    "sophon"
+  ]
 }

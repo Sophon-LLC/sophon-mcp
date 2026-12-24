@@ -1,6 +1,6 @@
 # Sophon MCP (`io.github.Sophon-LLC/sophon-mcp`)
 
-**Sophon MCP** is a zero-dependency, MIT-licensed **Model Context Protocol (MCP)** server (`Node.js >= 20`) published on the [Official Model Context Protocol Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Sophon-LLC%2Fsophon-mcp/versions/latest) (`v1.0.6`).
+**Sophon MCP** is a zero-dependency, MIT-licensed **Model Context Protocol (MCP)** server (`Node.js >= 20`) published on the [Official Model Context Protocol Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Sophon-LLC%2Fsophon-mcp/versions/latest) (`v1.0.7`).
 
 It supports **stdio**, **MCPB desktop bundles (`.mcpb`)**, and **Streamable HTTP** (`--http --port 3333`) so AI coding agents and desktop assistants can audit PDF redaction & metadata leaks locally with zero file uploads and query open voice-agent and document-fidelity benchmarks.
 
@@ -24,9 +24,9 @@ It supports **stdio**, **MCPB desktop bundles (`.mcpb`)**, and **Streamable HTTP
 
 ### 2. Official `.mcpb` Desktop Bundle
 
-Download the SHA-256 verified desktop bundle from [GitHub Releases (`v1.0.6`)](https://github.com/Sophon-LLC/sophon-mcp/releases/tag/v1.0.6):
+Download the SHA-256 verified desktop bundle from [GitHub Releases (`v1.0.7`)](https://github.com/Sophon-LLC/sophon-mcp/releases/tag/v1.0.7):
 
-- `https://github.com/Sophon-LLC/sophon-mcp/releases/download/v1.0.6/sophon-mcp.mcpb`
+- `https://github.com/Sophon-LLC/sophon-mcp/releases/download/v1.0.7/sophon-mcp.mcpb`
 
 ### 3. Stateless Streamable HTTP Server
 

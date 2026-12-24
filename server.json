@@ -2,8 +2,8 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.Sophon-LLC/sophon-mcp",
   "title": "Sophon MCP",
-  "description": "Read-only local PDF redaction/metadata leak auditor + 16 voice-agent benchmarks & 25 PDF fixtures.",
-  "version": "1.0.6",
+  "description": "Offline PDF redaction/metadata auditor (MCP+CLI+SARIF) + 16 voice benchmarks & 25 PDF fixtures.",
+  "version": "1.0.7",
   "repository": {
     "url": "https://github.com/Sophon-LLC/sophon-mcp",
     "source": "github"
@@ -12,8 +12,8 @@
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/Sophon-LLC/sophon-mcp/releases/download/v1.0.6/sophon-mcp.mcpb",
-      "fileSha256": "095fa29de95003132382fa3f3594f264e818e4733526d4f436fd4cb57f68064f",
+      "identifier": "https://github.com/Sophon-LLC/sophon-mcp/releases/download/v1.0.7/sophon-mcp.mcpb",
+      "fileSha256": "89843fb72e2648b4bf1fd6373a14aeca752d153de9899a1acf769927e6669d04",
       "transport": {
         "type": "stdio"
       }
