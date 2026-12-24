@@ -10,11 +10,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write
       id-token: write
     env:
       MCP_PUBLISHER_VERSION: v1.8.41
-      IMAGE_NAME: ghcr.io/sophon-llc/sophon-mcp
 
     steps:
       - name: Checkout repository
@@ -27,44 +25,6 @@ jobs:
 
       - name: Run unit tests
         run: node --test
-
-      - name: Extract version from server.json
-        id: meta
-        run: |
-          VERSION=$(node -p "require('./server.json').version")
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build and push OCI image to GHCR
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          provenance: false
-          tags: |
-            ${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.version }}
-            ${{ env.IMAGE_NAME }}:latest
-          labels: |
-            io.modelcontextprotocol.server.name=io.github.Sophon-LLC/sophon-mcp
-            org.opencontainers.image.source=https://github.com/Sophon-LLC/sophon-mcp
-            org.opencontainers.image.version=${{ steps.meta.outputs.version }}
-            org.opencontainers.image.licenses=MIT
-          annotations: |
-            index:io.modelcontextprotocol.server.name=io.github.Sophon-LLC/sophon-mcp
-            manifest:io.modelcontextprotocol.server.name=io.github.Sophon-LLC/sophon-mcp
 
       - name: Install cosign
         uses: sigstore/cosign-installer@v3
@@ -87,6 +47,9 @@ jobs:
           tar -xzf "$archive" mcp-publisher
           chmod +x ./mcp-publisher
           ./mcp-publisher --version
+
+      - name: Validate server.json
+        run: ./mcp-publisher validate
 
       - name: Login to MCP Registry via GitHub OIDC
         run: ./mcp-publisher login github-oidc

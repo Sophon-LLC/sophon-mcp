@@ -1,0 +1,44 @@
+{
+  "manifest_version": "0.3",
+  "name": "sophon-mcp",
+  "display_name": "Sophon MCP",
+  "version": "1.0.6",
+  "description": "Zero-dependency read-only MIT MCP server for local PDF redaction/metadata leak auditing and querying 16 open voice-agent benchmarks + 25 PDF/OOXML fidelity fixtures.",
+  "author": {
+    "name": "Sophon LLC",
+    "url": "https://sophoninc.com/"
+  },
+  "homepage": "https://sophon-llc.github.io/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Sophon-LLC/sophon-mcp"
+  },
+  "license": "MIT",
+  "server": {
+    "type": "node",
+    "entry_point": "src/index.mjs",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/src/index.mjs"]
+    }
+  },
+  "tools": [
+    {
+      "name": "audit_pdf_bytes_locally",
+      "description": "Inspect raw PDF bytes and single-stage /FlateDecode streams locally (zero uploads) for fake black-box redaction overlays, /Info + XMP metadata, incremental %%EOF history, /AcroForm fields, and /Encrypt flags."
+    },
+    {
+      "name": "search_voice_agent_benchmarks",
+      "description": "Search and filter 16 source-audited public voice-agent, ASR, diarization, full-duplex, and spoken tool-use benchmarks (Zenodo DOI 10.5281/zenodo.25570051)."
+    },
+    {
+      "name": "get_voice_benchmark_by_id",
+      "description": "Retrieve the complete 9-axis rubric and source-audit record for one voice-agent benchmark by ID."
+    },
+    {
+      "name": "list_pdf_ooxml_fixtures",
+      "description": "Filter the 25 deterministic MIT/CC0 PDF redaction and OOXML (DOCX/XLSX/PPTX) fidelity benchmark fixtures."
+    }
+  ],
+  "keywords": ["mcp", "pdf-redaction", "metadata-audit", "security", "voice-agent", "benchmarks", "sophon"]
+}
