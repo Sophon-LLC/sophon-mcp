@@ -1,6 +1,6 @@
 # Sophon MCP (`sophon-mcp`)
 
-Zero-dependency, MIT-licensed **Model Context Protocol (MCP)** server supporting both **stdio** and **Streamable HTTP** transports.
+Zero-dependency, MIT-licensed **Model Context Protocol (MCP)** server supporting **stdio**, **MCPB desktop bundle (`.mcpb`)**, and **Streamable HTTP** transports — published on the **[Official MCP Registry (`io.github.Sophon-LLC/sophon-mcp`)](https://registry.modelcontextprotocol.io/v0/servers?search=sophon-mcp)**.
 
 Built by [Sophon LLC](https://sophoninc.com/) ([Cue by Sophon](https://heycue.io/) · [Cue Office](https://cueoffice.ai/) · [PDF AI](https://sophoninc.com/pdf-ai)) so developers and AI assistants (Claude Code, Codex, Cursor, ChatGPT Apps / Business custom connectors, and MCP clients) can locally audit PDF redaction leaks & metadata hygiene and query open voice-agent & document fidelity benchmarks with **zero external uploads**.
 
