@@ -48,7 +48,7 @@ Built and maintained by [Sophon LLC](https://sophoninc.com/) ([Verification Port
 - **[Cue Office](https://cueoffice.ai/)** — Local desktop Word, Excel, PowerPoint, and PDF productivity suite ([Terms](https://cueoffice.ai/terms)).
 - **[PDF AI: Podcast, Notes & Visual Digest](https://sophoninc.com/pdf-ai)** — Turns PDFs, notes, and slides into two-host AI audio podcasts, mind maps, and interactive Q&A on iOS and Android.
 - **Companion Open Documentation Hubs**:
-  - [Office & PDF Local Fidelity Benchmark Docs](https://office-pdf-local-fidelity-benchmark.readthedocs.io/en/latest/) · [Zero-Upload Browser Checker](https://sophon-llc.github.io/office-pdf-local-fidelity-benchmark/)
+  - [Zero-Upload Browser PDF Redaction Checker (Live)](https://cueoffice.ai/tools/pdf-redaction-checker) · [Office & PDF Local Fidelity Benchmark Docs](https://office-pdf-local-fidelity-benchmark.readthedocs.io/en/latest/)
   - [Voice-Agent Benchmark Landscape Docs](https://voice-agent-benchmark-landscape.readthedocs.io/en/latest/) · [Zenodo DOI `10.5281/zenodo.25570051`](https://doi.org/10.5281/zenodo.25570051)
 
 ## Ecosystem Integrations (CLI, GitHub Action + SARIF 2.1.0, pre-commit, n8n, Open WebUI & RAG)

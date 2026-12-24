@@ -24,7 +24,7 @@ classifiers = [
 Homepage = "https://cueoffice.ai/"
 Repository = "https://github.com/Sophon-LLC/sophon-mcp"
 Documentation = "https://sophon-mcp.readthedocs.io/en/latest/"
-"Interactive Checker" = "https://sophon-llc.github.io/office-pdf-local-fidelity-benchmark/"
+"Interactive Checker" = "https://cueoffice.ai/tools/pdf-redaction-checker"
 
 [project.scripts]
 sophon-pdf-audit = "sophon_pdf_audit.cli:main"

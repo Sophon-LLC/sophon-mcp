@@ -4,6 +4,7 @@
 
 ## Canonical Links
 
+- Live Zero-Upload Browser PDF Redaction Checker (15 locales): https://cueoffice.ai/tools/pdf-redaction-checker
 - Official MCP Registry: https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Sophon-LLC%2Fsophon-mcp/versions/latest
 - Documentation (Read the Docs): https://sophon-mcp.readthedocs.io/en/latest/
 - Source Repository (MIT): https://github.com/Sophon-LLC/sophon-mcp

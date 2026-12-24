@@ -8,7 +8,7 @@
     "email": "support@sophoninc.com",
     "url": "https://sophoninc.com"
   },
-  "homepage": "https://sophon-mcp.readthedocs.io/en/latest/",
+  "homepage": "https://cueoffice.ai/tools/pdf-redaction-checker",
   "repository": "https://github.com/Sophon-LLC/sophon-mcp",
   "license": "MIT",
   "keywords": [
@@ -35,7 +35,7 @@
           "Interactive",
           "Read"
         ],
-        "websiteURL": "https://sophon-mcp.readthedocs.io/en/latest/",
+        "websiteURL": "https://cueoffice.ai/tools/pdf-redaction-checker",
         "privacyPolicyURL": "https://github.com/Sophon-LLC/sophon-mcp/blob/main/SECURITY.md",
         "termsOfServiceURL": "https://github.com/Sophon-LLC/sophon-mcp/blob/main/LICENSE",
         "defaultPrompt": [

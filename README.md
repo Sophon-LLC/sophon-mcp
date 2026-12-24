@@ -55,7 +55,7 @@ node src/index.mjs --http --port 3333
 ## Related Open-Source Resources & Interactive Tools
 
 - **Official Documentation (Read the Docs)**: https://sophon-mcp.readthedocs.io/en/latest/ · **Official MCP Registry**: https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Sophon-LLC%2Fsophon-mcp/versions/latest
-- **Zero-Upload Browser PDF Redaction Checker**: https://sophon-llc.github.io/office-pdf-local-fidelity-benchmark/ ([Hugging Face Space](https://huggingface.co/spaces/Sophon-LLC/pdf-redaction-leak-checker) · [Read the Docs](https://office-pdf-local-fidelity-benchmark.readthedocs.io/en/latest/))
+- **Zero-Upload Browser PDF Redaction Checker (Live, 15 locales)**: https://cueoffice.ai/tools/pdf-redaction-checker ([GitHub Pages Mirror](https://sophon-llc.github.io/office-pdf-local-fidelity-benchmark/) · [Hugging Face Space](https://huggingface.co/spaces/Sophon-LLC/pdf-redaction-leak-checker) · [Read the Docs](https://office-pdf-local-fidelity-benchmark.readthedocs.io/en/latest/))
 - **16 Open Voice-Agent Benchmarks Explorer**: https://sophon-llc.github.io/voice-agent-benchmark-landscape/ ([Hugging Face Space](https://huggingface.co/spaces/Sophon-LLC/voice-agent-benchmark-explorer) · [Zenodo DOI](https://doi.org/10.5281/zenodo.25570051))
 - **Sophon LLC Product Verification Hub**: https://sophon-llc.github.io/ · [Cue by Sophon](https://heycue.io/) (featured in [Google DeepMind Gemmaverse](https://deepmind.google/models/gemma/gemmaverse/cue-ai/)) · [Cue Office](https://cueoffice.ai/) · [PDF AI](https://sophoninc.com/pdf-ai)
 

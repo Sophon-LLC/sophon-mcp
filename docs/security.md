@@ -16,4 +16,4 @@
 A `risk_level: "clean"` static result does **not** by itself guarantee safe redaction:
 
 - Encrypted PDFs (`/Encrypt`), multi-filter or non-FlateDecode streams, and rasterized image-only pages are not decoded by the static scanner.
-- Always pair static checks with `pdftotext` text extraction and visual review — or use our [Zero-Upload Browser PDF Redaction Checker](https://sophon-llc.github.io/office-pdf-local-fidelity-benchmark/) and [Cue Office](https://cueoffice.ai/) local desktop workflow before sharing sensitive documents.
+- Always pair static checks with `pdftotext` text extraction and visual review — or use our [Zero-Upload Browser PDF Redaction Checker](https://cueoffice.ai/tools/pdf-redaction-checker) and [Cue Office](https://cueoffice.ai/) local desktop workflow before sharing sensitive documents.

@@ -23,5 +23,5 @@ Use this skill whenever the user asks to verify whether a redacted PDF is safe t
 ## References
 
 - MCP Server & CLI: https://github.com/Sophon-LLC/sophon-mcp (Official MCP Registry: `io.github.Sophon-LLC/sophon-mcp`)
-- Interactive Zero-Upload Browser Checker & 25-Fixture Benchmark: https://sophon-llc.github.io/office-pdf-local-fidelity-benchmark/
+- Interactive Zero-Upload Browser Checker (Live, 15 locales): https://cueoffice.ai/tools/pdf-redaction-checker (25-Fixture Benchmark Mirror: https://sophon-llc.github.io/office-pdf-local-fidelity-benchmark/)
 - Documentation: https://sophon-mcp.readthedocs.io/en/latest/
