@@ -1,0 +1,51 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "sophon-mcp",
+  "version": "1.0.6",
+  "description": "Read-only, zero-dependency Node.js MCP server and Agent Skill for offline PDF black-box redaction leak & metadata auditing, OOXML fidelity fixture lookups, and open voice-agent benchmarks.",
+  "author": {
+    "name": "Sophon LLC",
+    "email": "support@sophoninc.com",
+    "url": "https://sophoninc.com"
+  },
+  "homepage": "https://sophon-mcp.readthedocs.io/en/latest/",
+  "repository": "https://github.com/Sophon-LLC/sophon-mcp",
+  "license": "MIT",
+  "keywords": [
+    "pdf",
+    "redaction",
+    "security",
+    "privacy",
+    "metadata",
+    "mcp",
+    "agent-skills",
+    "codex",
+    "benchmarks"
+  ],
+  "skills": "./skills/",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Sophon MCP",
+        "shortDescription": "Offline read-only PDF redaction leak & metadata auditor and open voice-agent benchmark lookup",
+        "longDescription": "Sophon MCP provides read-only, zero-dependency offline PDF redaction and metadata leak auditing alongside lookups into 25 OOXML/PDF fidelity fixtures and 16 source-audited open voice-agent benchmarks. Use it in Codex, Claude Code, or any MCP client before publishing, committing, or RAG-ingesting redacted PDFs.",
+        "developerName": "Sophon LLC",
+        "category": "Security",
+        "capabilities": [
+          "Interactive",
+          "Read"
+        ],
+        "websiteURL": "https://sophon-mcp.readthedocs.io/en/latest/",
+        "privacyPolicyURL": "https://github.com/Sophon-LLC/sophon-mcp/blob/main/SECURITY.md",
+        "termsOfServiceURL": "https://github.com/Sophon-LLC/sophon-mcp/blob/main/LICENSE",
+        "defaultPrompt": [
+          "Audit this redacted PDF offline for hidden underlying text and metadata leaks",
+          "Look up open voice-agent benchmarks for latency and turn-taking evaluation",
+          "List the 25 synthetic OOXML and PDF fidelity diagnostic fixtures"
+        ],
+        "brandColor": "#0F172A",
+        "screenshots": []
+      }
+    }
+  }
+}
