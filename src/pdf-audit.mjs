@@ -7,8 +7,51 @@ const MAX_INFLATED_PER_STREAM = 2 * 1024 * 1024; // 2 MiB per-stream zip-bomb gu
 const MAX_TOTAL_INFLATED = 8 * 1024 * 1024; // 8 MiB aggregate cap
 
 /**
+ * Extract the full balanced PDF dictionary (`<< ... >>`) immediately preceding
+ * a `stream` keyword (ignoring arbitrary whitespace/comments between `>>` and
+ * `stream`). Returns null if no valid balanced dictionary precedes the stream.
+ * @param {string} latin1
+ * @param {number} streamIdx
+ */
+function extractPrecedingStreamDict(latin1, streamIdx) {
+  let cursor = streamIdx - 1;
+  // Skip arbitrary whitespace and PDF % comments between `>>` and `stream`
+  while (cursor >= 0) {
+    const ch = latin1[cursor];
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n' || ch === '\f' || ch === '\0') {
+      cursor -= 1;
+      continue;
+    }
+    break;
+  }
+  if (cursor < 1 || latin1[cursor] !== '>' || latin1[cursor - 1] !== '>') {
+    return null;
+  }
+  const dictEnd = cursor + 1;
+  let depth = 1;
+  cursor -= 2;
+  while (cursor >= 1 && depth > 0) {
+    if (latin1[cursor] === '>' && latin1[cursor - 1] === '>') {
+      depth += 1;
+      cursor -= 2;
+    } else if (latin1[cursor] === '<' && latin1[cursor - 1] === '<') {
+      depth -= 1;
+      if (depth === 0) {
+        return latin1.slice(cursor - 1, dictEnd);
+      }
+      cursor -= 2;
+    } else {
+      cursor -= 1;
+    }
+  }
+  return null;
+}
+
+/**
  * Extract and safely inflate standard /FlateDecode PDF streams in memory using
  * Node's built-in zlib (zero external dependencies).
+ * Parses the full balanced `<< ... >>` stream dictionary preceding each `stream`
+ * keyword so arbitrarily padded/large dictionaries are never misclassified.
  * @param {Buffer} buf
  * @param {string} latin1
  */
@@ -26,10 +69,16 @@ function inspectPdfStreams(buf, latin1) {
     if (endIdx === -1) break;
     streamRe.lastIndex = endIdx + 'endstream'.length;
 
-    const dictWindow = latin1.slice(Math.max(0, match.index - 512), match.index);
-    const hasFilter = /\/Filter\b/.test(dictWindow);
-    const hasFlate = /\/FlateDecode\b/.test(dictWindow);
-    const hasOtherFilter = /\/(ASCII85Decode|ASCIIHexDecode|LZWDecode|RunLengthDecode|CCITTFaxDecode|JBIG2Decode|DCTDecode|JPXDecode|Crypt)\b/.test(dictWindow);
+    const dictStr = extractPrecedingStreamDict(latin1, match.index);
+    if (dictStr === null) {
+      // Cannot classify stream dictionary reliably; flag as uninspected rather than skipping silently
+      uninspectedStreams += 1;
+      continue;
+    }
+
+    const hasFilter = /\/Filter\b/.test(dictStr);
+    const hasFlate = /\/FlateDecode\b/.test(dictStr);
+    const hasOtherFilter = /\/(ASCII85Decode|ASCIIHexDecode|LZWDecode|RunLengthDecode|CCITTFaxDecode|JBIG2Decode|DCTDecode|JPXDecode|Crypt)\b/.test(dictStr);
 
     if (!hasFilter) {
       // Uncompressed stream is already visible in latin1

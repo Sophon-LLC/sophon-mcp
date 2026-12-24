@@ -130,6 +130,28 @@ test('audit_pdf_bytes_locally decompresses FlateDecode streams to catch hidden o
   assert.ok(report.scope_note.includes('FlateDecode'));
 });
 
+test('audit_pdf_bytes_locally parses full stream dictionaries exceeding 512 bytes of padding', () => {
+  const payload = Buffer.from(
+    'BT /F1 12 Tf (PADDED-DICT-CANARY-777) Tj ET\n0 0 0 rg 10 20 150 14 re f\n',
+    'latin1'
+  );
+  const deflated = zlib.deflateSync(payload);
+  const padding = ' '.repeat(1024);
+  const paddedPdf = Buffer.concat([
+    Buffer.from(
+      `%PDF-1.7\n1 0 obj << /Filter /FlateDecode /DecodeParms << /Predictor 1 >>${padding}/Length ${deflated.length} >>\nstream\n`,
+      'latin1'
+    ),
+    deflated,
+    Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+  ]);
+  const report = auditPdfBuffer(paddedPdf, { canary: 'PADDED-DICT-CANARY-777' });
+  assert.equal(report.risk_level, 'high');
+  assert.equal(report.signals.flate_streams_decompressed, 1);
+  assert.equal(report.signals.canary_found_in_bytes, true);
+  assert.equal(report.signals.possible_overlay_redaction_risk, true);
+});
+
 test('stdio transport responds cleanly to initialize + tools/list', async () => {
   const proc = spawn(process.execPath, [ENTRY], { stdio: ['pipe', 'pipe', 'pipe'] });
   const lines = [];
