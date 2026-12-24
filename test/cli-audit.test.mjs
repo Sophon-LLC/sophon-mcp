@@ -68,3 +68,18 @@ test('sophon-pdf-audit honors --fail-on medium vs high for residual metadata', (
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('n8n integration workflow JSON is valid and wires all nodes cleanly', () => {
+  const wf = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'examples/integrations/n8n-pdf-redaction-gate-workflow.json'), 'utf8'));
+  assert.equal(Array.isArray(wf.nodes), true);
+  assert.equal(wf.nodes.length, 5);
+  const names = new Set(wf.nodes.map((n) => n.name));
+  for (const [src, cfg] of Object.entries(wf.connections)) {
+    assert.equal(names.has(src), true);
+    for (const branch of cfg.main) {
+      for (const edge of branch) {
+        assert.equal(names.has(edge.node), true);
+      }
+    }
+  }
+});
