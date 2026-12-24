@@ -33,7 +33,7 @@ test('sophon-pdf-audit exits 1 on synthetic black-box overlay leak and writes su
     const summaryMd = path.join(dir, 'summary.md');
     fs.writeFileSync(
       leakPdf,
-      '%PDF-1.7\n1 0 obj << /Length 64 >> stream\nBT (SYNTH-CANARY-9942) Tj ET 0 0 0 rg 10 10 100 20 re f\nendstream endobj\n%%EOF\n'
+      '%PDF-1.7\n1 0 obj << /Length 76 >> stream\nBT /F1 12 Tf 14 16 Td (SYNTH-CANARY-9942) Tj ET\n0 0 0 rg 10 10 100 20 re f\nendstream endobj\n%%EOF\n'
     );
     const res = spawnSync(
       process.execPath,
@@ -76,7 +76,7 @@ test('sophon-pdf-audit emits valid OASIS SARIF 2.1.0 report for GitHub Code Scan
     const sarifPath = path.join(dir, 'audit.sarif');
     fs.writeFileSync(
       leakPdf,
-      '%PDF-1.7\n1 0 obj << /Author (Internal) /Length 64 >> stream\nBT (CANARY-42) Tj ET 0 0 0 rg 10 10 100 20 re f\nendstream endobj\n%%EOF\n%%EOF\n'
+      '%PDF-1.7\n1 0 obj << /Author (Internal) /Length 70 >> stream\nBT /F1 12 Tf 14 16 Td (CANARY-42) Tj ET\n0 0 0 rg 10 10 100 20 re f\nendstream endobj\n%%EOF\n%%EOF\n'
     );
     const res = spawnSync(
       process.execPath,

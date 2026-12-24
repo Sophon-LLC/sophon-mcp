@@ -84,7 +84,7 @@ test('audit_pdf_bytes_locally detects fake black-box redaction, Info metadata, a
     '%PDF-1.7\n' +
     '1 0 obj << /Author (Jane Doe) /Producer (TestTool) >> endobj\n' +
     '2 0 obj << /AcroForm 3 0 R >> endobj\n' +
-    'stream\nBT /F1 12 Tf (CONFIDENTIAL-SSN-9999) Tj ET\n0 0 0 rg 10 10 200 20 re f\nendstream\n' +
+    'stream\nBT /F1 12 Tf 14 16 Td (CONFIDENTIAL-SSN-9999) Tj ET\n0 0 0 rg 10 10 200 20 re f\nendstream\n' +
     '%%EOF\n% incremental update\n%%EOF\n',
     'latin1'
   );
@@ -112,7 +112,7 @@ test('audit_pdf_bytes_locally detects fake black-box redaction, Info metadata, a
 
 test('audit_pdf_bytes_locally decompresses FlateDecode streams to catch hidden overlay redactions', () => {
   const payload = Buffer.from(
-    'BT /F1 12 Tf (FLATE-CANARY-SECRET-42) Tj ET\n0 0 0 rg 12 24 180 18 re f\n',
+    'BT /F1 12 Tf 16 30 Td (FLATE-CANARY-SECRET-42) Tj ET\n0 0 0 rg 12 24 180 18 re f\n',
     'latin1'
   );
   const deflated = zlib.deflateSync(payload);
@@ -132,7 +132,7 @@ test('audit_pdf_bytes_locally decompresses FlateDecode streams to catch hidden o
 
 test('audit_pdf_bytes_locally parses full stream dictionaries exceeding 512 bytes of padding', () => {
   const payload = Buffer.from(
-    'BT /F1 12 Tf (PADDED-DICT-CANARY-777) Tj ET\n0 0 0 rg 10 20 150 14 re f\n',
+    'BT /F1 12 Tf 14 24 Td (PADDED-DICT-CANARY-777) Tj ET\n0 0 0 rg 10 20 150 14 re f\n',
     'latin1'
   );
   const deflated = zlib.deflateSync(payload);
@@ -154,7 +154,7 @@ test('audit_pdf_bytes_locally parses full stream dictionaries exceeding 512 byte
 
 test('audit_pdf_bytes_locally skips PDF comments between dictionary and stream', () => {
   const payload = Buffer.from(
-    'BT /F1 12 Tf (COMMENTED-CANARY-888) Tj ET\n0 0 0 rg 5 5 100 12 re f\n',
+    'BT /F1 12 Tf 10 10 Td (COMMENTED-CANARY-888) Tj ET\n0 0 0 rg 5 5 100 12 re f\n',
     'latin1'
   );
   const deflated = zlib.deflateSync(payload);
@@ -192,7 +192,7 @@ test('audit_pdf_bytes_locally flags multi-stage FlateDecode filter chains as uni
 
 test('audit_pdf_bytes_locally handles multiline string containing % on same line as stream', () => {
   const payload = Buffer.from(
-    'BT /F1 12 Tf (MULTILINE-PCT-CANARY-104) Tj ET\n0 0 0 rg 10 10 120 15 re f\n',
+    'BT /F1 12 Tf 14 16 Td (MULTILINE-PCT-CANARY-104) Tj ET\n0 0 0 rg 10 10 120 15 re f\n',
     'latin1'
   );
   const deflated = zlib.deflateSync(payload);
@@ -214,7 +214,7 @@ test('audit_pdf_bytes_locally handles multiline string containing % on same line
 test('audit_pdf_bytes_locally honors /Length so embedded endstream text cannot desync later streams', () => {
   const attachment = Buffer.from('attachment payload containing endstream ( unclosed paren ', 'latin1');
   const pagePayload = Buffer.from(
-    'BT /F1 12 Tf (AFTER-ATTACHMENT-CANARY-105) Tj ET\n0 0 0 rg 10 10 120 15 re f\n',
+    'BT /F1 12 Tf 14 16 Td (AFTER-ATTACHMENT-CANARY-105) Tj ET\n0 0 0 rg 10 10 120 15 re f\n',
     'latin1'
   );
   const deflated = zlib.deflateSync(pagePayload);
@@ -231,6 +231,46 @@ test('audit_pdf_bytes_locally honors /Length so embedded endstream text cannot d
   assert.equal(report.signals.flate_streams_decompressed, 1);
   assert.equal(report.signals.canary_found_in_bytes, true);
   assert.equal(report.signals.possible_overlay_redaction_risk, true);
+});
+
+test('audit_pdf_bytes_locally ignores white boxes (1.0 g), thin table rules, and non-overlapping boxes while catching CMYK black boxes and annotation /Contents', () => {
+  // 1. White box (1.0 g) over text must NOT trigger grayscale black (0 g) false positive
+  const whiteBoxPdf = Buffer.from(
+    '%PDF-1.7\n1 0 obj << /Length 70 >> stream\nBT /F1 12 Tf 72 720 Td (Public Heading) Tj ET\n1.0 g 68 714 200 18 re f\nendstream endobj\n%%EOF\n',
+    'latin1',
+  );
+  const whiteRep = auditPdfBuffer(whiteBoxPdf);
+  assert.equal(whiteRep.signals.possible_overlay_redaction_risk, false);
+  assert.equal(whiteRep.risk_level, 'clean');
+
+  // 2. Ordinary 1pt black table rule and distant header bar must NOT flag non-overlapping text
+  const tableRulePdf = Buffer.from(
+    '%PDF-1.7\n1 0 obj << /Length 120 >> stream\nBT /F1 12 Tf 72 650 Td (Quarterly Totals) Tj ET\n0 0 0 rg 72 648 400 1 re f\n0 0 0 rg 0 760 612 32 re f\nendstream endobj\n%%EOF\n',
+    'latin1',
+  );
+  const ruleRep = auditPdfBuffer(tableRulePdf);
+  assert.equal(ruleRep.signals.possible_overlay_redaction_risk, false);
+  assert.equal(ruleRep.risk_level, 'clean');
+
+  // 3. CMYK black box (0 0 0 1 k) overlapping live text coordinates MUST trigger HIGH
+  const cmykLeakPdf = Buffer.from(
+    '%PDF-1.7\n1 0 obj << /Length 85 >> stream\nBT /F1 12 Tf 72 720 Td (CMYK-SECRET-8811) Tj ET\n0 0 0 1 k 68 714 220 18 re f\nendstream endobj\n%%EOF\n',
+    'latin1',
+  );
+  const cmykRep = auditPdfBuffer(cmykLeakPdf);
+  assert.equal(cmykRep.signals.possible_overlay_redaction_risk, true);
+  assert.equal(cmykRep.risk_level, 'high');
+
+  // 4. Unflattened PDF annotation /Contents string MUST raise a MEDIUM finding
+  const annotPdf = Buffer.from(
+    '%PDF-1.7\n1 0 obj << /Type /Annot /Subtype /Text /Contents (Internal legal note: do not ship) >> endobj\n%%EOF\n',
+    'latin1',
+  );
+  const annotRep = auditPdfBuffer(annotPdf);
+  assert.equal(annotRep.signals.has_annotations, true);
+  assert.equal(annotRep.signals.annotation_contents_count, 1);
+  assert.equal(annotRep.risk_level, 'medium');
+  assert.ok(annotRep.findings.some((f) => /annotation \/Contents/i.test(f)));
 });
 
 test('stdio transport responds cleanly to initialize + tools/list', async () => {

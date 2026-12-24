@@ -201,6 +201,156 @@ function inspectPdfStreams(buf, latin1) {
   return { decodedParts, flateDecompressed, uninspectedStreams };
 }
 
+function decodePdfLiteralStrings(fragment) {
+  const parts = [];
+  let i = 0;
+  while (i < fragment.length) {
+    if (fragment[i] === '(') {
+      let depth = 1;
+      let buf = '';
+      i += 1;
+      while (i < fragment.length && depth > 0) {
+        const ch = fragment[i];
+        if (ch === '\\' && i + 1 < fragment.length) {
+          const nxt = fragment[i + 1];
+          if (nxt === 'n') buf += '\n';
+          else if (nxt === 'r') buf += '\r';
+          else if (nxt === 't') buf += '\t';
+          else buf += nxt;
+          i += 2;
+          continue;
+        }
+        if (ch === '(') depth += 1;
+        else if (ch === ')') {
+          depth -= 1;
+          if (depth === 0) {
+            i += 1;
+            break;
+          }
+        }
+        buf += ch;
+        i += 1;
+      }
+      const cleaned = buf.replace(/[^\x20-\x7e\n\t]/g, '').trim();
+      if (cleaned) parts.push(cleaned);
+    } else {
+      i += 1;
+    }
+  }
+  return parts;
+}
+
+function extractPositionedTextSpans(streamContent) {
+  const spans = [];
+  const btRe = /\bBT\b([\s\S]*?)\bET\b/g;
+  let m;
+  while ((m = btRe.exec(streamContent)) !== null) {
+    const blk = m[1];
+    let tx = 0;
+    let ty = 0;
+    const opRe =
+      /([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+Tm\b|([-\d.]+)\s+([-\d.]+)\s+T[dD]\b|\[((?:[^\]\\]|\\.)*)\]\s*TJ\b|\(((?:[^)\\]|\\.)*)\)\s*Tj\b/g;
+    let om;
+    while ((om = opRe.exec(blk)) !== null) {
+      if (om[5] !== undefined) {
+        tx = Number(om[5]);
+        ty = Number(om[6]);
+      } else if (om[7] !== undefined) {
+        tx += Number(om[7]);
+        ty += Number(om[8]);
+      } else if (om[9] !== undefined) {
+        const joined = decodePdfLiteralStrings(om[9]).join('');
+        if (joined) spans.push({ text: joined, x: tx, y: ty });
+      } else if (om[10] !== undefined) {
+        const dec = decodePdfLiteralStrings(`(${om[10]})`).join('');
+        if (dec) spans.push({ text: dec, x: tx, y: ty });
+      }
+    }
+  }
+  return spans;
+}
+
+function extractDarkRectangles(streamContent) {
+  const rects = [];
+  // Strict leading boundary so white fill `1.0 g` never matches grayscale black `0 g`.
+  // Supports grayscale (0 g), RGB (0 0 0 rg), and CMYK (0 0 0 1 k) dark fills.
+  const darkColor =
+    '(?:0(?:\\.0+)?\\s+g|0(?:\\.0+)?\\s+0(?:\\.0+)?\\s+0(?:\\.0+)?\\s+rg|0(?:\\.0+)?\\s+0(?:\\.0+)?\\s+0(?:\\.0+)?\\s+1(?:\\.0+)?\\s+k)';
+  const reRect = new RegExp(
+    '(?:^|[\\s\\r\\n])' +
+      darkColor +
+      '(?:[\\s\\r\\n]+(?:q[\\s\\r\\n]+)?([-\\d.]+)\\s+([-\\d.]+)\\s+([-\\d.]+)\\s+([-\\d.]+)\\s+([-\\d.]+)\\s+([-\\d.]+)\\s+cm)?' +
+      '[\\s\\r\\n]+([-\\d.]+)\\s+([-\\d.]+)\\s+([-\\d.]+)\\s+([-\\d.]+)\\s+re\\s+(?:f\\*?|B\\*?)\\b',
+    'gm',
+  );
+  let m;
+  while ((m = reRect.exec(streamContent)) !== null) {
+    const tx = m[5] !== undefined ? Number(m[5]) : 0;
+    const ty = m[6] !== undefined ? Number(m[6]) : 0;
+    const x = Number(m[7]) + tx;
+    const y = Number(m[8]) + ty;
+    const w = Number(m[9]);
+    const h = Number(m[10]);
+    // Ignore thin horizontal/vertical table rules (< 4pt in either dimension)
+    if (Math.abs(w) < 4 || Math.abs(h) < 4) continue;
+    rects.push({
+      x1: Math.min(x, x + w),
+      y1: Math.min(y, y + h),
+      x2: Math.max(x, x + w),
+      y2: Math.max(y, y + h),
+    });
+  }
+  const rePoly = new RegExp(
+    '(?:^|[\\s\\r\\n])' +
+      darkColor +
+      '[\\s\\r\\n]+([-\\d.]+)\\s+([-\\d.]+)\\s+m\\s+([-\\d.]+)\\s+([-\\d.]+)\\s+l\\s+([-\\d.]+)\\s+([-\\d.]+)\\s+l\\s+([-\\d.]+)\\s+([-\\d.]+)\\s+l\\s+h\\s+(?:f\\*?|B\\*?)\\b',
+    'gm',
+  );
+  while ((m = rePoly.exec(streamContent)) !== null) {
+    const xs = [Number(m[1]), Number(m[3]), Number(m[5]), Number(m[7])];
+    const ys = [Number(m[2]), Number(m[4]), Number(m[6]), Number(m[8])];
+    const x1 = Math.min(...xs);
+    const x2 = Math.max(...xs);
+    const y1 = Math.min(...ys);
+    const y2 = Math.max(...ys);
+    if (x2 - x1 < 4 || y2 - y1 < 4) continue;
+    rects.push({ x1, y1, x2, y2 });
+  }
+  return rects;
+}
+
+function extractDarkAnnotationRects(latin1) {
+  const rects = [];
+  const annotRe = /<<[\s\S]{0,600}?\/Subtype\s*\/(Square|Redact|Highlight|Ink)[\s\S]{0,600}?>>/g;
+  let m;
+  while ((m = annotRe.exec(latin1)) !== null) {
+    const dict = m[0];
+    const subtype = m[1];
+    const rm = dict.match(/\/Rect\s*\[\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*\]/);
+    if (!rm) continue;
+    const ic = dict.match(/\/(?:IC|C)\s*\[\s*([-\d.]+)(?:\s+([-\d.]+)\s+([-\d.]+))?\s*\]/);
+    const isDark =
+      subtype === 'Redact' ||
+      (ic && Number(ic[1]) <= 0.15 && (ic[2] === undefined || (Number(ic[2]) <= 0.15 && Number(ic[3]) <= 0.15)));
+    if (!isDark) continue;
+    const x1 = Math.min(Number(rm[1]), Number(rm[3]));
+    const y1 = Math.min(Number(rm[2]), Number(rm[4]));
+    const x2 = Math.max(Number(rm[1]), Number(rm[3]));
+    const y2 = Math.max(Number(rm[2]), Number(rm[4]));
+    if (x2 - x1 < 4 || y2 - y1 < 4) continue;
+    rects.push({ x1, y1, x2, y2 });
+  }
+  return rects;
+}
+
+function spanOverlapsRect(sp, rc) {
+  return sp.x >= rc.x1 - 8 && sp.x <= rc.x2 + 4 && sp.y >= rc.y1 - 8 && sp.y <= rc.y2 + 8;
+}
+
+function isRedactionPlaceholder(text) {
+  return /^\[?\s*REDACTED\s*\]?$/i.test(String(text || '').trim());
+}
+
 /**
  * Deterministic in-memory PDF security & metadata hygiene audit.
  * Performs zero external network calls and never mutates input bytes.
@@ -250,11 +400,34 @@ export function auditPdfBuffer(buf, opts = {}) {
     }
   }
 
-  // Detect black-box overlay pattern (0 0 0 rg ... re f) co-occurring with BT ... ET text operators
-  // across raw PDF bytes and decompressed /FlateDecode content streams
-  const hasBlackFillRect = corpora.some((txt) => /(?:0\s+0\s+0\s+rg|0\s+g)[\s\S]{0,120}\bre\b[\s\S]{0,20}\bf\b/.test(txt));
-  const hasTextOperators = corpora.some((txt) => /\bBT\b[\s\S]{0,2000}\bT[jJ]\b/.test(txt));
-  const possibleOverlayRedactionRisk = hasBlackFillRect && hasTextOperators;
+  // Geometric overlap check: detect live text spans positioned underneath dark filled
+  // rectangles (grayscale 0 g, RGB 0 0 0 rg, CMYK 0 0 0 1 k, ignoring <4pt table rules)
+  // or dark /Square|/Redact PDF annotations.
+  const allSpans = [];
+  const allDarkRects = extractDarkAnnotationRects(latin1);
+  let possibleOverlayRedactionRisk = false;
+  for (const txt of corpora) {
+    const spans = extractPositionedTextSpans(txt);
+    const rects = extractDarkRectangles(txt);
+    for (const sp of spans) allSpans.push(sp);
+    for (const rc of rects) allDarkRects.push(rc);
+    if (!possibleOverlayRedactionRisk && spans.length > 0 && rects.length > 0) {
+      possibleOverlayRedactionRisk = spans.some(
+        (sp) => !isRedactionPlaceholder(sp.text) && rects.some((rc) => spanOverlapsRect(sp, rc)),
+      );
+    }
+  }
+  if (!possibleOverlayRedactionRisk && allSpans.length > 0 && allDarkRects.length > 0) {
+    possibleOverlayRedactionRisk = allSpans.some(
+      (sp) => !isRedactionPlaceholder(sp.text) && allDarkRects.some((rc) => spanOverlapsRect(sp, rc)),
+    );
+  }
+
+  // Extract unflattened annotation /Contents (...) strings
+  const annotContents = Array.from(latin1.matchAll(/\/Contents\s*\(([^)\r\n]{1,240})\)/g))
+    .map((m) => m[1].trim())
+    .filter(Boolean);
+  const annotationContentsCount = annotContents.length;
 
   let canaryFound = null;
   if (opts.canary && typeof opts.canary === 'string' && opts.canary.trim().length > 0) {
@@ -266,7 +439,7 @@ export function auditPdfBuffer(buf, opts = {}) {
     findings.push('CRITICAL: Supplied redacted canary string is still present verbatim in raw or FlateDecode-decompressed PDF streams.');
   }
   if (possibleOverlayRedactionRisk) {
-    findings.push('HIGH: Black filled rectangle drawing operators co-occur with PDF text operators (verify redaction was burned/removed rather than drawn as an overlay).');
+    findings.push('HIGH: Live PDF text coordinates overlap a dark filled rectangle or dark redaction annotation (verify true content removal rather than visual overlay).');
   }
   if (isEncrypted) {
     findings.push('MEDIUM: PDF /Encrypt dictionary detected — encrypted streams cannot be statically audited and require decryption before redaction verification.');
@@ -283,6 +456,9 @@ export function auditPdfBuffer(buf, opts = {}) {
   if (hasAcroForm) {
     findings.push('MEDIUM: Unflattened /AcroForm interactive fields detected (field values may remain editable or extractable).');
   }
+  if (annotationContentsCount > 0) {
+    findings.push(`MEDIUM: Unflattened PDF annotation /Contents strings detected (${annotationContentsCount}).`);
+  }
   if (hasOptionalContent) {
     findings.push('LOW: Optional Content Groups (/OCProperties) detected — hidden layers may contain unrendered text.');
   }
@@ -296,14 +472,21 @@ export function auditPdfBuffer(buf, opts = {}) {
   let riskLevel = 'clean';
   if (canaryFound === true || possibleOverlayRedactionRisk) {
     riskLevel = 'high';
-  } else if (isEncrypted || Object.keys(infoMetadata).length > 0 || hasXmpMetadata || hasIncrementalUpdates || hasAcroForm) {
+  } else if (
+    isEncrypted ||
+    Object.keys(infoMetadata).length > 0 ||
+    hasXmpMetadata ||
+    hasIncrementalUpdates ||
+    hasAcroForm ||
+    annotationContentsCount > 0
+  ) {
     riskLevel = 'medium';
   } else if (hasOptionalContent || uninspectedStreams > 0 || (hasCropBox && hasMediaBox)) {
     riskLevel = 'low';
   }
 
   const scopeNote =
-    'Static audit inspects raw PDF bytes and standard /FlateDecode streams via built-in node:zlib. Encrypted streams, non-FlateDecode/multi-filter streams, and rasterized image text are not decoded; a clean static result does not alone guarantee safe redaction.';
+    'Static audit inspects raw PDF bytes and standard /FlateDecode streams via built-in node:zlib, checking geometric overlap between positioned text spans and dark rectangles/annotations (grayscale, RGB, CMYK; ignoring <4pt rules). Encrypted streams, non-FlateDecode/multi-filter streams, and rasterized image text are not decoded; a clean static result does not alone guarantee safe redaction.';
 
   return {
     valid_pdf_header: true,
@@ -320,7 +503,8 @@ export function auditPdfBuffer(buf, opts = {}) {
       info_metadata: infoMetadata,
       has_xmp_metadata: hasXmpMetadata,
       has_acroform: hasAcroForm,
-      has_annotations: hasAnnotations,
+      has_annotations: hasAnnotations || annotationContentsCount > 0,
+      annotation_contents_count: annotationContentsCount,
       has_optional_content_layers: hasOptionalContent,
       has_cropbox_and_mediabox: hasCropBox && hasMediaBox,
       possible_overlay_redaction_risk: possibleOverlayRedactionRisk,
