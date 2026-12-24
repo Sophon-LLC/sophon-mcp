@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import zlib from 'node:zlib';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { handleJsonRpc, TOOLS } from '../src/server.mjs';
@@ -107,6 +108,26 @@ test('audit_pdf_bytes_locally detects fake black-box redaction, Info metadata, a
     { transport: 'http' }
   );
   assert.equal(blocked.result.isError, true);
+});
+
+test('audit_pdf_bytes_locally decompresses FlateDecode streams to catch hidden overlay redactions', () => {
+  const payload = Buffer.from(
+    'BT /F1 12 Tf (FLATE-CANARY-SECRET-42) Tj ET\n0 0 0 rg 12 24 180 18 re f\n',
+    'latin1'
+  );
+  const deflated = zlib.deflateSync(payload);
+  const compressedPdf = Buffer.concat([
+    Buffer.from(`%PDF-1.7\n1 0 obj << /Filter /FlateDecode /Length ${deflated.length} >>\nstream\n`, 'latin1'),
+    deflated,
+    Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+  ]);
+  const report = auditPdfBuffer(compressedPdf, { canary: 'FLATE-CANARY-SECRET-42' });
+  assert.equal(report.valid_pdf_header, true);
+  assert.equal(report.risk_level, 'high');
+  assert.equal(report.signals.flate_streams_decompressed, 1);
+  assert.equal(report.signals.canary_found_in_bytes, true);
+  assert.equal(report.signals.possible_overlay_redaction_risk, true);
+  assert.ok(report.scope_note.includes('FlateDecode'));
 });
 
 test('stdio transport responds cleanly to initialize + tools/list', async () => {

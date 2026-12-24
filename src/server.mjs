@@ -8,7 +8,7 @@ const DATA_DIR = path.resolve(__dirname, '../data');
 
 export const SERVER_INFO = {
   name: 'sophon-mcp',
-  version: '1.0.0',
+  version: '1.0.1',
 };
 
 export const PROTOCOL_VERSION = '2025-03-26';
@@ -136,7 +136,7 @@ export const TOOLS = [
     name: 'audit_pdf_bytes_locally',
     title: 'Audit PDF Redaction & Metadata Locally',
     description:
-      'Inspect a PDF locally in memory (zero network upload) for fake black-box redaction patterns, residual /Info or XMP metadata, incremental %%EOF history, unflattened AcroForm fields, and optional canary strings.',
+      'Inspect a PDF locally in memory (zero network upload) across raw bytes and standard /FlateDecode streams for fake black-box redaction patterns, residual /Info or XMP metadata, incremental %%EOF history, unflattened AcroForm fields, encryption flags, and optional canary strings. Does not decode encrypted, non-FlateDecode, or image-only PDFs.',
     annotations: {
       title: 'Audit PDF Redaction & Metadata Locally',
       readOnlyHint: true,

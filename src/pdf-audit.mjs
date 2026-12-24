@@ -1,9 +1,77 @@
+import zlib from 'node:zlib';
+
 const INFO_KEYS = ['Author', 'Creator', 'Producer', 'Title', 'Subject', 'Keywords', 'CreationDate', 'ModDate'];
 const MAX_PDF_BYTES = 5 * 1024 * 1024; // 5 MiB safety cap
+const MAX_FLATE_STREAMS = 64;
+const MAX_INFLATED_PER_STREAM = 2 * 1024 * 1024; // 2 MiB per-stream zip-bomb guard
+const MAX_TOTAL_INFLATED = 8 * 1024 * 1024; // 8 MiB aggregate cap
+
+/**
+ * Extract and safely inflate standard /FlateDecode PDF streams in memory using
+ * Node's built-in zlib (zero external dependencies).
+ * @param {Buffer} buf
+ * @param {string} latin1
+ */
+function inspectPdfStreams(buf, latin1) {
+  const decodedParts = [];
+  let flateDecompressed = 0;
+  let uninspectedStreams = 0;
+  let totalInflatedBytes = 0;
+
+  const streamRe = /stream(?:\r\n|\n)/g;
+  let match;
+  while ((match = streamRe.exec(latin1)) !== null) {
+    const dataStart = match.index + match[0].length;
+    const endIdx = latin1.indexOf('endstream', dataStart);
+    if (endIdx === -1) break;
+    streamRe.lastIndex = endIdx + 'endstream'.length;
+
+    const dictWindow = latin1.slice(Math.max(0, match.index - 512), match.index);
+    const hasFilter = /\/Filter\b/.test(dictWindow);
+    const hasFlate = /\/FlateDecode\b/.test(dictWindow);
+    const hasOtherFilter = /\/(ASCII85Decode|ASCIIHexDecode|LZWDecode|RunLengthDecode|CCITTFaxDecode|JBIG2Decode|DCTDecode|JPXDecode|Crypt)\b/.test(dictWindow);
+
+    if (!hasFilter) {
+      // Uncompressed stream is already visible in latin1
+      continue;
+    }
+
+    if (!hasFlate || hasOtherFilter || flateDecompressed >= MAX_FLATE_STREAMS || totalInflatedBytes >= MAX_TOTAL_INFLATED) {
+      uninspectedStreams += 1;
+      continue;
+    }
+
+    let dataEnd = endIdx;
+    if (dataEnd > dataStart && buf[dataEnd - 1] === 0x0a) dataEnd -= 1;
+    if (dataEnd > dataStart && buf[dataEnd - 1] === 0x0d) dataEnd -= 1;
+    if (dataEnd <= dataStart) continue;
+
+    const rawSlice = buf.subarray(dataStart, dataEnd);
+    const remainingBudget = Math.min(MAX_INFLATED_PER_STREAM, MAX_TOTAL_INFLATED - totalInflatedBytes);
+    let inflated = null;
+    try {
+      inflated = zlib.inflateSync(rawSlice, { maxOutputLength: remainingBudget });
+    } catch {
+      try {
+        inflated = zlib.inflateRawSync(rawSlice, { maxOutputLength: remainingBudget });
+      } catch {
+        uninspectedStreams += 1;
+      }
+    }
+    if (inflated) {
+      flateDecompressed += 1;
+      totalInflatedBytes += inflated.length;
+      decodedParts.push(inflated.toString('latin1'));
+    }
+  }
+
+  return { decodedParts, flateDecompressed, uninspectedStreams };
+}
 
 /**
  * Deterministic in-memory PDF security & metadata hygiene audit.
  * Performs zero external network calls and never mutates input bytes.
+ * Inspects both raw PDF bytes and standard /FlateDecode streams via built-in node:zlib.
  * @param {Buffer} buf
  * @param {{ canary?: string }} [opts]
  */
@@ -30,12 +98,16 @@ export function auditPdfBuffer(buf, opts = {}) {
   const pdfVersion = headerMatch[1];
   const eofCount = (latin1.match(/%%EOF/g) || []).length;
   const hasIncrementalUpdates = eofCount > 1;
+  const isEncrypted = /\/Encrypt\b/.test(latin1);
   const hasXmpMetadata = /<x:xmpmeta\b/i.test(latin1) || /\/Subtype\s*\/XML/i.test(latin1);
   const hasAcroForm = /\/AcroForm\b/.test(latin1);
   const hasAnnotations = /\/Annots\b/.test(latin1);
   const hasOptionalContent = /\/OCProperties\b/.test(latin1);
   const hasCropBox = /\/CropBox\b/.test(latin1);
   const hasMediaBox = /\/MediaBox\b/.test(latin1);
+
+  const { decodedParts, flateDecompressed, uninspectedStreams } = inspectPdfStreams(buf, latin1);
+  const corpora = [latin1, ...decodedParts];
 
   const infoMetadata = {};
   for (const key of INFO_KEYS) {
@@ -45,22 +117,26 @@ export function auditPdfBuffer(buf, opts = {}) {
     }
   }
 
-  // Detect simple black-box overlay pattern (0 0 0 rg ... re f) co-occurring with BT ... ET text streams
-  const hasBlackFillRect = /(?:0\s+0\s+0\s+rg|0\s+g)[\s\S]{0,120}\bre\b[\s\S]{0,20}\bf\b/.test(latin1);
-  const hasTextOperators = /\bBT\b[\s\S]{0,2000}\bT[jJ]\b/.test(latin1);
+  // Detect black-box overlay pattern (0 0 0 rg ... re f) co-occurring with BT ... ET text operators
+  // across raw PDF bytes and decompressed /FlateDecode content streams
+  const hasBlackFillRect = corpora.some((txt) => /(?:0\s+0\s+0\s+rg|0\s+g)[\s\S]{0,120}\bre\b[\s\S]{0,20}\bf\b/.test(txt));
+  const hasTextOperators = corpora.some((txt) => /\bBT\b[\s\S]{0,2000}\bT[jJ]\b/.test(txt));
   const possibleOverlayRedactionRisk = hasBlackFillRect && hasTextOperators;
 
   let canaryFound = null;
   if (opts.canary && typeof opts.canary === 'string' && opts.canary.trim().length > 0) {
-    canaryFound = latin1.includes(opts.canary);
+    canaryFound = corpora.some((txt) => txt.includes(opts.canary));
   }
 
   const findings = [];
   if (canaryFound === true) {
-    findings.push('CRITICAL: Supplied redacted canary string is still present verbatim in PDF byte stream.');
+    findings.push('CRITICAL: Supplied redacted canary string is still present verbatim in raw or FlateDecode-decompressed PDF streams.');
   }
   if (possibleOverlayRedactionRisk) {
-    findings.push('HIGH: Black filled rectangle drawing operators co-occur with plaintext PDF text operators (verify redaction was burned/removed rather than drawn as an overlay).');
+    findings.push('HIGH: Black filled rectangle drawing operators co-occur with PDF text operators (verify redaction was burned/removed rather than drawn as an overlay).');
+  }
+  if (isEncrypted) {
+    findings.push('MEDIUM: PDF /Encrypt dictionary detected — encrypted streams cannot be statically audited and require decryption before redaction verification.');
   }
   if (Object.keys(infoMetadata).length > 0) {
     findings.push(`MEDIUM: Residual /Info metadata keys detected (${Object.keys(infoMetadata).join(', ')}).`);
@@ -77,6 +153,9 @@ export function auditPdfBuffer(buf, opts = {}) {
   if (hasOptionalContent) {
     findings.push('LOW: Optional Content Groups (/OCProperties) detected — hidden layers may contain unrendered text.');
   }
+  if (uninspectedStreams > 0) {
+    findings.push(`INFO: ${uninspectedStreams} stream(s) used non-FlateDecode filters, failed inflation, or exceeded static decode caps — inspect with qpdf/pdftotext for full coverage.`);
+  }
   if (hasCropBox && hasMediaBox) {
     findings.push('INFO: Both /MediaBox and /CropBox present — verify sensitive text outside /CropBox margins was purged.');
   }
@@ -84,20 +163,27 @@ export function auditPdfBuffer(buf, opts = {}) {
   let riskLevel = 'clean';
   if (canaryFound === true || possibleOverlayRedactionRisk) {
     riskLevel = 'high';
-  } else if (Object.keys(infoMetadata).length > 0 || hasXmpMetadata || hasIncrementalUpdates || hasAcroForm) {
+  } else if (isEncrypted || Object.keys(infoMetadata).length > 0 || hasXmpMetadata || hasIncrementalUpdates || hasAcroForm) {
     riskLevel = 'medium';
-  } else if (hasOptionalContent || (hasCropBox && hasMediaBox)) {
+  } else if (hasOptionalContent || uninspectedStreams > 0 || (hasCropBox && hasMediaBox)) {
     riskLevel = 'low';
   }
+
+  const scopeNote =
+    'Static audit inspects raw PDF bytes and standard /FlateDecode streams via built-in node:zlib. Encrypted streams, non-FlateDecode/multi-filter streams, and rasterized image text are not decoded; a clean static result does not alone guarantee safe redaction.';
 
   return {
     valid_pdf_header: true,
     pdf_version: pdfVersion,
     bytes: buf.length,
     risk_level: riskLevel,
+    scope_note: scopeNote,
     signals: {
       eof_markers: eofCount,
       incremental_updates: hasIncrementalUpdates,
+      is_encrypted: isEncrypted,
+      flate_streams_decompressed: flateDecompressed,
+      uninspected_streams: uninspectedStreams,
       info_metadata: infoMetadata,
       has_xmp_metadata: hasXmpMetadata,
       has_acroform: hasAcroForm,
@@ -109,7 +195,9 @@ export function auditPdfBuffer(buf, opts = {}) {
     },
     findings,
     remediation: findings.length === 0
-      ? ['No static byte-level metadata, incremental-save, or overlay redaction warnings detected.']
+      ? [
+          'No static byte-level, FlateDecode-stream, metadata, or incremental-save warnings detected. Always pair static checks with pdftotext and visual verification before sharing sensitive files.',
+        ]
       : [
           'Use true content-stream redaction (not visual black rectangles) and verify extracted text via pdftotext.',
           'Rewrite or linearize PDFs to eliminate incremental %%EOF revisions and strip /Info + XMP metadata.',
