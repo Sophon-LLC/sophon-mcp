@@ -69,6 +69,35 @@ test('sophon-pdf-audit honors --fail-on medium vs high for residual metadata', (
   }
 });
 
+test('sophon-pdf-audit emits valid OASIS SARIF 2.1.0 report for GitHub Code Scanning', () => {
+  const dir = makeTempDir();
+  try {
+    const leakPdf = path.join(dir, 'sample-leak.pdf');
+    const sarifPath = path.join(dir, 'audit.sarif');
+    fs.writeFileSync(
+      leakPdf,
+      '%PDF-1.7\n1 0 obj << /Author (Internal) /Length 64 >> stream\nBT (CANARY-42) Tj ET 0 0 0 rg 10 10 100 20 re f\nendstream endobj\n%%EOF\n%%EOF\n'
+    );
+    const res = spawnSync(
+      process.execPath,
+      [CLI, '--fail-on', 'high', '--canary', 'CANARY-42', '--sarif', sarifPath, leakPdf],
+      { encoding: 'utf8' }
+    );
+    assert.equal(res.status, 1);
+    const sarif = JSON.parse(fs.readFileSync(sarifPath, 'utf8'));
+    assert.equal(sarif.version, '2.1.0');
+    assert.equal(sarif.runs[0].tool.driver.name, 'sophon-pdf-audit');
+    assert.equal(sarif.runs[0].tool.driver.rules.length, 6);
+    const ruleIds = new Set(sarif.runs[0].results.map((r) => r.ruleId));
+    assert.equal(ruleIds.has('SOPHON-PDF-001'), true);
+    assert.equal(ruleIds.has('SOPHON-PDF-002'), true);
+    assert.equal(ruleIds.has('SOPHON-PDF-003'), true);
+    assert.equal(ruleIds.has('SOPHON-PDF-004'), true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('n8n integration workflow JSON is valid and wires all nodes cleanly', () => {
   const wf = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'examples/integrations/n8n-pdf-redaction-gate-workflow.json'), 'utf8'));
   assert.equal(Array.isArray(wf.nodes), true);

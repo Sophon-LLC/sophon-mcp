@@ -17,6 +17,10 @@ inputs:
     description: 'Optional canary string to verify was fully purged from PDF streams'
     required: false
     default: ''
+  sarif-file:
+    description: 'Optional path to write OASIS SARIF 2.1.0 results for GitHub Code Scanning (upload-sarif)'
+    required: false
+    default: ''
   node-version:
     description: 'Node.js major version (>=20)'
     required: false
@@ -31,6 +35,9 @@ outputs:
   highest-risk:
     description: 'Highest detected risk level (clean, low, medium, high)'
     value: ${{ steps.audit.outputs.highest-risk }}
+  sarif-file:
+    description: 'Path to generated SARIF 2.1.0 report if sarif-file input was provided'
+    value: ${{ steps.audit.outputs.sarif-file }}
 runs:
   using: 'composite'
   steps:
@@ -45,10 +52,14 @@ runs:
         INPUT_PATHS: ${{ inputs.paths }}
         INPUT_FAIL_ON: ${{ inputs.fail-on }}
         INPUT_CANARY: ${{ inputs.canary }}
+        INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
       run: |
         args=(--fail-on "$INPUT_FAIL_ON")
         if [ -n "$INPUT_CANARY" ]; then
           args+=(--canary "$INPUT_CANARY")
+        fi
+        if [ -n "$INPUT_SARIF_FILE" ]; then
+          args+=(--sarif "$INPUT_SARIF_FILE")
         fi
         if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
           args+=(--summary-file "$GITHUB_STEP_SUMMARY")

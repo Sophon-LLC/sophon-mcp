@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  security-events: write
 
 jobs:
   pdf-redaction-audit:
@@ -18,3 +19,9 @@ jobs:
         with:
           paths: 'docs/ public/'
           fail-on: 'high'
+          sarif-file: 'sophon-pdf-audit.sarif'
+      - name: Upload SARIF 2.1.0 alerts to GitHub Code Scanning
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: 'sophon-pdf-audit.sarif'

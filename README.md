@@ -67,12 +67,13 @@ MIT — see [LICENSE](LICENSE). Bundled benchmark catalogs follow their MIT / CC
 
 Beyond MCP clients and Agent Skills, the zero-dependency offline auditor ships as a standalone CLI (`sophon-pdf-audit`), a composite **GitHub Action** (`action.yml`), and a **`pre-commit` hook** (`.pre-commit-hooks.yaml`):
 
-- **GitHub Actions PR Gate** ([workflow example](examples/integrations/github-actions-pdf-gate.yml)):
+- **GitHub Actions PR Gate + SARIF 2.1.0 Code Scanning** ([workflow example](examples/integrations/github-actions-pdf-gate.yml)):
   ```yaml
   - uses: Sophon-LLC/sophon-mcp@main
     with:
       paths: 'docs/ public/'
       fail-on: 'high'
+      sarif-file: 'sophon-pdf-audit.sarif'
   ```
 - **`pre-commit` Hook** ([config example](examples/integrations/pre-commit-config.yaml)):
   ```yaml
