@@ -7,30 +7,70 @@ const MAX_INFLATED_PER_STREAM = 2 * 1024 * 1024; // 2 MiB per-stream zip-bomb gu
 const MAX_TOTAL_INFLATED = 8 * 1024 * 1024; // 8 MiB aggregate cap
 
 /**
+ * Locate the first unquoted PDF `%` comment delimiter on a single line range
+ * `[lineStart, endInclusive]`, ignoring `%` inside parenthesized string literals.
+ * @param {string} latin1
+ * @param {number} lineStart
+ * @param {number} endInclusive
+ */
+function findUnquotedPercent(latin1, lineStart, endInclusive) {
+  let parenDepth = 0;
+  for (let i = lineStart; i <= endInclusive; i += 1) {
+    const c = latin1[i];
+    if (parenDepth > 0) {
+      if (c === '\\') {
+        i += 1;
+      } else if (c === '(') {
+        parenDepth += 1;
+      } else if (c === ')') {
+        parenDepth -= 1;
+      }
+    } else if (c === '(') {
+      parenDepth = 1;
+    } else if (c === '%') {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/**
  * Extract the full balanced PDF dictionary (`<< ... >>`) immediately preceding
- * a `stream` keyword (ignoring arbitrary whitespace/comments between `>>` and
- * `stream`). Returns null if no valid balanced dictionary precedes the stream.
+ * a `stream` keyword (skipping arbitrary whitespace and `% ...` PDF comments
+ * between `>>` and `stream`). Bounded by `minPos` (the previous `endstream`
+ * offset) so total scan work across the entire PDF is strictly O(N).
+ * Returns null if no valid balanced dictionary precedes the stream.
  * @param {string} latin1
  * @param {number} streamIdx
+ * @param {number} minPos
  */
-function extractPrecedingStreamDict(latin1, streamIdx) {
+function extractPrecedingStreamDict(latin1, streamIdx, minPos) {
   let cursor = streamIdx - 1;
-  // Skip arbitrary whitespace and PDF % comments between `>>` and `stream`
-  while (cursor >= 0) {
+  // Skip arbitrary whitespace and PDF `% ...` comments between `>>` and `stream`
+  while (cursor >= minPos) {
     const ch = latin1[cursor];
     if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n' || ch === '\f' || ch === '\0') {
       cursor -= 1;
       continue;
     }
+    let lineStart = cursor;
+    while (lineStart > minPos && latin1[lineStart - 1] !== '\n' && latin1[lineStart - 1] !== '\r') {
+      lineStart -= 1;
+    }
+    const commentIdx = findUnquotedPercent(latin1, lineStart, cursor);
+    if (commentIdx !== -1) {
+      cursor = commentIdx - 1;
+      continue;
+    }
     break;
   }
-  if (cursor < 1 || latin1[cursor] !== '>' || latin1[cursor - 1] !== '>') {
+  if (cursor < minPos + 1 || latin1[cursor] !== '>' || latin1[cursor - 1] !== '>') {
     return null;
   }
   const dictEnd = cursor + 1;
   let depth = 1;
   cursor -= 2;
-  while (cursor >= 1 && depth > 0) {
+  while (cursor >= minPos + 1 && depth > 0) {
     if (latin1[cursor] === '>' && latin1[cursor - 1] === '>') {
       depth += 1;
       cursor -= 2;
@@ -48,10 +88,11 @@ function extractPrecedingStreamDict(latin1, streamIdx) {
 }
 
 /**
- * Extract and safely inflate standard /FlateDecode PDF streams in memory using
- * Node's built-in zlib (zero external dependencies).
- * Parses the full balanced `<< ... >>` stream dictionary preceding each `stream`
- * keyword so arbitrarily padded/large dictionaries are never misclassified.
+ * Extract and safely inflate single-stage `/FlateDecode` PDF streams in memory
+ * using Node's built-in zlib (zero external dependencies).
+ * Bounded O(N) backward scanning parses full balanced `<< ... >>` dictionaries
+ * (including intervening `%` comments) and flags multi-filter chains or
+ * unclassifiable streams in `uninspectedStreams` rather than skipping silently.
  * @param {Buffer} buf
  * @param {string} latin1
  */
@@ -60,16 +101,28 @@ function inspectPdfStreams(buf, latin1) {
   let flateDecompressed = 0;
   let uninspectedStreams = 0;
   let totalInflatedBytes = 0;
+  let minScanPos = 0;
 
-  const streamRe = /stream(?:\r\n|\n)/g;
+  const streamRe = /\bstream(?:\r\n|\n)/g;
   let match;
   while ((match = streamRe.exec(latin1)) !== null) {
+    // Ignore `stream` occurring inside a PDF `%` comment line
+    let lineStart = match.index;
+    while (lineStart > minScanPos && latin1[lineStart - 1] !== '\n' && latin1[lineStart - 1] !== '\r') {
+      lineStart -= 1;
+    }
+    if (findUnquotedPercent(latin1, lineStart, match.index - 1) !== -1) {
+      continue;
+    }
+
     const dataStart = match.index + match[0].length;
     const endIdx = latin1.indexOf('endstream', dataStart);
     if (endIdx === -1) break;
-    streamRe.lastIndex = endIdx + 'endstream'.length;
+    const nextMinPos = endIdx + 'endstream'.length;
+    streamRe.lastIndex = nextMinPos;
 
-    const dictStr = extractPrecedingStreamDict(latin1, match.index);
+    const dictStr = extractPrecedingStreamDict(latin1, match.index, minScanPos);
+    minScanPos = nextMinPos;
     if (dictStr === null) {
       // Cannot classify stream dictionary reliably; flag as uninspected rather than skipping silently
       uninspectedStreams += 1;
@@ -77,7 +130,7 @@ function inspectPdfStreams(buf, latin1) {
     }
 
     const hasFilter = /\/Filter\b/.test(dictStr);
-    const hasFlate = /\/FlateDecode\b/.test(dictStr);
+    const flateCount = (dictStr.match(/\/FlateDecode\b/g) || []).length;
     const hasOtherFilter = /\/(ASCII85Decode|ASCIIHexDecode|LZWDecode|RunLengthDecode|CCITTFaxDecode|JBIG2Decode|DCTDecode|JPXDecode|Crypt)\b/.test(dictStr);
 
     if (!hasFilter) {
@@ -85,7 +138,7 @@ function inspectPdfStreams(buf, latin1) {
       continue;
     }
 
-    if (!hasFlate || hasOtherFilter || flateDecompressed >= MAX_FLATE_STREAMS || totalInflatedBytes >= MAX_TOTAL_INFLATED) {
+    if (flateCount !== 1 || hasOtherFilter || flateDecompressed >= MAX_FLATE_STREAMS || totalInflatedBytes >= MAX_TOTAL_INFLATED) {
       uninspectedStreams += 1;
       continue;
     }

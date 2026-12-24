@@ -152,6 +152,44 @@ test('audit_pdf_bytes_locally parses full stream dictionaries exceeding 512 byte
   assert.equal(report.signals.possible_overlay_redaction_risk, true);
 });
 
+test('audit_pdf_bytes_locally skips PDF comments between dictionary and stream', () => {
+  const payload = Buffer.from(
+    'BT /F1 12 Tf (COMMENTED-CANARY-888) Tj ET\n0 0 0 rg 5 5 100 12 re f\n',
+    'latin1'
+  );
+  const deflated = zlib.deflateSync(payload);
+  const commentedPdf = Buffer.concat([
+    Buffer.from(
+      `%PDF-1.7\n1 0 obj << /Filter /FlateDecode /Length ${deflated.length} >>\n% writer comment before stream\nstream\n`,
+      'latin1'
+    ),
+    deflated,
+    Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+  ]);
+  const report = auditPdfBuffer(commentedPdf, { canary: 'COMMENTED-CANARY-888' });
+  assert.equal(report.risk_level, 'high');
+  assert.equal(report.signals.flate_streams_decompressed, 1);
+  assert.equal(report.signals.canary_found_in_bytes, true);
+  assert.equal(report.signals.possible_overlay_redaction_risk, true);
+});
+
+test('audit_pdf_bytes_locally flags multi-stage FlateDecode filter chains as uninspected', () => {
+  const once = zlib.deflateSync(Buffer.from('BT (DOUBLE-FLATE-999) Tj ET', 'latin1'));
+  const twice = zlib.deflateSync(once);
+  const doubleFlatePdf = Buffer.concat([
+    Buffer.from(
+      `%PDF-1.7\n1 0 obj << /Filter [/FlateDecode /FlateDecode] /Length ${twice.length} >>\nstream\n`,
+      'latin1'
+    ),
+    twice,
+    Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+  ]);
+  const report = auditPdfBuffer(doubleFlatePdf, { canary: 'DOUBLE-FLATE-999' });
+  assert.equal(report.signals.flate_streams_decompressed, 0);
+  assert.equal(report.signals.uninspected_streams, 1);
+  assert.notEqual(report.risk_level, 'clean');
+});
+
 test('stdio transport responds cleanly to initialize + tools/list', async () => {
   const proc = spawn(process.execPath, [ENTRY], { stdio: ['pipe', 'pipe', 'pipe'] });
   const lines = [];
