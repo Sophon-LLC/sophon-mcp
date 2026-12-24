@@ -38,7 +38,7 @@ safe_pdfs, quarantined = filter_safe_pdfs('./incoming-pdfs', fail_on='high')
 
 ## Option B — Agentic MCP Preflight
 
-Connect `npx -y @sophon-llc/sophon-mcp` to any MCP-compatible host (Claude Code, Codex, OpenClaw, Cursor, Windsurf, Dify/Open WebUI MCP bridge) and instruct the agent to call `audit_pdf_bytes_locally` before summarizing or indexing sensitive PDFs.
+Connect `npx -y github:Sophon-LLC/sophon-mcp#v1.0.7` to any MCP-compatible host (Claude Code, Codex, OpenClaw, Cursor, Windsurf, Dify/Open WebUI MCP bridge) and instruct the agent to call `audit_pdf_bytes_locally` before summarizing or indexing sensitive PDFs.
 
 ## Scope & Limitations
 
