@@ -21,7 +21,7 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://sophon-llc.github.io/"
+Homepage = "https://cueoffice.ai/"
 Repository = "https://github.com/Sophon-LLC/sophon-mcp"
 Documentation = "https://sophon-mcp.readthedocs.io/en/latest/"
 "Interactive Checker" = "https://sophon-llc.github.io/office-pdf-local-fidelity-benchmark/"
