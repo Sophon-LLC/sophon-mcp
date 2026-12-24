@@ -19,6 +19,133 @@ MAX_FLATE_STREAMS = 64
 MAX_INFLATED_PER_STREAM = 2 * 1024 * 1024
 
 
+DARK_COLOR_RE = (
+    r"(?:0(?:\.0+)?\s+g|0(?:\.0+)?\s+0(?:\.0+)?\s+0(?:\.0+)?\s+rg|"
+    r"0(?:\.0+)?\s+0(?:\.0+)?\s+0(?:\.0+)?\s+1(?:\.0+)?\s+k)"
+)
+RECT_RE = re.compile(
+    r"(?:^|[\s\r\n])"
+    + DARK_COLOR_RE
+    + r"(?:[\s\r\n]+(?:q[\s\r\n]+)?([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+cm)?"
+    + r"[\s\r\n]+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+re\s+(?:f\*?|B\*?)\b",
+    re.MULTILINE,
+)
+POLY_RE = re.compile(
+    r"(?:^|[\s\r\n])"
+    + DARK_COLOR_RE
+    + r"[\s\r\n]+([-\d.]+)\s+([-\d.]+)\s+m\s+([-\d.]+)\s+([-\d.]+)\s+l\s+([-\d.]+)\s+([-\d.]+)\s+l\s+([-\d.]+)\s+([-\d.]+)\s+l\s+h\s+(?:f\*?|B\*?)\b",
+    re.MULTILINE,
+)
+TEXT_OP_RE = re.compile(
+    r"([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+Tm\b|"
+    r"([-\d.]+)\s+([-\d.]+)\s+T[dD]\b|"
+    r"\[((?:[^\]\\]|\\.)*)\]\s*TJ\b|"
+    r"\(((?:[^)\\]|\\.)*)\)\s*Tj\b"
+)
+
+
+def _decode_pdf_literals(fragment: str) -> str:
+    parts = []
+    i, n = 0, len(fragment)
+    while i < n:
+        if fragment[i] == "(":
+            depth, buf = 1, []
+            i += 1
+            while i < n and depth > 0:
+                ch = fragment[i]
+                if ch == "\\" and i + 1 < n:
+                    nxt = fragment[i + 1]
+                    buf.append({"n": "\n", "r": "\r", "t": "\t"}.get(nxt, nxt))
+                    i += 2
+                    continue
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        i += 1
+                        break
+                buf.append(ch)
+                i += 1
+            cleaned = "".join(c for c in "".join(buf) if c in "\n\t" or 32 <= ord(c) <= 126).strip()
+            if cleaned:
+                parts.append(cleaned)
+        else:
+            i += 1
+    return "".join(parts)
+
+
+def _extract_positioned_spans(stream_content: str):
+    spans = []
+    for bm in re.finditer(r"\bBT\b([\s\S]*?)\bET\b", stream_content):
+        tx, ty = 0.0, 0.0
+        for om in TEXT_OP_RE.finditer(bm.group(1)):
+            if om.group(5) is not None:
+                tx, ty = float(om.group(5)), float(om.group(6))
+            elif om.group(7) is not None:
+                tx += float(om.group(7))
+                ty += float(om.group(8))
+            elif om.group(9) is not None:
+                txt = _decode_pdf_literals(om.group(9))
+                if txt:
+                    spans.append((txt, tx, ty))
+            elif om.group(10) is not None:
+                txt = _decode_pdf_literals("(" + om.group(10) + ")")
+                if txt:
+                    spans.append((txt, tx, ty))
+    return spans
+
+
+def _extract_dark_rects(stream_content: str):
+    rects = []
+    for m in RECT_RE.finditer(stream_content):
+        tx = float(m.group(5)) if m.group(5) is not None else 0.0
+        ty = float(m.group(6)) if m.group(6) is not None else 0.0
+        x, y, w, h = float(m.group(7)) + tx, float(m.group(8)) + ty, float(m.group(9)), float(m.group(10))
+        if abs(w) < 4.0 or abs(h) < 4.0:
+            continue
+        rects.append((min(x, x + w), min(y, y + h), max(x, x + w), max(y, y + h)))
+    for m in POLY_RE.finditer(stream_content):
+        xs = [float(m.group(1)), float(m.group(3)), float(m.group(5)), float(m.group(7))]
+        ys = [float(m.group(2)), float(m.group(4)), float(m.group(6)), float(m.group(8))]
+        x1, x2, y1, y2 = min(xs), max(xs), min(ys), max(ys)
+        if x2 - x1 < 4.0 or y2 - y1 < 4.0:
+            continue
+        rects.append((x1, y1, x2, y2))
+    return rects
+
+
+def _extract_dark_annot_rects(latin1: str):
+    rects = []
+    for m in re.finditer(r"<<[\s\S]{0,600}?/Subtype\s*/(Square|Redact|Highlight|Ink)[\s\S]{0,600}?>>", latin1):
+        d, subtype = m.group(0), m.group(1)
+        rm = re.search(r"/Rect\s*\[\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*\]", d)
+        if not rm:
+            continue
+        ic = re.search(r"/(?:IC|C)\s*\[\s*([-\d.]+)(?:\s+([-\d.]+)\s+([-\d.]+))?\s*\]", d)
+        is_dark = subtype == "Redact" or (
+            ic is not None
+            and float(ic.group(1)) <= 0.15
+            and (ic.group(2) is None or (float(ic.group(2)) <= 0.15 and float(ic.group(3)) <= 0.15))
+        )
+        if not is_dark:
+            continue
+        x1, x2 = sorted((float(rm.group(1)), float(rm.group(3))))
+        y1, y2 = sorted((float(rm.group(2)), float(rm.group(4))))
+        if x2 - x1 < 4.0 or y2 - y1 < 4.0:
+            continue
+        rects.append((x1, y1, x2, y2))
+    return rects
+
+
+def _overlaps(sp, rc) -> bool:
+    txt, x, y = sp
+    if re.match(r"^\[?\s*REDACTED\s*\]?$", txt.strip(), re.I):
+        return False
+    x1, y1, x2, y2 = rc
+    return (x1 - 8.0) <= x <= (x2 + 4.0) and (y1 - 8.0) <= y <= (y2 + 8.0)
+
+
 def audit_pdf_bytes_stdlib(pdf_bytes: bytes, canary: Optional[str] = None) -> dict:
     """Pure Python stdlib read-only static PDF redaction & metadata audit."""
     if not isinstance(pdf_bytes, (bytes, bytearray)) or len(pdf_bytes) == 0:
@@ -58,6 +185,9 @@ def audit_pdf_bytes_stdlib(pdf_bytes: bytes, canary: Optional[str] = None) -> di
     is_encrypted = bool(re.search(r"/Encrypt\b", latin1))
     has_xmp = ("<x:xmpmeta" in latin1) or ("/Subtype /XML" in latin1)
     has_acroform = bool(re.search(r"/AcroForm\b", latin1))
+    annot_contents = [m.group(1).strip() for m in re.finditer(r"/Contents\s*\(([^)\r\n]{1,240})\)", latin1) if m.group(1).strip()]
+    annotation_contents_count = len(annot_contents)
+    has_annotations = bool(re.search(r"/Annots\b", latin1)) or annotation_contents_count > 0
 
     info_metadata = {}
     for key in INFO_KEYS:
@@ -65,11 +195,18 @@ def audit_pdf_bytes_stdlib(pdf_bytes: bytes, canary: Optional[str] = None) -> di
         if km and km.group(1).strip():
             info_metadata[key] = km.group(1).strip()
 
-    has_black_rect = any(
-        re.search(r"(?:0\s+0\s+0\s+rg|0\s+g)[\s\S]{0,120}\bre\b[\s\S]{0,20}\bf\b", c) for c in corpora
-    )
-    has_text_ops = any(re.search(r"\bBT\b[\s\S]{0,2000}\bT[jJ]\b", c) for c in corpora)
-    overlay_risk = has_black_rect and has_text_ops
+    all_spans = []
+    all_rects = _extract_dark_annot_rects(latin1)
+    overlay_risk = False
+    for c in corpora:
+        spans = _extract_positioned_spans(c)
+        rects = _extract_dark_rects(c)
+        all_spans.extend(spans)
+        all_rects.extend(rects)
+        if not overlay_risk and spans and rects:
+            overlay_risk = any(_overlaps(sp, rc) for sp in spans for rc in rects)
+    if not overlay_risk and all_spans and all_rects:
+        overlay_risk = any(_overlaps(sp, rc) for sp in all_spans for rc in all_rects)
 
     canary_found = None
     if canary and canary.strip():
@@ -79,7 +216,7 @@ def audit_pdf_bytes_stdlib(pdf_bytes: bytes, canary: Optional[str] = None) -> di
     if canary_found:
         findings.append("CRITICAL: Supplied redacted canary string is still present in raw or FlateDecode streams.")
     if overlay_risk:
-        findings.append("HIGH: Black filled rectangle drawing operators co-occur with PDF text operators (verify true redaction).")
+        findings.append("HIGH: Live PDF text coordinates overlap a dark filled rectangle or dark redaction annotation (verify true content removal).")
     if is_encrypted:
         findings.append("MEDIUM: /Encrypt dictionary detected — decrypt locally before redaction verification.")
     if info_metadata:
@@ -90,12 +227,14 @@ def audit_pdf_bytes_stdlib(pdf_bytes: bytes, canary: Optional[str] = None) -> di
         findings.append(f"MEDIUM: Multiple %%EOF markers ({eof_count}) indicate incremental saves.")
     if has_acroform:
         findings.append("MEDIUM: Unflattened /AcroForm interactive fields detected.")
+    if annotation_contents_count > 0:
+        findings.append(f"MEDIUM: Unflattened PDF annotation /Contents strings detected ({annotation_contents_count}).")
     if uninspected_streams > 0:
         findings.append(f"INFO: {uninspected_streams} stream(s) could not be statically inflated — verify with qpdf/pdftotext.")
 
     if canary_found or overlay_risk:
         risk_level = "high"
-    elif is_encrypted or info_metadata or has_xmp or has_incremental or has_acroform:
+    elif is_encrypted or info_metadata or has_xmp or has_incremental or has_acroform or annotation_contents_count > 0:
         risk_level = "medium"
     elif uninspected_streams > 0:
         risk_level = "low"
@@ -115,11 +254,13 @@ def audit_pdf_bytes_stdlib(pdf_bytes: bytes, canary: Optional[str] = None) -> di
             "info_metadata": info_metadata,
             "has_xmp_metadata": has_xmp,
             "has_acroform": has_acroform,
+            "has_annotations": has_annotations,
+            "annotation_contents_count": annotation_contents_count,
             "possible_overlay_redaction_risk": overlay_risk,
             "canary_found_in_bytes": canary_found,
         },
         "findings": findings,
-        "scope_note": "Read-only offline static audit (Python stdlib). Does not perform OCR or modify PDFs. Full MCP server, CLI & GitHub Action: https://github.com/Sophon-LLC/sophon-mcp",
+        "scope_note": "Read-only offline static audit (Python stdlib, geometric text/box overlap across grayscale/RGB/CMYK, ignoring <4pt rules). Does not perform OCR or modify PDFs. Full MCP server, CLI & GitHub Action: https://github.com/Sophon-LLC/sophon-mcp",
     }
 
 

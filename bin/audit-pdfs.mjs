@@ -12,7 +12,7 @@ const SARIF_RULES = [
     name: 'PossibleOverlayRedactionLeak',
     shortDescription: { text: 'Possible visual black-box overlay over live PDF text' },
     fullDescription: {
-      text: 'The PDF contains both extractable text operators and filled rectangle drawing operators, which can indicate an insecure visual overlay redaction leaving underlying text recoverable.',
+      text: 'Positioned PDF text spans geometrically overlap a dark filled rectangle (grayscale/RGB/CMYK, ignoring <4pt table rules) or dark redaction annotation, indicating an insecure visual overlay leaving underlying text recoverable.',
     },
     defaultConfiguration: { level: 'error' },
   },
@@ -89,7 +89,7 @@ function buildSarifLog(results) {
       emit(
         'SOPHON-PDF-001',
         'error',
-        `Potential fake black-box redaction overlay detected (live text + filled rectangles) in ${uri}.`
+        `Potential fake black-box redaction overlay detected (positioned text overlaps dark rectangle/annotation) in ${uri}.`
       );
     }
     if (Object.keys(sig.info_metadata || {}).length > 0 || sig.has_xmp_metadata) {
@@ -104,8 +104,11 @@ function buildSarifLog(results) {
         `Multiple %%EOF markers (${sig.eof_markers}) indicate incremental-save revision history in ${uri}.`
       );
     }
-    if (sig.has_annotations || sig.has_acroform || sig.has_optional_content_layers) {
-      emit('SOPHON-PDF-005', 'note', `Unflattened annotations, AcroForm fields, or optional content layers present in ${uri}.`);
+    if (sig.has_annotations || sig.has_acroform || sig.has_optional_content_layers || (sig.annotation_contents_count || 0) > 0) {
+      const cnt = sig.annotation_contents_count || 0;
+      const lvl = cnt > 0 ? 'warning' : 'note';
+      const extra = cnt > 0 ? ` (${cnt} non-empty annotation /Contents string(s))` : '';
+      emit('SOPHON-PDF-005', lvl, `Unflattened annotations, AcroForm fields, or optional content layers present${extra} in ${uri}.`);
     }
     if (sig.is_encrypted || (sig.uninspected_streams || 0) > 0) {
       emit(

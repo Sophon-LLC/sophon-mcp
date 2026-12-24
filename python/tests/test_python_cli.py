@@ -100,6 +100,25 @@ class TestSophonPdfAuditPython(unittest.TestCase):
         self.assertEqual(rep_a["risk_level"], "medium")
         self.assertEqual(rep_a["signals"]["annotation_contents_count"], 1)
 
+    def test_open_webui_and_rag_guard_examples_stay_in_parity(self):
+        import importlib.util
+        ow_path = pathlib.Path(__file__).resolve().parents[2] / "examples" / "integrations" / "open-webui-pdf-redaction-audit-tool.py"
+        spec = importlib.util.spec_from_file_location("open_webui_parity", ow_path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        white_pdf = (
+            b"%PDF-1.7\n1 0 obj << /Length 70 >> stream\n"
+            b"BT /F1 12 Tf 72 720 Td (Public Text) Tj ET\n1.0 g 68 714 200 18 re f\n"
+            b"endstream endobj\n%%EOF\n"
+        )
+        cmyk_pdf = (
+            b"%PDF-1.7\n1 0 obj << /Length 85 >> stream\n"
+            b"BT /F1 12 Tf 72 720 Td (CMYK-SECRET-8811) Tj ET\n0 0 0 1 k 68 714 220 18 re f\n"
+            b"endstream endobj\n%%EOF\n"
+        )
+        self.assertEqual(mod.audit_pdf_bytes_stdlib(white_pdf)["risk_level"], "clean")
+        self.assertEqual(mod.audit_pdf_bytes_stdlib(cmyk_pdf)["risk_level"], "high")
+
 
 if __name__ == "__main__":
     unittest.main()
