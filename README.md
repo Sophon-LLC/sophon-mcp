@@ -10,7 +10,7 @@ All tools declare explicit MCP safety annotations (`readOnlyHint: true`, `destru
 
 | Tool | Description |
 | :--- | :--- |
-| `audit_pdf_bytes_locally` | Inspect a PDF locally in memory across raw bytes and standard `/FlateDecode` streams (via built-in `node:zlib`) for fake black-box redaction overlays, residual `/Info` & XMP metadata, incremental `%%EOF` save history, unflattened `/AcroForm` fields, `/Encrypt` flags, optional content layers, and leaked canary strings (zero network uploads). Does not decode encrypted, non-FlateDecode, or image-only PDFs; a clean static result does not alone guarantee safe redaction. |
+| `audit_pdf_bytes_locally` | Inspect a PDF locally in memory across raw bytes and standard `/FlateDecode` streams (via built-in `node:zlib`) for geometric text-under-dark-box redaction overlays (`0 g`, `0 0 0 rg`, `0 0 0 1 k` CMYK; ignoring `<4pt` thin table rules and `1.0 g` white boxes), unflattened `/Annots` `/Contents` strings (`signals.annotation_contents_count`), residual `/Info` & XMP metadata, incremental `%%EOF` save history, unflattened `/AcroForm` fields, `/Encrypt` flags, optional content layers, and leaked canary strings (zero network uploads). Does not decode encrypted, non-FlateDecode, or image-only PDFs; a clean static result does not alone guarantee safe redaction. |
 | `search_voice_agent_benchmarks` | Search and filter all 16 source-audited voice-agent, ASR, diarization, full-duplex, and spoken tool-use benchmarks ([Zenodo DOI `10.5281/zenodo.25570051`](https://doi.org/10.5281/zenodo.25570051)). |
 | `get_voice_benchmark_by_id` | Retrieve the full 9-axis rubric, license, and audit record for one voice-agent benchmark. |
 | `list_pdf_ooxml_fixtures` | Filter the 25 deterministic open-source PDF redaction & OOXML (`DOCX`/`XLSX`/`PPTX`) fidelity benchmark fixtures. |
@@ -26,7 +26,7 @@ npm test
 node src/index.mjs
 ```
 
-Example MCP client config (commit-pinned `v1.0.5` tarball via `npx`, zero clone required):
+Example MCP client config (commit-pinned `v1.0.7` tarball via `npx`, zero clone required):
 
 ```json
 {
@@ -35,7 +35,7 @@ Example MCP client config (commit-pinned `v1.0.5` tarball via `npx`, zero clone 
       "command": "npx",
       "args": [
         "-y",
-        "https://github.com/Sophon-LLC/sophon-mcp/archive/24b3b0ddccbc7fd92409361b3b13872e0d965c4b.tar.gz"
+        "https://github.com/Sophon-LLC/sophon-mcp/archive/eb6cbeba16a36021fef0fa468411f90e317fd7bc.tar.gz"
       ]
     }
   }
