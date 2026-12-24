@@ -1,0 +1,10 @@
+site_name: Sophon MCP Documentation
+site_url: https://sophon-mcp.readthedocs.io/
+repo_url: https://github.com/Sophon-LLC/sophon-mcp
+repo_name: Sophon-LLC/sophon-mcp
+theme:
+  name: readthedocs
+nav:
+  - Home: index.md
+  - Tool Reference: tools.md
+  - PDF Parser & Security Scope: security.md
