@@ -25,6 +25,17 @@ if res.returncode != 0:
     sys.exit(f"Blocked {len(blocked)} PDF(s) from RAG ingestion due to redaction risk: {blocked}")
 ```
 
+## Option A2 — Pure Python Drop-In Guard (Zero Node/npm Required)
+
+For Python-only **Docling**, **LlamaIndex**, **LangChain**, **Unstructured**, or **RAGFlow** workers, import [`rag_pdf_redaction_guard.py`](rag_pdf_redaction_guard.py):
+
+```python
+from rag_pdf_redaction_guard import filter_safe_pdfs
+
+safe_pdfs, quarantined = filter_safe_pdfs('./incoming-pdfs', fail_on='high')
+# Only pass safe_pdfs to Docling / SimpleDirectoryReader / PyPDFLoader
+```
+
 ## Option B — Agentic MCP Preflight
 
 Connect `npx -y @sophon-llc/sophon-mcp` to any MCP-compatible host (Claude Code, Codex, OpenClaw, Cursor, Windsurf, Dify/Open WebUI MCP bridge) and instruct the agent to call `audit_pdf_bytes_locally` before summarizing or indexing sensitive PDFs.
