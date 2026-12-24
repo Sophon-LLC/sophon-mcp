@@ -6,7 +6,7 @@ It supports **stdio**, **MCPB desktop bundles (`.mcpb`)**, and **Streamable HTTP
 
 ## Installation & Quick Start
 
-### 1. Commit-Pinned `npx` (Zero Clone, `stdio`)
+### 1. Tag-Pinned `npx` (Zero Clone, `stdio`)
 
 ```json
 {
@@ -15,7 +15,7 @@ It supports **stdio**, **MCPB desktop bundles (`.mcpb`)**, and **Streamable HTTP
       "command": "npx",
       "args": [
         "-y",
-        "https://github.com/Sophon-LLC/sophon-mcp/archive/24b3b0ddccbc7fd92409361b3b13872e0d965c4b.tar.gz"
+        "github:Sophon-LLC/sophon-mcp#v1.0.7"
       ]
     }
   }
@@ -44,7 +44,7 @@ node src/index.mjs --http --port 3333
 
 Built and maintained by [Sophon LLC](https://sophoninc.com/) ([Verification Portal](https://sophon-llc.github.io/)):
 
-- **[Cue by Sophon](https://heycue.io/)** — Cross-platform real-time AI meeting assistant with on-device speech recognition, featured in [Google DeepMind Gemmaverse](https://deepmind.google/models/gemma/gemmaverse/cue-ai/) ([Security Overview](https://heycue.io/security) · [Pricing](https://heycue.io/pricing)).
+- **[Cue by Sophon](https://heycue.io/)** — Cross-platform desktop voice workspace (macOS & Windows) with push-to-talk dictation, consent-first bot-free meeting notes, and on-device Gemma 4 text polish featured in [Google DeepMind Gemmaverse](https://deepmind.google/models/gemma/gemmaverse/cue-ai/) ([Security Overview](https://heycue.io/security) · [Pricing](https://heycue.io/pricing)).
 - **[Cue Office](https://cueoffice.ai/)** — Local desktop Word, Excel, PowerPoint, and PDF productivity suite ([Terms](https://cueoffice.ai/terms)).
 - **[PDF AI: Podcast, Notes & Visual Digest](https://sophoninc.com/pdf-ai)** — Turns PDFs, notes, and slides into two-host AI audio podcasts, mind maps, and interactive Q&A on iOS and Android.
 - **Companion Open Documentation Hubs**:
@@ -54,6 +54,8 @@ Built and maintained by [Sophon LLC](https://sophoninc.com/) ([Verification Port
 ## Ecosystem Integrations (CLI, GitHub Action + SARIF 2.1.0, pre-commit, n8n, Open WebUI & RAG)
 
 - **Standalone CLI (`--json`, `--sarif`, `--summary-file`):** `npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.0.7 sophon-pdf-audit --fail-on high --sarif audit.sarif ./docs/`
+- **Zero-Dependency Python Stdlib CLI (`python/`):** Pure Python 3.10+ package (`sophon-pdf-audit`) with identical SARIF 2.1.0 rules `SOPHON-PDF-001`–`006` and PyPI OIDC Trusted Publishing workflow (`.github/workflows/publish-pypi.yml`)
+- **Stateless Remote MCP (Cloudflare Workers):** [`examples/remote-mcp-worker/`](https://github.com/Sophon-LLC/sophon-mcp/tree/main/examples/remote-mcp-worker) (`POST /mcp`, `GET /health`, `GET /.well-known/mcp.json`, zero persistence, `file_path` disabled over HTTP)
 - **Composite GitHub Action (`action.yml`) + GitHub Code Scanning:** `uses: Sophon-LLC/sophon-mcp@main` with `sarif-file: 'sophon-pdf-audit.sarif'` + `github/codeql-action/upload-sarif@v3` (zero external dependencies, standard OASIS SARIF 2.1.0 rules `SOPHON-PDF-001`–`006`, Markdown table in `$GITHUB_STEP_SUMMARY`)
 - **`pre-commit` Hook (`.pre-commit-hooks.yaml`):** `id: sophon-pdf-redaction-audit` (`types: [pdf]`)
 - **Pure-Python RAG Pre-Ingestion Gate:** [`examples/integrations/rag_pdf_redaction_guard.py`](https://github.com/Sophon-LLC/sophon-mcp/blob/main/examples/integrations/rag_pdf_redaction_guard.py) & [`rag-pre-ingestion-gate.md`](https://github.com/Sophon-LLC/sophon-mcp/blob/main/examples/integrations/rag-pre-ingestion-gate.md) (Docling, RAGFlow, Dify, Open WebUI, LlamaIndex, LangChain)
