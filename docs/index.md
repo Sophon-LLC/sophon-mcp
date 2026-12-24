@@ -53,7 +53,7 @@ Built and maintained by [Sophon LLC](https://sophoninc.com/) ([Verification Port
 
 ## Ecosystem Integrations (CLI, GitHub Action + SARIF 2.1.0, pre-commit, n8n, Open WebUI & RAG)
 
-- **Standalone CLI (`--json`, `--sarif`, `--summary-file`):** `npx --yes --package=@sophon-llc/sophon-mcp sophon-pdf-audit --fail-on high --sarif audit.sarif ./docs/`
+- **Standalone CLI (`--json`, `--sarif`, `--summary-file`):** `npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.0.7 sophon-pdf-audit --fail-on high --sarif audit.sarif ./docs/`
 - **Composite GitHub Action (`action.yml`) + GitHub Code Scanning:** `uses: Sophon-LLC/sophon-mcp@main` with `sarif-file: 'sophon-pdf-audit.sarif'` + `github/codeql-action/upload-sarif@v3` (zero external dependencies, standard OASIS SARIF 2.1.0 rules `SOPHON-PDF-001`–`006`, Markdown table in `$GITHUB_STEP_SUMMARY`)
 - **`pre-commit` Hook (`.pre-commit-hooks.yaml`):** `id: sophon-pdf-redaction-audit` (`types: [pdf]`)
 - **Pure-Python RAG Pre-Ingestion Gate:** [`examples/integrations/rag_pdf_redaction_guard.py`](https://github.com/Sophon-LLC/sophon-mcp/blob/main/examples/integrations/rag_pdf_redaction_guard.py) & [`rag-pre-ingestion-gate.md`](https://github.com/Sophon-LLC/sophon-mcp/blob/main/examples/integrations/rag-pre-ingestion-gate.md) (Docling, RAGFlow, Dify, Open WebUI, LlamaIndex, LangChain)

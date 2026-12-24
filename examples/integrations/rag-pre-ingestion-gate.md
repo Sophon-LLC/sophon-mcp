@@ -7,7 +7,7 @@ When teams index PDFs into **Docling**, **RAGFlow**, **Dify**, **Open WebUI**, *
 Run before your ingestion script (`--fail-on high` exits `1` on black-box overlay risk; `--fail-on medium` also flags residual `/Info`/XMP metadata and incremental `%%EOF` revisions):
 
 ```bash
-npx --yes --package=@sophon-llc/sophon-mcp sophon-pdf-audit --fail-on high --json ./incoming-pdfs/
+npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.0.7 sophon-pdf-audit --fail-on high --json ./incoming-pdfs/
 ```
 
 In Python (before calling `Docling`, `Unstructured`, `PyMuPDF`, or `LlamaIndex`):
@@ -16,7 +16,7 @@ In Python (before calling `Docling`, `Unstructured`, `PyMuPDF`, or `LlamaIndex`)
 import json, subprocess, sys
 
 res = subprocess.run(
-    ["npx", "--yes", "--package=@sophon-llc/sophon-mcp", "sophon-pdf-audit", "--fail-on", "high", "--json", "./incoming-pdfs"],
+    ["npx", "--yes", "--package=github:Sophon-LLC/sophon-mcp#v1.0.7", "sophon-pdf-audit", "--fail-on", "high", "--json", "./incoming-pdfs"],
     capture_output=True, text=True,
 )
 report = json.loads(res.stdout)
