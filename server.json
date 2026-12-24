@@ -1,8 +1,9 @@
 {
-  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-07-09/server.schema.json",
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.Sophon-LLC/sophon-mcp",
-  "description": "Zero-dependency read-only MCP server for local PDF redaction/metadata leak auditing and querying 16 open voice-agent benchmarks plus 25 PDF/OOXML fidelity fixtures.",
-  "version": "1.0.5",
+  "title": "Sophon MCP",
+  "description": "Read-only local PDF redaction/metadata leak auditor + 16 voice-agent benchmarks & 25 PDF fixtures.",
+  "version": "1.0.6",
   "repository": {
     "url": "https://github.com/Sophon-LLC/sophon-mcp",
     "source": "github"
@@ -10,9 +11,8 @@
   "websiteUrl": "https://sophon-llc.github.io/",
   "packages": [
     {
-      "registryType": "npm",
-      "identifier": "@sophon-llc/sophon-mcp",
-      "version": "1.0.5",
+      "registryType": "oci",
+      "identifier": "ghcr.io/sophon-llc/sophon-mcp:1.0.6",
       "transport": {
         "type": "stdio"
       }
