@@ -26,7 +26,7 @@ npm test
 node src/index.mjs
 ```
 
-Example MCP client config (commit-pinned `v1.0.3` tarball via `npx`, zero clone required):
+Example MCP client config (commit-pinned `v1.0.4` tarball via `npx`, zero clone required):
 
 ```json
 {
@@ -35,7 +35,7 @@ Example MCP client config (commit-pinned `v1.0.3` tarball via `npx`, zero clone 
       "command": "npx",
       "args": [
         "-y",
-        "https://github.com/Sophon-LLC/sophon-mcp/archive/5f36f9184c516fee004129d546dd89564609c8bf.tar.gz"
+        "https://github.com/Sophon-LLC/sophon-mcp/archive/bdc74352627df364615bf529c129e3434d861779.tar.gz"
       ]
     }
   }
