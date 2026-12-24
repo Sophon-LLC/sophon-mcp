@@ -6,93 +6,24 @@ const MAX_FLATE_STREAMS = 64;
 const MAX_INFLATED_PER_STREAM = 2 * 1024 * 1024; // 2 MiB per-stream zip-bomb guard
 const MAX_TOTAL_INFLATED = 8 * 1024 * 1024; // 8 MiB aggregate cap
 
-/**
- * Locate the first unquoted PDF `%` comment delimiter on a single line range
- * `[lineStart, endInclusive]`, ignoring `%` inside parenthesized string literals.
- * @param {string} latin1
- * @param {number} lineStart
- * @param {number} endInclusive
- */
-function findUnquotedPercent(latin1, lineStart, endInclusive) {
-  let parenDepth = 0;
-  for (let i = lineStart; i <= endInclusive; i += 1) {
-    const c = latin1[i];
-    if (parenDepth > 0) {
-      if (c === '\\') {
-        i += 1;
-      } else if (c === '(') {
-        parenDepth += 1;
-      } else if (c === ')') {
-        parenDepth -= 1;
-      }
-    } else if (c === '(') {
-      parenDepth = 1;
-    } else if (c === '%') {
-      return i;
-    }
-  }
-  return -1;
+function isPdfWhitespace(ch) {
+  return ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n' || ch === '\f' || ch === '\0';
+}
+
+function isPdfDelimiter(ch) {
+  return (
+    isPdfWhitespace(ch) ||
+    ch === '(' || ch === ')' || ch === '<' || ch === '>' ||
+    ch === '[' || ch === ']' || ch === '{' || ch === '}' ||
+    ch === '/' || ch === '%'
+  );
 }
 
 /**
- * Extract the full balanced PDF dictionary (`<< ... >>`) immediately preceding
- * a `stream` keyword (skipping arbitrary whitespace and `% ...` PDF comments
- * between `>>` and `stream`). Bounded by `minPos` (the previous `endstream`
- * offset) so total scan work across the entire PDF is strictly O(N).
- * Returns null if no valid balanced dictionary precedes the stream.
- * @param {string} latin1
- * @param {number} streamIdx
- * @param {number} minPos
- */
-function extractPrecedingStreamDict(latin1, streamIdx, minPos) {
-  let cursor = streamIdx - 1;
-  // Skip arbitrary whitespace and PDF `% ...` comments between `>>` and `stream`
-  while (cursor >= minPos) {
-    const ch = latin1[cursor];
-    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n' || ch === '\f' || ch === '\0') {
-      cursor -= 1;
-      continue;
-    }
-    let lineStart = cursor;
-    while (lineStart > minPos && latin1[lineStart - 1] !== '\n' && latin1[lineStart - 1] !== '\r') {
-      lineStart -= 1;
-    }
-    const commentIdx = findUnquotedPercent(latin1, lineStart, cursor);
-    if (commentIdx !== -1) {
-      cursor = commentIdx - 1;
-      continue;
-    }
-    break;
-  }
-  if (cursor < minPos + 1 || latin1[cursor] !== '>' || latin1[cursor - 1] !== '>') {
-    return null;
-  }
-  const dictEnd = cursor + 1;
-  let depth = 1;
-  cursor -= 2;
-  while (cursor >= minPos + 1 && depth > 0) {
-    if (latin1[cursor] === '>' && latin1[cursor - 1] === '>') {
-      depth += 1;
-      cursor -= 2;
-    } else if (latin1[cursor] === '<' && latin1[cursor - 1] === '<') {
-      depth -= 1;
-      if (depth === 0) {
-        return latin1.slice(cursor - 1, dictEnd);
-      }
-      cursor -= 2;
-    } else {
-      cursor -= 1;
-    }
-  }
-  return null;
-}
-
-/**
- * Extract and safely inflate single-stage `/FlateDecode` PDF streams in memory
- * using Node's built-in zlib (zero external dependencies).
- * Bounded O(N) backward scanning parses full balanced `<< ... >>` dictionaries
- * (including intervening `%` comments) and flags multi-filter chains or
- * unclassifiable streams in `uninspectedStreams` rather than skipping silently.
+ * Single-pass O(N) forward PDF lexical scanner that tracks multiline literal
+ * strings `(...)`, `% ...` comments, and balanced `<< ... >>` dictionaries to
+ * classify and safely inflate single-stage `/FlateDecode` streams via built-in
+ * `node:zlib` (zero external dependencies).
  * @param {Buffer} buf
  * @param {string} latin1
  */
@@ -101,70 +32,149 @@ function inspectPdfStreams(buf, latin1) {
   let flateDecompressed = 0;
   let uninspectedStreams = 0;
   let totalInflatedBytes = 0;
-  let minScanPos = 0;
 
-  const streamRe = /\bstream(?:\r\n|\n)/g;
-  let match;
-  while ((match = streamRe.exec(latin1)) !== null) {
-    // Ignore `stream` occurring inside a PDF `%` comment line
-    let lineStart = match.index;
-    while (lineStart > minScanPos && latin1[lineStart - 1] !== '\n' && latin1[lineStart - 1] !== '\r') {
-      lineStart -= 1;
-    }
-    if (findUnquotedPercent(latin1, lineStart, match.index - 1) !== -1) {
+  const n = latin1.length;
+  let i = 0;
+  let dictDepth = 0;
+  let currentDictStart = -1;
+  let lastDictStr = null;
+
+  while (i < n) {
+    const ch = latin1[i];
+
+    // 1. Whitespace preserves the most recently completed top-level dictionary
+    if (isPdfWhitespace(ch)) {
+      i += 1;
       continue;
     }
 
-    const dataStart = match.index + match[0].length;
-    const endIdx = latin1.indexOf('endstream', dataStart);
-    if (endIdx === -1) break;
-    const nextMinPos = endIdx + 'endstream'.length;
-    streamRe.lastIndex = nextMinPos;
-
-    const dictStr = extractPrecedingStreamDict(latin1, match.index, minScanPos);
-    minScanPos = nextMinPos;
-    if (dictStr === null) {
-      // Cannot classify stream dictionary reliably; flag as uninspected rather than skipping silently
-      uninspectedStreams += 1;
+    // 2. PDF comment `% ...` to end-of-line (outside strings) preserves lastDictStr
+    if (ch === '%') {
+      i += 1;
+      while (i < n && latin1[i] !== '\n' && latin1[i] !== '\r') {
+        i += 1;
+      }
       continue;
     }
 
-    const hasFilter = /\/Filter\b/.test(dictStr);
-    const flateCount = (dictStr.match(/\/FlateDecode\b/g) || []).length;
-    const hasOtherFilter = /\/(ASCII85Decode|ASCIIHexDecode|LZWDecode|RunLengthDecode|CCITTFaxDecode|JBIG2Decode|DCTDecode|JPXDecode|Crypt)\b/.test(dictStr);
-
-    if (!hasFilter) {
-      // Uncompressed stream is already visible in latin1
+    // 3. Multiline literal string `(...)` with `\` escapes and nested parens
+    if (ch === '(') {
+      let depth = 1;
+      i += 1;
+      while (i < n && depth > 0) {
+        const sc = latin1[i];
+        if (sc === '\\') {
+          i += 2;
+          continue;
+        }
+        if (sc === '(') depth += 1;
+        else if (sc === ')') depth -= 1;
+        i += 1;
+      }
+      if (dictDepth === 0) lastDictStr = null;
       continue;
     }
 
-    if (flateCount !== 1 || hasOtherFilter || flateDecompressed >= MAX_FLATE_STREAMS || totalInflatedBytes >= MAX_TOTAL_INFLATED) {
-      uninspectedStreams += 1;
+    // 4. Dictionary delimiters `<<` and `>>`
+    if (ch === '<' && i + 1 < n && latin1[i + 1] === '<') {
+      if (dictDepth === 0) {
+        currentDictStart = i;
+        lastDictStr = null;
+      }
+      dictDepth += 1;
+      i += 2;
+      continue;
+    }
+    if (ch === '>' && i + 1 < n && latin1[i + 1] === '>') {
+      if (dictDepth > 0) {
+        dictDepth -= 1;
+        if (dictDepth === 0 && currentDictStart !== -1) {
+          lastDictStr = latin1.slice(currentDictStart, i + 2);
+          currentDictStart = -1;
+        }
+      }
+      i += 2;
       continue;
     }
 
-    let dataEnd = endIdx;
-    if (dataEnd > dataStart && buf[dataEnd - 1] === 0x0a) dataEnd -= 1;
-    if (dataEnd > dataStart && buf[dataEnd - 1] === 0x0d) dataEnd -= 1;
-    if (dataEnd <= dataStart) continue;
+    // 5. Hex string `<...>` (not `<<`)
+    if (ch === '<') {
+      i += 1;
+      while (i < n && latin1[i] !== '>') i += 1;
+      if (i < n) i += 1;
+      if (dictDepth === 0) lastDictStr = null;
+      continue;
+    }
 
-    const rawSlice = buf.subarray(dataStart, dataEnd);
-    const remainingBudget = Math.min(MAX_INFLATED_PER_STREAM, MAX_TOTAL_INFLATED - totalInflatedBytes);
-    let inflated = null;
-    try {
-      inflated = zlib.inflateSync(rawSlice, { maxOutputLength: remainingBudget });
-    } catch {
-      try {
-        inflated = zlib.inflateRawSync(rawSlice, { maxOutputLength: remainingBudget });
-      } catch {
-        uninspectedStreams += 1;
+    // 6. Top-level `stream` keyword followed by `\r\n` or `\n`
+    if (
+      dictDepth === 0 &&
+      latin1.startsWith('stream', i) &&
+      (i === 0 || isPdfDelimiter(latin1[i - 1]))
+    ) {
+      const afterKw = i + 6;
+      let dataStart = -1;
+      if (afterKw + 1 < n && latin1[afterKw] === '\r' && latin1[afterKw + 1] === '\n') {
+        dataStart = afterKw + 2;
+      } else if (afterKw < n && latin1[afterKw] === '\n') {
+        dataStart = afterKw + 1;
+      }
+      if (dataStart !== -1) {
+        const endIdx = latin1.indexOf('endstream', dataStart);
+        if (endIdx === -1) break;
+        const dictStr = lastDictStr;
+        lastDictStr = null;
+        i = endIdx + 'endstream'.length;
+
+        if (dictStr === null) {
+          uninspectedStreams += 1;
+          continue;
+        }
+
+        const hasFilter = /\/Filter\b/.test(dictStr);
+        const flateCount = (dictStr.match(/\/FlateDecode\b/g) || []).length;
+        const hasOtherFilter = /\/(ASCII85Decode|ASCIIHexDecode|LZWDecode|RunLengthDecode|CCITTFaxDecode|JBIG2Decode|DCTDecode|JPXDecode|Crypt)\b/.test(dictStr);
+
+        if (!hasFilter) {
+          continue;
+        }
+
+        if (flateCount !== 1 || hasOtherFilter || flateDecompressed >= MAX_FLATE_STREAMS || totalInflatedBytes >= MAX_TOTAL_INFLATED) {
+          uninspectedStreams += 1;
+          continue;
+        }
+
+        let dataEnd = endIdx;
+        if (dataEnd > dataStart && buf[dataEnd - 1] === 0x0a) dataEnd -= 1;
+        if (dataEnd > dataStart && buf[dataEnd - 1] === 0x0d) dataEnd -= 1;
+        if (dataEnd <= dataStart) continue;
+
+        const rawSlice = buf.subarray(dataStart, dataEnd);
+        const remainingBudget = Math.min(MAX_INFLATED_PER_STREAM, MAX_TOTAL_INFLATED - totalInflatedBytes);
+        let inflated = null;
+        try {
+          inflated = zlib.inflateSync(rawSlice, { maxOutputLength: remainingBudget });
+        } catch {
+          try {
+            inflated = zlib.inflateRawSync(rawSlice, { maxOutputLength: remainingBudget });
+          } catch {
+            uninspectedStreams += 1;
+          }
+        }
+        if (inflated) {
+          flateDecompressed += 1;
+          totalInflatedBytes += inflated.length;
+          decodedParts.push(inflated.toString('latin1'));
+        }
+        continue;
       }
     }
-    if (inflated) {
-      flateDecompressed += 1;
-      totalInflatedBytes += inflated.length;
-      decodedParts.push(inflated.toString('latin1'));
+
+    // 7. Any other top-level token invalidates lastDictStr
+    if (dictDepth === 0) {
+      lastDictStr = null;
     }
+    i += 1;
   }
 
   return { decodedParts, flateDecompressed, uninspectedStreams };
