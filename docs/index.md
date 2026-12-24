@@ -51,10 +51,11 @@ Built and maintained by [Sophon LLC](https://sophoninc.com/) ([Verification Port
   - [Office & PDF Local Fidelity Benchmark Docs](https://office-pdf-local-fidelity-benchmark.readthedocs.io/en/latest/) · [Zero-Upload Browser Checker](https://sophon-llc.github.io/office-pdf-local-fidelity-benchmark/)
   - [Voice-Agent Benchmark Landscape Docs](https://voice-agent-benchmark-landscape.readthedocs.io/en/latest/) · [Zenodo DOI `10.5281/zenodo.25570051`](https://doi.org/10.5281/zenodo.25570051)
 
-## Ecosystem Integrations (CLI, GitHub Action, pre-commit, RAG & Remediation)
+## Ecosystem Integrations (CLI, GitHub Action + SARIF 2.1.0, pre-commit, n8n, Open WebUI & RAG)
 
-- **Standalone CLI:** `npx --yes --package=@sophon-llc/sophon-mcp sophon-pdf-audit --fail-on high ./docs/`
-- **Composite GitHub Action (`action.yml`):** `uses: Sophon-LLC/sophon-mcp@main` (zero external dependencies, writes a Markdown table to `$GITHUB_STEP_SUMMARY`)
+- **Standalone CLI (`--json`, `--sarif`, `--summary-file`):** `npx --yes --package=@sophon-llc/sophon-mcp sophon-pdf-audit --fail-on high --sarif audit.sarif ./docs/`
+- **Composite GitHub Action (`action.yml`) + GitHub Code Scanning:** `uses: Sophon-LLC/sophon-mcp@main` with `sarif-file: 'sophon-pdf-audit.sarif'` + `github/codeql-action/upload-sarif@v3` (zero external dependencies, standard OASIS SARIF 2.1.0 rules `SOPHON-PDF-001`–`006`, Markdown table in `$GITHUB_STEP_SUMMARY`)
 - **`pre-commit` Hook (`.pre-commit-hooks.yaml`):** `id: sophon-pdf-redaction-audit` (`types: [pdf]`)
-- **RAG Pre-Ingestion Gate:** [`examples/integrations/rag-pre-ingestion-gate.md`](https://github.com/Sophon-LLC/sophon-mcp/blob/main/examples/integrations/rag-pre-ingestion-gate.md) (Docling, RAGFlow, Dify, Open WebUI, LlamaIndex, LangChain)
+- **Pure-Python RAG Pre-Ingestion Gate:** [`examples/integrations/rag_pdf_redaction_guard.py`](https://github.com/Sophon-LLC/sophon-mcp/blob/main/examples/integrations/rag_pdf_redaction_guard.py) & [`rag-pre-ingestion-gate.md`](https://github.com/Sophon-LLC/sophon-mcp/blob/main/examples/integrations/rag-pre-ingestion-gate.md) (Docling, RAGFlow, Dify, Open WebUI, LlamaIndex, LangChain)
+- **Self-Hosted `n8n` Workflow & Open WebUI Native Tool:** [`n8n-pdf-redaction-gate-workflow.json`](https://github.com/Sophon-LLC/sophon-mcp/blob/main/examples/integrations/n8n-pdf-redaction-gate-workflow.json) (built-in nodes, HTTP 200/422 gate) & [`open-webui-pdf-redaction-audit-tool.py`](https://github.com/Sophon-LLC/sophon-mcp/blob/main/examples/integrations/open-webui-pdf-redaction-audit-tool.py) (stdlib-only Python)
 - **Detector + Remediator Loop:** [`examples/integrations/remediation-loop-qpdf-mat2.md`](https://github.com/Sophon-LLC/sophon-mcp/blob/main/examples/integrations/remediation-loop-qpdf-mat2.md) (`qpdf`, `mat2`, `Dangerzone`, `Stirling-PDF`)
