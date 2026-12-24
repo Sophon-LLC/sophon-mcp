@@ -1,0 +1,70 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+
+const CLI = path.resolve(process.cwd(), 'bin/audit-pdfs.mjs');
+
+function makeTempDir() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'sophon-cli-test-'));
+}
+
+test('sophon-pdf-audit exits 0 on clean PDF and writes JSON output', () => {
+  const dir = makeTempDir();
+  try {
+    const cleanPdf = path.join(dir, 'clean.pdf');
+    fs.writeFileSync(cleanPdf, '%PDF-1.7\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n');
+    const out = execFileSync(process.execPath, [CLI, '--fail-on', 'high', '--json', cleanPdf], { encoding: 'utf8' });
+    const parsed = JSON.parse(out);
+    assert.equal(parsed.checked_count, 1);
+    assert.equal(parsed.failed_count, 0);
+    assert.equal(parsed.highest_risk, 'clean');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('sophon-pdf-audit exits 1 on synthetic black-box overlay leak and writes summary markdown', () => {
+  const dir = makeTempDir();
+  try {
+    const leakPdf = path.join(dir, 'leak.pdf');
+    const summaryMd = path.join(dir, 'summary.md');
+    fs.writeFileSync(
+      leakPdf,
+      '%PDF-1.7\n1 0 obj << /Length 64 >> stream\nBT (SYNTH-CANARY-9942) Tj ET 0 0 0 rg 10 10 100 20 re f\nendstream endobj\n%%EOF\n'
+    );
+    const res = spawnSync(
+      process.execPath,
+      [CLI, '--fail-on', 'high', '--canary', 'SYNTH-CANARY-9942', '--json', '--summary-file', summaryMd, dir],
+      { encoding: 'utf8' }
+    );
+    assert.equal(res.status, 1);
+    const parsed = JSON.parse(res.stdout);
+    assert.equal(parsed.checked_count, 1);
+    assert.equal(parsed.failed_count, 1);
+    assert.equal(parsed.highest_risk, 'high');
+    assert.equal(parsed.results[0].signals.canary_found_in_bytes, true);
+    assert.equal(parsed.results[0].signals.possible_overlay_redaction_risk, true);
+    const md = fs.readFileSync(summaryMd, 'utf8');
+    assert.match(md, /Sophon PDF Redaction & Metadata Audit/);
+    assert.match(md, /`high`/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('sophon-pdf-audit honors --fail-on medium vs high for residual metadata', () => {
+  const dir = makeTempDir();
+  try {
+    const metaPdf = path.join(dir, 'meta.pdf');
+    fs.writeFileSync(metaPdf, '%PDF-1.7\n1 0 obj << /Author (Jane Doe) >> endobj\n%%EOF\n');
+    const highRun = spawnSync(process.execPath, [CLI, '--fail-on', 'high', metaPdf], { encoding: 'utf8' });
+    assert.equal(highRun.status, 0);
+    const medRun = spawnSync(process.execPath, [CLI, '--fail-on', 'medium', metaPdf], { encoding: 'utf8' });
+    assert.equal(medRun.status, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

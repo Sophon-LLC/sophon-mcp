@@ -6,7 +6,8 @@
   "type": "module",
   "main": "src/index.mjs",
   "bin": {
-    "sophon-mcp": "src/index.mjs"
+    "sophon-mcp": "src/index.mjs",
+    "sophon-pdf-audit": "bin/audit-pdfs.mjs"
   },
   "scripts": {
     "start": "node src/index.mjs",
@@ -27,7 +28,11 @@
     "benchmarks",
     "sophon",
     "cue",
-    "cue-office"
+    "cue-office",
+    "github-action",
+    "pre-commit",
+    "rag-security",
+    "agent-skills"
   ],
   "homepage": "https://sophon-llc.github.io/",
   "repository": {

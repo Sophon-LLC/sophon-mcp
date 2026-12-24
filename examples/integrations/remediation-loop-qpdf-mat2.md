@@ -1,0 +1,32 @@
+# Closed-Loop PDF Redaction Verification: Detect (Sophon) → Remediate (qpdf / mat2 / Dangerzone / Stirling-PDF) → Re-Verify
+
+`sophon-mcp` and `sophon-pdf-audit` are intentionally **read-only detectors**: they never mutate your PDFs. They pair naturally with open-source PDF sanitizers and re-renderers:
+
+| Step | Tool | Role |
+| :--- | :--- | :--- |
+| **1. Detect** | `sophon-pdf-audit` / `audit_pdf_bytes_locally` | Flag black-box overlay text, residual `/Info` & XMP metadata, `/AcroForm` fields, and multiple `%%EOF` incremental updates offline |
+| **2. Remediate** | [`qpdf`](https://github.com/qpdf/qpdf) / [`mat2`](https://0xacab.org/jvoisin/mat2) / [`Dangerzone`](https://dangerzone.rocks/) / [`Stirling-PDF`](https://github.com/Stirling-Tools/Stirling-PDF) | Strip metadata (`mat2`), linearize/rewrite away incremental revisions (`qpdf`), or rasterize-to-safe-PDF (`Dangerzone`) |
+| **3. Re-Verify** | `sophon-pdf-audit --fail-on medium` + `pdftotext` | Confirm zero residual metadata, single `%%EOF`, and zero leaked canary strings before release |
+
+## Example Shell Pipeline
+
+```bash
+# 1. Inspect before cleanup (expect non-zero exit if risky)
+npx --yes --package=@sophon-llc/sophon-mcp sophon-pdf-audit --fail-on medium draft-redacted.pdf
+
+# 2. Strip metadata and rewrite incremental revisions with mat2 + qpdf
+# (Note: if black-box overlays still have underlying text, apply true content-stream redaction
+# or rasterize via Dangerzone before running mat2/qpdf.)
+mat2 --inplace draft-redacted.pdf
+qpdf --linearize draft-redacted.pdf clean-output.pdf
+
+# 3. Re-verify the output is clean
+npx --yes --package=@sophon-llc/sophon-mcp sophon-pdf-audit --fail-on medium clean-output.pdf
+pdftotext clean-output.pdf - | grep -i "CONFIDENTIAL" || echo "No plain-text match"
+```
+
+## Test Your Own Pipeline Against 25 Synthetic Fixtures
+
+Run the same loop against the MIT-licensed 25-fixture corpus (including `SYNTH-CANARY-OVERLAY-9942`):
+- Repository: https://github.com/Sophon-LLC/office-pdf-local-fidelity-benchmark
+- Zero-upload browser checker: https://sophon-llc.github.io/office-pdf-local-fidelity-benchmark/

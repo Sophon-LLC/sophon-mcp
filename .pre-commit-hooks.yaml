@@ -1,0 +1,6 @@
+- id: sophon-pdf-redaction-audit
+  name: Sophon PDF Redaction & Metadata Audit
+  description: Offline zero-dependency check for unstripped PDF overlay redaction text, residual /Info or XMP metadata, and incremental %%EOF revisions.
+  entry: sophon-pdf-audit --fail-on high
+  language: node
+  types: [pdf]

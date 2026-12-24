@@ -62,3 +62,24 @@ node src/index.mjs --http --port 3333
 ## License
 
 MIT — see [LICENSE](LICENSE). Bundled benchmark catalogs follow their MIT / CC0-1.0 upstream datasets.
+
+## Ecosystem Integrations (GitHub Action, pre-commit, RAG & Remediation)
+
+Beyond MCP clients and Agent Skills, the zero-dependency offline auditor ships as a standalone CLI (`sophon-pdf-audit`), a composite **GitHub Action** (`action.yml`), and a **`pre-commit` hook** (`.pre-commit-hooks.yaml`):
+
+- **GitHub Actions PR Gate** ([workflow example](examples/integrations/github-actions-pdf-gate.yml)):
+  ```yaml
+  - uses: Sophon-LLC/sophon-mcp@main
+    with:
+      paths: 'docs/ public/'
+      fail-on: 'high'
+  ```
+- **`pre-commit` Hook** ([config example](examples/integrations/pre-commit-config.yaml)):
+  ```yaml
+  - repo: https://github.com/Sophon-LLC/sophon-mcp
+    rev: main
+    hooks:
+      - id: sophon-pdf-redaction-audit
+  ```
+- **RAG Pre-Ingestion Gate** ([Docling / RAGFlow / Dify / Open WebUI / LlamaIndex guide](examples/integrations/rag-pre-ingestion-gate.md))
+- **Detect → Remediate → Re-Verify Loop** ([`qpdf` + `mat2` + `Dangerzone` + `Stirling-PDF` guide](examples/integrations/remediation-loop-qpdf-mat2.md))

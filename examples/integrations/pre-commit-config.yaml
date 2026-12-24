@@ -1,0 +1,7 @@
+# Drop into .pre-commit-config.yaml to block accidental black-box PDF redaction leaks before commit
+repos:
+  - repo: https://github.com/Sophon-LLC/sophon-mcp
+    rev: main # Pin to a release tag or commit SHA in production
+    hooks:
+      - id: sophon-pdf-redaction-audit
+        args: ['--fail-on', 'high'] # Use 'medium' to also fail on residual Author/XMP metadata or incremental saves

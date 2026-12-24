@@ -1,0 +1,20 @@
+name: PDF Redaction Leak Gate
+
+on:
+  pull_request:
+    paths:
+      - '**/*.pdf'
+
+permissions:
+  contents: read
+
+jobs:
+  pdf-redaction-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Audit PDFs for redaction leaks and hidden metadata
+        uses: Sophon-LLC/sophon-mcp@main
+        with:
+          paths: 'docs/ public/'
+          fail-on: 'high'
