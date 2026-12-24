@@ -50,3 +50,11 @@ Built and maintained by [Sophon LLC](https://sophoninc.com/) ([Verification Port
 - **Companion Open Documentation Hubs**:
   - [Office & PDF Local Fidelity Benchmark Docs](https://office-pdf-local-fidelity-benchmark.readthedocs.io/en/latest/) · [Zero-Upload Browser Checker](https://sophon-llc.github.io/office-pdf-local-fidelity-benchmark/)
   - [Voice-Agent Benchmark Landscape Docs](https://voice-agent-benchmark-landscape.readthedocs.io/en/latest/) · [Zenodo DOI `10.5281/zenodo.25570051`](https://doi.org/10.5281/zenodo.25570051)
+
+## Ecosystem Integrations (CLI, GitHub Action, pre-commit, RAG & Remediation)
+
+- **Standalone CLI:** `npx --yes --package=@sophon-llc/sophon-mcp sophon-pdf-audit --fail-on high ./docs/`
+- **Composite GitHub Action (`action.yml`):** `uses: Sophon-LLC/sophon-mcp@main` (zero external dependencies, writes a Markdown table to `$GITHUB_STEP_SUMMARY`)
+- **`pre-commit` Hook (`.pre-commit-hooks.yaml`):** `id: sophon-pdf-redaction-audit` (`types: [pdf]`)
+- **RAG Pre-Ingestion Gate:** [`examples/integrations/rag-pre-ingestion-gate.md`](https://github.com/Sophon-LLC/sophon-mcp/blob/main/examples/integrations/rag-pre-ingestion-gate.md) (Docling, RAGFlow, Dify, Open WebUI, LlamaIndex, LangChain)
+- **Detector + Remediator Loop:** [`examples/integrations/remediation-loop-qpdf-mat2.md`](https://github.com/Sophon-LLC/sophon-mcp/blob/main/examples/integrations/remediation-loop-qpdf-mat2.md) (`qpdf`, `mat2`, `Dangerzone`, `Stirling-PDF`)
