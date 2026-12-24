@@ -100,3 +100,4 @@ Projects that run the free MIT `Sophon-LLC/sophon-mcp` PDF redaction audit in Gi
 - **Official MCP Registry**: `io.github.Sophon-LLC/sophon-mcp` (`publish-mcp.yml`, GitHub OIDC + Sigstore)
 - **npm (`@sophon-llc/sophon-mcp`)**: `.github/workflows/publish-npm.yml` (npm OIDC Trusted Publishing with `--provenance`)
 - **PyPI (`sophon-pdf-audit`)**: `python/` zero-dependency Python stdlib package & `.github/workflows/publish-pypi.yml` (PyPI OIDC Trusted Publishing)
+- **Cloudflare Workers (Remote Stateless Streamable HTTP MCP)**: `examples/remote-mcp-worker/` (`POST /mcp`, `GET /health`, `GET /.well-known/mcp.json`, zero persistence, `file_path` disabled over HTTP)
