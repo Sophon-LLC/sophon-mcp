@@ -1,0 +1,27 @@
+name: Publish to npm (OIDC Trusted Publishing)
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+jobs:
+  publish-npm:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+      - name: Run unit tests
+        run: node --test
+      - name: Upgrade npm for OIDC Trusted Publishing
+        run: npm install -g npm@latest
+      - name: Dry-run pack check
+        run: npm pack --dry-run
+      - name: Publish with OIDC provenance
+        run: npm publish --provenance --access public

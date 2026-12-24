@@ -86,3 +86,17 @@ Beyond MCP clients and Agent Skills, the zero-dependency offline auditor ships a
 - **Detect → Remediate → Re-Verify Loop** ([`qpdf` + `mat2` + `Dangerzone` + `Stirling-PDF` guide](examples/integrations/remediation-loop-qpdf-mat2.md))
 - **Self-Hosted `n8n` Workflow** ([importable workflow JSON](examples/integrations/n8n-pdf-redaction-gate-workflow.json) — built-in nodes only, HTTP 200/422 pass/block gate)
 - **Open WebUI Native Tool** ([paste-ready Python Tool](examples/integrations/open-webui-pdf-redaction-audit-tool.py) — pure Python stdlib, zero external dependencies)
+
+## Optional README Badge (For Repos Running This CI Gate)
+
+Projects that run the free MIT `Sophon-LLC/sophon-mcp` PDF redaction audit in GitHub Actions can optionally display a badge in their README:
+
+```markdown
+[![PDF Redaction Audited](https://img.shields.io/badge/PDF%20Redaction-Audited%20Offline-0f766e)](https://github.com/Sophon-LLC/sophon-mcp)
+```
+
+## Package Distribution & OIDC Trusted Publishing
+
+- **Official MCP Registry**: `io.github.Sophon-LLC/sophon-mcp` (`publish-mcp.yml`, GitHub OIDC + Sigstore)
+- **npm (`@sophon-llc/sophon-mcp`)**: `.github/workflows/publish-npm.yml` (npm OIDC Trusted Publishing with `--provenance`)
+- **PyPI (`sophon-pdf-audit`)**: `python/` zero-dependency Python stdlib package & `.github/workflows/publish-pypi.yml` (PyPI OIDC Trusted Publishing)

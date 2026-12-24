@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sophon-pdf-audit"
+version = "1.0.7"
+description = "Zero-dependency offline PDF redaction leak, DocInfo/XMP metadata, and incremental %%EOF auditor + RAG pre-ingestion guard."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+authors = [{ name = "Sophon LLC", email = "security@sophoninc.com" }]
+keywords = ["pdf", "redaction", "security", "metadata", "rag", "privacy", "devsecops", "mcp"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Information Technology",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Topic :: Security",
+]
+
+[project.urls]
+Homepage = "https://sophon-llc.github.io/"
+Repository = "https://github.com/Sophon-LLC/sophon-mcp"
+Documentation = "https://sophon-mcp.readthedocs.io/en/latest/"
+"Interactive Checker" = "https://sophon-llc.github.io/office-pdf-local-fidelity-benchmark/"
+
+[project.scripts]
+sophon-pdf-audit = "sophon_pdf_audit.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["sophon_pdf_audit*"]
