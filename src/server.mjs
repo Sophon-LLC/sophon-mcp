@@ -8,7 +8,7 @@ const DATA_DIR = path.resolve(__dirname, '../data');
 
 export const SERVER_INFO = {
   name: 'sophon-mcp',
-  version: '1.0.4',
+  version: '1.0.5',
 };
 
 export const PROTOCOL_VERSION = '2025-03-26';

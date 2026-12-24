@@ -120,10 +120,29 @@ function inspectPdfStreams(buf, latin1) {
         dataStart = afterKw + 1;
       }
       if (dataStart !== -1) {
-        const endIdx = latin1.indexOf('endstream', dataStart);
-        if (endIdx === -1) break;
         const dictStr = lastDictStr;
         lastDictStr = null;
+
+        // Respect direct integer `/Length N` (ignoring indirect `N 0 R` refs) so
+        // embedded attachment payloads containing literal `endstream` bytes do not
+        // prematurely terminate the stream and desynchronize the lexical scanner.
+        let searchStart = dataStart;
+        let declaredLen = -1;
+        if (dictStr) {
+          const lenMatch = dictStr.match(/\/Length\s+(\d+)\b(?!\s+\d+\s+R)/);
+          if (lenMatch) {
+            const parsed = Number(lenMatch[1]);
+            if (Number.isSafeInteger(parsed) && parsed >= 0 && dataStart + parsed <= n) {
+              declaredLen = parsed;
+              searchStart = dataStart + parsed;
+            }
+          }
+        }
+        let endIdx = latin1.indexOf('endstream', searchStart);
+        if (endIdx === -1 && searchStart !== dataStart) {
+          endIdx = latin1.indexOf('endstream', dataStart);
+        }
+        if (endIdx === -1) break;
         i = endIdx + 'endstream'.length;
 
         if (dictStr === null) {
@@ -144,9 +163,11 @@ function inspectPdfStreams(buf, latin1) {
           continue;
         }
 
-        let dataEnd = endIdx;
-        if (dataEnd > dataStart && buf[dataEnd - 1] === 0x0a) dataEnd -= 1;
-        if (dataEnd > dataStart && buf[dataEnd - 1] === 0x0d) dataEnd -= 1;
+        let dataEnd = declaredLen >= 0 && dataStart + declaredLen <= endIdx ? dataStart + declaredLen : endIdx;
+        if (declaredLen < 0) {
+          if (dataEnd > dataStart && buf[dataEnd - 1] === 0x0a) dataEnd -= 1;
+          if (dataEnd > dataStart && buf[dataEnd - 1] === 0x0d) dataEnd -= 1;
+        }
         if (dataEnd <= dataStart) continue;
 
         const rawSlice = buf.subarray(dataStart, dataEnd);

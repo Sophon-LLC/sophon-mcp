@@ -211,6 +211,28 @@ test('audit_pdf_bytes_locally handles multiline string containing % on same line
   assert.equal(report.signals.possible_overlay_redaction_risk, true);
 });
 
+test('audit_pdf_bytes_locally honors /Length so embedded endstream text cannot desync later streams', () => {
+  const attachment = Buffer.from('attachment payload containing endstream ( unclosed paren ', 'latin1');
+  const pagePayload = Buffer.from(
+    'BT /F1 12 Tf (AFTER-ATTACHMENT-CANARY-105) Tj ET\n0 0 0 rg 10 10 120 15 re f\n',
+    'latin1'
+  );
+  const deflated = zlib.deflateSync(pagePayload);
+  const multiStreamPdf = Buffer.concat([
+    Buffer.from(`%PDF-1.7\n1 0 obj << /Length ${attachment.length} >>\nstream\n`, 'latin1'),
+    attachment,
+    Buffer.from('\nendstream\nendobj\n', 'latin1'),
+    Buffer.from(`2 0 obj << /Filter /FlateDecode /Length ${deflated.length} >>\nstream\n`, 'latin1'),
+    deflated,
+    Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+  ]);
+  const report = auditPdfBuffer(multiStreamPdf, { canary: 'AFTER-ATTACHMENT-CANARY-105' });
+  assert.equal(report.risk_level, 'high');
+  assert.equal(report.signals.flate_streams_decompressed, 1);
+  assert.equal(report.signals.canary_found_in_bytes, true);
+  assert.equal(report.signals.possible_overlay_redaction_risk, true);
+});
+
 test('stdio transport responds cleanly to initialize + tools/list', async () => {
   const proc = spawn(process.execPath, [ENTRY], { stdio: ['pipe', 'pipe', 'pipe'] });
   const lines = [];

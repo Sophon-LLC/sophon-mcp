@@ -1,6 +1,6 @@
 {
   "name": "@sophon-llc/sophon-mcp",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "Zero-dependency MIT MCP server (stdio + Streamable HTTP) for local PDF redaction/metadata leak auditing and querying 16 open voice-agent benchmarks + 25 PDF/OOXML fidelity fixtures.",
   "license": "MIT",
   "type": "module",
