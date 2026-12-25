@@ -263,10 +263,22 @@ function findTokenWithWordBounds(str, token, fromIndex) {
   return -1;
 }
 
-const MAX_SPANS_PER_CORPUS = 25000;
-const MAX_RECTS_PER_CORPUS = 10000;
+const MAX_SPANS_TOTAL = 25000;
+const MAX_RECTS_TOTAL = 10000;
+const MAX_GRID_INSERTIONS = 100000;
+const MAX_LARGE_RECTS = 256;
+const MAX_OVERLAP_CHECKS = 200000;
 const NUM = '(?<![-\\d.])-?\\d{1,12}(?:\\.\\d{1,12})?';
 const WS = '[ \\t\\r\\n]{1,32}';
+
+function findCharBounded(str, ch, startIdx, endIdx) {
+  let i = startIdx;
+  while (i < endIdx) {
+    if (str[i] === ch) return i;
+    i += 1;
+  }
+  return -1;
+}
 
 function isHexChar(ch) {
   return (
@@ -371,8 +383,8 @@ function extractPositionedTextSpans(streamContent, state) {
           i += 2;
           continue;
         }
-        const close = streamContent.indexOf('>', i + 1);
-        if (close === -1 || close >= etPos) {
+        const close = findCharBounded(streamContent, '>', i + 1, etPos);
+        if (close === -1) {
           i = etPos;
           break;
         }
@@ -395,8 +407,8 @@ function extractPositionedTextSpans(streamContent, state) {
             if (res.text && parts.length < 4096) parts += res.text;
             i = res.next;
           } else if (ac === '<' && (i + 1 >= etPos || streamContent[i + 1] !== '<')) {
-            const close = streamContent.indexOf('>', i + 1);
-            if (close === -1 || close >= etPos) {
+            const close = findCharBounded(streamContent, '>', i + 1, etPos);
+            if (close === -1) {
               i = etPos;
               break;
             }
@@ -444,20 +456,22 @@ function extractPositionedTextSpans(streamContent, state) {
       } else if (tok === 'Tj' || tok === "'" || tok === '"') {
         const top = stack[stack.length - 1];
         if (top && (top.type === 'str' || top.type === 'hex') && top.text) {
-          if (spans.length >= MAX_SPANS_PER_CORPUS) {
+          if (state.totalSpans >= MAX_SPANS_TOTAL) {
             state.hitCap = true;
             return spans;
           }
+          state.totalSpans += 1;
           spans.push({ text: top.text, x: tx, y: ty });
         }
         stack.length = 0;
       } else if (tok === 'TJ') {
         const top = stack[stack.length - 1];
         if (top && top.type === 'arr' && top.text) {
-          if (spans.length >= MAX_SPANS_PER_CORPUS) {
+          if (state.totalSpans >= MAX_SPANS_TOTAL) {
             state.hitCap = true;
             return spans;
           }
+          state.totalSpans += 1;
           spans.push({ text: top.text, x: tx, y: ty });
         }
         stack.length = 0;
@@ -494,10 +508,11 @@ function extractDarkRectangles(streamContent, state) {
     const h = Number(m[10]);
     // Ignore thin horizontal/vertical table rules (< 4pt in either dimension) before cap check
     if (Math.abs(w) < 4 || Math.abs(h) < 4) continue;
-    if (rects.length >= MAX_RECTS_PER_CORPUS) {
+    if (state.totalRects >= MAX_RECTS_TOTAL) {
       state.hitCap = true;
       break;
     }
+    state.totalRects += 1;
     rects.push({
       x1: Math.min(x, x + w),
       y1: Math.min(y, y + h),
@@ -518,10 +533,11 @@ function extractDarkRectangles(streamContent, state) {
     const y1 = Math.min(...ys);
     const y2 = Math.max(...ys);
     if (x2 - x1 < 4 || y2 - y1 < 4) continue;
-    if (rects.length >= MAX_RECTS_PER_CORPUS) {
+    if (state.totalRects >= MAX_RECTS_TOTAL) {
       state.hitCap = true;
       break;
     }
+    state.totalRects += 1;
     rects.push({ x1, y1, x2, y2 });
   }
   return rects;
@@ -558,42 +574,100 @@ function extractDarkAnnotationRects(text, state) {
     const x2 = Math.max(Number(rm[1]), Number(rm[3]));
     const y2 = Math.max(Number(rm[2]), Number(rm[4]));
     if (x2 - x1 < 4 || y2 - y1 < 4) continue;
-    if (rects.length >= MAX_RECTS_PER_CORPUS) {
+    if (state.totalRects >= MAX_RECTS_TOTAL) {
       state.hitCap = true;
       break;
     }
+    state.totalRects += 1;
     rects.push({ x1, y1, x2, y2 });
   }
   return rects;
 }
 
-function hasAnySpanRectOverlap(spans, rects) {
+function hasAnySpanRectOverlap(spans, rects, state) {
   if (spans.length === 0 || rects.length === 0) return false;
-  const BUCKET = 64;
+  const CELL = 64;
   const grid = new Map();
+  const largeRects = [];
+  let insertions = 0;
+
   for (const rc of rects) {
-    const b1 = Math.floor((rc.y1 - 8) / BUCKET);
-    const b2 = Math.floor((rc.y2 + 8) / BUCKET);
-    const span = Math.min(b2 - b1, 16);
-    for (let k = 0; k <= span; k += 1) {
-      const key = b1 + k;
-      let arr = grid.get(key);
-      if (!arr) {
-        arr = [];
-        grid.set(key, arr);
+    const gx1 = Math.floor((rc.x1 - 8) / CELL);
+    const gx2 = Math.floor((rc.x2 + 4) / CELL);
+    const gy1 = Math.floor((rc.y1 - 8) / CELL);
+    const gy2 = Math.floor((rc.y2 + 8) / CELL);
+    const cellCount = (gx2 - gx1 + 1) * (gy2 - gy1 + 1);
+    if (cellCount > 32) {
+      if (largeRects.length < MAX_LARGE_RECTS) {
+        largeRects.push(rc);
+      } else {
+        state.hitCap = true;
       }
-      arr.push(rc);
+      continue;
+    }
+    if (insertions + cellCount > MAX_GRID_INSERTIONS) {
+      state.hitCap = true;
+      break;
+    }
+    for (let gx = gx1; gx <= gx2; gx += 1) {
+      for (let gy = gy1; gy <= gy2; gy += 1) {
+        const key = `${gx},${gy}`;
+        let arr = grid.get(key);
+        if (!arr) {
+          arr = [];
+          grid.set(key, arr);
+        }
+        arr.push(rc);
+        insertions += 1;
+      }
     }
   }
+
+  let checks = 0;
   for (const sp of spans) {
     if (isRedactionPlaceholder(sp.text)) continue;
-    const arr = grid.get(Math.floor(sp.y / BUCKET));
-    if (!arr) continue;
-    for (const rc of arr) {
+    const key = `${Math.floor(sp.x / CELL)},${Math.floor(sp.y / CELL)}`;
+    const arr = grid.get(key);
+    if (arr) {
+      for (const rc of arr) {
+        checks += 1;
+        if (spanOverlapsRect(sp, rc)) return true;
+        if (checks >= MAX_OVERLAP_CHECKS) {
+          state.hitCap = true;
+          return false;
+        }
+      }
+    }
+    for (const rc of largeRects) {
+      checks += 1;
       if (spanOverlapsRect(sp, rc)) return true;
+      if (checks >= MAX_OVERLAP_CHECKS) {
+        state.hitCap = true;
+        return false;
+      }
     }
   }
   return false;
+}
+
+function decodePdfHexMetadata(hexStr) {
+  let clean = '';
+  for (let i = 0; i < hexStr.length; i += 1) {
+    if (isHexChar(hexStr[i])) clean += hexStr[i];
+  }
+  if (!clean) return '';
+  if (clean.length % 2 === 1) clean += '0';
+  const bytes = Buffer.from(clean, 'hex');
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    // UTF-16BE with BOM (LibreOffice / Acrobat standard)
+    let out = '';
+    for (let i = 2; i + 1 < bytes.length; i += 2) {
+      const code = (bytes[i] << 8) | bytes[i + 1];
+      if (code >= 0x20 && code !== 0x7f) out += String.fromCharCode(code);
+    }
+    return out.trim();
+  }
+  return bytes.toString('latin1').replace(/[^\x20-\x7e]/g, '').trim();
 }
 
 function spanOverlapsRect(sp, rc) {
@@ -645,17 +719,27 @@ export function auditPdfBuffer(buf, opts = {}) {
   const { decodedParts, flateDecompressed, uninspectedStreams: rawUninspected } = inspectPdfStreams(buf, latin1);
   let uninspectedStreams = rawUninspected;
   const corpora = [latin1, ...decodedParts];
-  const scanState = { hitCap: false };
+  const scanState = { hitCap: false, totalSpans: 0, totalRects: 0 };
 
-  // Check /Info metadata across both raw PDF bytes and decompressed streams (e.g. PDF 1.5+ /ObjStm)
+  // Check /Info metadata across both raw PDF bytes and decompressed streams (e.g. PDF 1.5+ /ObjStm),
+  // supporting both literal (...) strings and LibreOffice/Acrobat hex <FEFF...> UTF-16BE strings.
   const infoMetadata = {};
   for (const key of INFO_KEYS) {
-    const keyRe = new RegExp(`\\/${key}[ \\t\\r\\n]{0,16}\\(([^)\\r\\n]{1,200})\\)`);
+    const litRe = new RegExp(`\\/${key}[ \\t\\r\\n]{0,16}\\(([^)\\r\\n]{1,200})\\)`);
+    const hexRe = new RegExp(`\\/${key}[ \\t\\r\\n]{0,16}<([0-9A-Fa-f \\t\\r\\n]{2,400})>`);
     for (const txt of corpora) {
-      const m = txt.match(keyRe);
+      const m = txt.match(litRe);
       if (m && m[1].trim()) {
         infoMetadata[key] = m[1].trim();
         break;
+      }
+      const hm = txt.match(hexRe);
+      if (hm) {
+        const dec = decodePdfHexMetadata(hm[1]);
+        if (dec) {
+          infoMetadata[key] = dec;
+          break;
+        }
       }
     }
   }
@@ -674,11 +758,11 @@ export function auditPdfBuffer(buf, opts = {}) {
     for (const rc of rects) allDarkRects.push(rc);
     for (const rc of annotRects) allDarkRects.push(rc);
     if (!possibleOverlayRedactionRisk && spans.length > 0 && (rects.length > 0 || annotRects.length > 0)) {
-      possibleOverlayRedactionRisk = hasAnySpanRectOverlap(spans, [...rects, ...annotRects]);
+      possibleOverlayRedactionRisk = hasAnySpanRectOverlap(spans, [...rects, ...annotRects], scanState);
     }
   }
   if (!possibleOverlayRedactionRisk && allSpans.length > 0 && allDarkRects.length > 0) {
-    possibleOverlayRedactionRisk = hasAnySpanRectOverlap(allSpans, allDarkRects);
+    possibleOverlayRedactionRisk = hasAnySpanRectOverlap(allSpans, allDarkRects, scanState);
   }
   if (scanState.hitCap) {
     uninspectedStreams += 1;
@@ -751,7 +835,7 @@ export function auditPdfBuffer(buf, opts = {}) {
   }
 
   const scopeNote =
-    'Static audit inspects raw PDF bytes and single-stage /FlateDecode streams (including PDF 1.5+ compressed /ObjStm metadata and annotations) via built-in node:zlib, checking geometric overlap between literal or hex-encoded text spans (capped at 25,000/corpus) and dark rectangles/annotations (grayscale, RGB, CMYK; ignoring <4pt rules; capped at 10,000/corpus). Exceeding static caps, encrypted streams, non-FlateDecode/multi-filter streams, and rasterized image text are flagged as uninspected rather than silently passed clean.';
+    'Static audit inspects raw PDF bytes and single-stage /FlateDecode streams (including PDF 1.5+ compressed /ObjStm literal and hex UTF-16BE metadata/annotations) via built-in node:zlib, checking geometric overlap between literal or hex-encoded text spans (global cap 25,000) and dark rectangles/annotations (grayscale, RGB, CMYK; ignoring <4pt rules; global cap 10,000; 2D spatial index with bounded comparison budget). Exceeding static caps, encrypted streams, non-FlateDecode/multi-filter streams, and rasterized image text are flagged as uninspected rather than silently passed clean.';
 
   return {
     valid_pdf_header: true,
