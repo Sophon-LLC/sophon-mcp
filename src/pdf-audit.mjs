@@ -123,23 +123,27 @@ function inspectPdfStreams(buf, latin1) {
         const dictStr = lastDictStr;
         lastDictStr = null;
 
-        // Respect direct integer `/Length N` (ignoring indirect `N 0 R` refs) so
-        // embedded attachment payloads containing literal `endstream` bytes do not
-        // prematurely terminate the stream and desynchronize the lexical scanner.
-        let searchStart = dataStart;
+        // Respect direct integer `/Length N` (ignoring indirect `N 0 R` refs) using a
+        // bounded O(1) ISO 32000-1 whitespace probe so embedded `endstream` bytes don't
+        // desync streams AND an overshooting `/Length` can never cause O(N^2) rescanning.
+        let endIdx = -1;
         let declaredLen = -1;
         if (dictStr) {
           const lenMatch = dictStr.match(/\/Length\s+(\d+)\b(?!\s+\d+\s+R)/);
           if (lenMatch) {
             const parsed = Number(lenMatch[1]);
             if (Number.isSafeInteger(parsed) && parsed >= 0 && dataStart + parsed <= n) {
-              declaredLen = parsed;
-              searchStart = dataStart + parsed;
+              let ws = dataStart + parsed;
+              const wsCap = Math.min(n, ws + 32);
+              while (ws < wsCap && isPdfWhitespace(latin1[ws])) ws += 1;
+              if (latin1.startsWith('endstream', ws)) {
+                declaredLen = parsed;
+                endIdx = ws;
+              }
             }
           }
         }
-        let endIdx = latin1.indexOf('endstream', searchStart);
-        if (endIdx === -1 && searchStart !== dataStart) {
+        if (endIdx === -1) {
           endIdx = latin1.indexOf('endstream', dataStart);
         }
         if (endIdx === -1) break;
