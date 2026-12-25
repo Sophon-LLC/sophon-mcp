@@ -150,7 +150,7 @@ _PPTX_DEFAULT_PLACEHOLDER_RE = re.compile(
     rf"(?<![A-Za-z0-9_])Click{_JS_WS_CH}+to{_JS_WS_CH}+add{_JS_WS_CH}+(?:title|subtitle|text)(?![A-Za-z0-9_])",
     re.IGNORECASE,
 )
-_NUMERIC_LITERAL_RE = re.compile(r"^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$")
+_NUMERIC_LITERAL_RE = re.compile(r"^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$")
 _CELL_REF_RE = re.compile(r"^([A-Za-z]{1,3})([0-9]{1,7})$")
 _A1_HEAD_RE = re.compile(r"^(\$?)([A-Za-z]{1,3})(\$?)([0-9]{1,7})")
 _EDGE_SUMMARY_RE = re.compile(rf"^=?{_JS_WS_CH}*(?:SUM|AVERAGE|SUBTOTAL|AGGREGATE){_JS_WS_CH}*\(", re.IGNORECASE)
@@ -668,11 +668,14 @@ def _parse_xlsx_for_verify(part_map: dict[str, str], strip_invisible: bool, incl
                 row = parsed[1] if parsed else max(state_box["row"], 1)
                 col = parsed[0] if parsed else state_box["row_cell_idx"]
                 ref = parsed[2] if parsed else f"{_col_num_to_letters(col) or 'A'}{row}"
+                s_raw = str(attrs.get("s") if "s" in attrs else "").strip()
+                style_idx = int(s_raw) if _ASCII_INT_RE.match(s_raw) else -1
                 state_box["cell"] = {
                     "ref": ref,
                     "row": row,
                     "col": col,
                     "type": str(attrs.get("t") or ""),
+                    "styleIdx": style_idx,
                     "hasF": False,
                     "fType": "",
                     "fSi": "",
@@ -749,6 +752,7 @@ def _parse_xlsx_for_verify(part_map: dict[str, str], strip_invisible: bool, incl
                     (not c["hasF"])
                     and c["type"] in ("", "n")
                     and val_trimmed != ""
+                    and len(val_trimmed) <= 64
                     and bool(_NUMERIC_LITERAL_RE.match(val_trimmed))
                 )
                 if c["hasF"] or value != "":
@@ -757,6 +761,7 @@ def _parse_xlsx_for_verify(part_map: dict[str, str], strip_invisible: bool, incl
                         "row": c["row"],
                         "col": c["col"],
                         "type": c["type"],
+                        "styleIdx": c["styleIdx"],
                         "hasF": c["hasF"],
                         "fType": c["fType"],
                         "fSi": c["fSi"],
@@ -788,6 +793,7 @@ def _parse_xlsx_for_verify(part_map: dict[str, str], strip_invisible: bool, incl
                 "row": c["row"],
                 "col": c["col"],
                 "type": c["type"],
+                "styleIdx": c["styleIdx"],
                 "hasF": c["hasF"],
                 "isDataTable": is_data_table,
                 "isArrayOrTableChild": is_array_or_table_child,

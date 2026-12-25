@@ -1,7 +1,7 @@
 import zlib from 'node:zlib';
 import { scanUnicodeText } from './unicode-scan.mjs';
 
-export const OOXML_ENGINE_VERSION = '1.5.0';
+export const OOXML_ENGINE_VERSION = '1.6.0';
 export const MAX_OOXML_BYTES = 10 * 1024 * 1024;
 const MAX_ZIP_ENTRIES = 2000;
 const MAX_ENTRY_UNCOMPRESSED = 4 * 1024 * 1024;

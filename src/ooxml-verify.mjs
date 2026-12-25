@@ -146,7 +146,7 @@ const VOLATILE_FUNC_RE = /(INDIRECT|OFFSET|NOW|TODAY|RAND|RANDBETWEEN|INFO|CELL)
 const PLACEHOLDER_RE =
   /(\{\{[^{}\r\n]{1,80}\}\}|\[\s*(?:TBD|TODO|FIXME|INSERT(?:\s+[^\s\]\r\n](?:[^\]\r\n]{0,58}[^\s\]\r\n])?)?|PLACEHOLDER(?:\s*[:\-](?:\s*[^\s\]\r\n](?:[^\]\r\n]{0,38}[^\s\]\r\n])?)?|\s+[^\s:\-\]\r\n](?:[^\]\r\n]{0,38}[^\s\]\r\n])?)?)\s*\]|<<[^<>\r\n]{1,60}>>|(?<![A-Za-z0-9_])Lorem\s+ipsum(?![A-Za-z0-9_]))/gi;
 const PPTX_DEFAULT_PLACEHOLDER_RE = /(?<![A-Za-z0-9_])Click\s+to\s+add\s+(?:title|subtitle|text)(?![A-Za-z0-9_])/gi;
-const NUMERIC_LITERAL_RE = /^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/;
+const NUMERIC_LITERAL_RE = /^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/;
 
 const MAX_XLSX_CELLS_VERIFY = 60000;
 const MAX_RANGE_EXPANSION = 512;
@@ -756,11 +756,14 @@ function parseXlsxForVerify(partMap, stripInvisible, includeHidden = false) {
             const row = parsed ? parsed.row : Math.max(curRowNum, 1);
             const col = parsed ? parsed.col : curRowCellIdx;
             const ref = parsed ? parsed.canonical : `${colNumToLetters(col) || 'A'}${row}`;
+            const sRaw = String(attrs.s !== undefined ? attrs.s : '').trim();
+            const styleIdx = /^[0-9]+$/.test(sRaw) ? Number(sRaw) : -1;
             curCell = {
               ref,
               row,
               col,
               type: String(attrs.t || ''),
+              styleIdx,
               hasF: false,
               fType: '',
               fSi: '',
@@ -828,11 +831,13 @@ function parseXlsxForVerify(partMap, stripInvisible, includeHidden = false) {
               curCell.type === 'inlineStr'
                 ? value !== ''
                 : curCell.hasVTag && rawV.trim() !== '';
+            const valTrim = value.trim();
             const isNumeric =
               !curCell.hasF &&
               (curCell.type === '' || curCell.type === 'n') &&
-              value.trim() !== '' &&
-              NUMERIC_LITERAL_RE.test(value.trim());
+              valTrim.length > 0 &&
+              valTrim.length <= 64 &&
+              NUMERIC_LITERAL_RE.test(valTrim);
 
             if (curCell.hasF || value !== '') {
               rawCells.push({
@@ -840,6 +845,7 @@ function parseXlsxForVerify(partMap, stripInvisible, includeHidden = false) {
                 row: curCell.row,
                 col: curCell.col,
                 type: curCell.type,
+                styleIdx: curCell.styleIdx,
                 hasF: curCell.hasF,
                 fType: curCell.fType,
                 fSi: curCell.fSi,
@@ -877,6 +883,7 @@ function parseXlsxForVerify(partMap, stripInvisible, includeHidden = false) {
         row: c.row,
         col: c.col,
         type: c.type,
+        styleIdx: c.styleIdx,
         hasF: c.hasF,
         isDataTable,
         isArrayOrTableChild,

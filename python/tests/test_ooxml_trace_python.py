@@ -149,7 +149,7 @@ def _run_node(expr: str, path_str: str) -> dict:
 
 class TestOoxmlTraceAndDeepVerifyParity(unittest.TestCase):
     def test_exact_node_python_parity_xlsx_docx_pptx(self) -> None:
-        self.assertEqual(TRACE_ENGINE_VERSION, "1.5.0")
+        self.assertEqual(TRACE_ENGINE_VERSION, "1.6.0")
         self.assertEqual(len(SARIF_VERIFY_RULES), 14)
 
         with tempfile.TemporaryDirectory() as td:

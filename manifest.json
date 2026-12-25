@@ -2,8 +2,8 @@
   "manifest_version": "0.3",
   "name": "sophon-mcp",
   "display_name": "Sophon MCP",
-  "version": "1.7.0",
-  "description": "Zero-dependency read-only MIT MCP server (MCP 2025-06-18 + SEP-1865 + OpenAI ChatGPT Apps SDK) for local PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security auditing, Progressive OOXML Context (L0-L2), L3 Semantic Diffing, OOXML Quality & Excel Formula-Graph Verification, OOXML Lineage & Impact Tracing, invisible Unicode scanning, and 17 open voice-agent benchmarks + 25 PDF/OOXML fidelity fixtures.",
+  "version": "1.8.0",
+  "description": "Zero-dependency read-only MIT MCP server (MCP 2025-06-18 + SEP-1865 + OpenAI ChatGPT Apps SDK) for local PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security auditing, Progressive OOXML Context (L0-L2), L3 Semantic Diffing, OOXML Quality & Excel Formula-Graph Verification, OOXML Lineage & Impact Tracing, Cross-Document Numeric & Chart Reconciliation, invisible Unicode scanning, and 17 open voice-agent benchmarks + 25 PDF/OOXML fidelity fixtures.",
   "author": {
     "name": "Sophon LLC",
     "url": "https://sophoninc.com/"
@@ -48,6 +48,10 @@
     {
       "name": "trace_ooxml_lineage",
       "description": "Trace deterministic multi-hop Excel formula precedents, downstream impact blast radius & <definedName> bindings, Word defined-term & REF/PAGEREF cross-reference lineage, and PowerPoint slide-jump links, font families & WCAG accessibility offline."
+    },
+    {
+      "name": "reconcile_ooxml_numbers",
+      "description": "Deterministically reconcile currency figures, percentages, KPIs, tables, and embedded OOXML charts (<c:chart>) between a source-of-truth document (.xlsx/.docx/.pptx) and a target deliverable (.pptx/.docx/.xlsx) offline — flagging mismatches, ungrounded claims, and stale source formula errors (SOPHON-RECONCILE-001..003)."
     },
     {
       "name": "scan_invisible_unicode",

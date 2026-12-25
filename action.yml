@@ -6,15 +6,15 @@ branding:
   color: 'blue'
 inputs:
   mode:
-    description: 'Audit mode: pdf (default, PDF redaction & metadata), ooxml (DOCX/XLSX/PPTX security & leaks), or verify (OOXML quality & Excel formula-graph gate)'
+    description: 'Audit mode: pdf (default, PDF redaction & metadata), ooxml (DOCX/XLSX/PPTX security & leaks), verify (OOXML quality & Excel formula-graph gate), or reconcile (cross-document numeric/chart KPI reconciler requiring 2 paths: <source> <target>)'
     required: false
     default: 'pdf'
   paths:
-    description: 'Space-separated files or directories to audit'
+    description: 'Space-separated files or directories to audit (or <source> <target> pair for mode: reconcile)'
     required: false
     default: '.'
   fail-on:
-    description: 'Fail threshold: high|medium|low|none (pdf/ooxml modes) or error|warning|none (verify mode; default high for pdf/ooxml, error for verify)'
+    description: 'Fail threshold: high|medium|low|none (pdf/ooxml), error|warning|none (verify), or mismatch|ungrounded|none (reconcile)'
     required: false
     default: ''
   canary:
@@ -82,14 +82,19 @@ runs:
             default_fail="error"
             empty_risk="pass"
             ;;
+          reconcile)
+            cli_script="$GITHUB_ACTION_PATH/bin/ooxml-reconcile.mjs"
+            default_fail="mismatch"
+            empty_risk="pass"
+            ;;
           *)
-            echo "sophon-action: unsupported mode '$mode' (expected pdf, ooxml, or verify)." >&2
+            echo "sophon-action: unsupported mode '$mode' (expected pdf, ooxml, verify, or reconcile)." >&2
             exit 2
             ;;
         esac
         fail_on="${INPUT_FAIL_ON:-$default_fail}"
         args=(--fail-on "$fail_on")
-        if [ -n "$INPUT_CANARY" ] && [ "$mode" != "verify" ]; then
+        if [ -n "$INPUT_CANARY" ] && [ "$mode" != "verify" ] && [ "$mode" != "reconcile" ]; then
           args+=("--canary=$INPUT_CANARY")
         fi
         if [ -n "$INPUT_SARIF_FILE" ]; then
@@ -101,7 +106,7 @@ runs:
           esac
           args+=("--sarif=$INPUT_SARIF_FILE")
         fi
-        if [ "$INPUT_ALLOW_EMPTY" = "true" ]; then
+        if [ "$INPUT_ALLOW_EMPTY" = "true" ] && [ "$mode" != "reconcile" ]; then
           args+=(--allow-empty)
         fi
         if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
@@ -116,7 +121,7 @@ runs:
           done
         done <<< "$INPUT_PATHS"
         if [ "${#target_paths[@]}" -eq 0 ]; then
-          if [ "$INPUT_ALLOW_EMPTY" = "true" ]; then
+          if [ "$INPUT_ALLOW_EMPTY" = "true" ] && [ "$mode" != "reconcile" ]; then
             if [ -n "$INPUT_SARIF_FILE" ]; then
               printf '{"$schema":"https://json.schemastore.org/sarif-2.1.0.json","version":"2.1.0","runs":[{"tool":{"driver":{"name":"sophon-%s","informationUri":"https://github.com/Sophon-LLC/sophon-mcp","rules":[]}},"results":[]}]}\n' "$mode" > "$INPUT_SARIF_FILE"
             fi
@@ -131,7 +136,11 @@ runs:
             echo "sophon-action ($mode): 0 target paths provided (allow-empty=true)."
             exit 0
           fi
-          echo "sophon-action ($mode): inputs.paths is empty and allow-empty is false." >&2
+          echo "sophon-action ($mode): inputs.paths is empty (or mode=reconcile requires exactly 2 paths)." >&2
+          exit 2
+        fi
+        if [ "$mode" = "reconcile" ] && [ "${#target_paths[@]}" -ne 2 ]; then
+          echo "sophon-action (reconcile): expected exactly 2 paths (<source> <target>), got ${#target_paths[@]}." >&2
           exit 2
         fi
         node "$cli_script" "${args[@]}" -- "${target_paths[@]}"

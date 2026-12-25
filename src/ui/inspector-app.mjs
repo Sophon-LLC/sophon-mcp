@@ -5,7 +5,7 @@ import {
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
 
-const APP_VERSION = '1.7.0';
+const APP_VERSION = '1.8.0';
 const MAX_SINGLE_FILE_BYTES = 5 * 1024 * 1024;
 const MAX_DIFF_FILE_BYTES = 3 * 1024 * 1024;
 
@@ -14,10 +14,14 @@ const app = new App({ name: 'Cue Office Inspector', version: APP_VERSION }, {});
 let hostCaps = {};
 let lastInputArgs = null;
 let lastPayload = null;
-let activeSource = null; // 'host' | 'demo' | 'upload' | 'diff' | 'unicode' | null
+let activeSource = null; // 'host' | 'demo' | 'upload' | 'diff' | 'reconcile' | 'unicode' | null
 let loadedFile = null; // { name, ext, bytes, base64 }
 let diffBeforeFile = null; // { name, ext, bytes, base64 }
 let diffAfterFile = null; // { name, ext, bytes, base64 }
+let reconcileSourceFile = null; // { name, ext, bytes, base64 }
+let reconcileTargetFile = null; // { name, ext, bytes, base64 }
+let reconcileTolerance = 0.5;
+let reconcileFilter = 'all';
 let statusError = '';
 let unicodeDraft = '';
 let busy = false;
@@ -266,6 +270,81 @@ function buildDemoDiffPairBase64() {
   };
 }
 
+function buildDemoReconcilePairBase64() {
+  const stylesXml =
+    '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+    '<numFmts count="2">' +
+    '<numFmt numFmtId="164" formatCode="$#,##0.0"/>' +
+    '<numFmt numFmtId="165" formatCode="0.0%"/>' +
+    '</numFmts>' +
+    '<cellXfs count="3"><xf numFmtId="0"/><xf numFmtId="164"/><xf numFmtId="165"/></cellXfs>' +
+    '</styleSheet>';
+  const sheetXml =
+    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' +
+    '<row r="1"><c r="A1" t="inlineStr"><is><t>Metric</t></is></c><c r="B1" t="inlineStr"><is><t>Q4 Actual ($M)</t></is></c></row>' +
+    '<row r="2"><c r="A2" t="inlineStr"><is><t>Revenue</t></is></c><c r="B2" s="1"><v>12.4</v></c></row>' +
+    '<row r="3"><c r="A3" t="inlineStr"><is><t>EBITDA</t></is></c><c r="B3" s="1"><f>B2*0.25</f><v>3.1</v></c></row>' +
+    '<row r="4"><c r="A4" t="inlineStr"><is><t>Gross Margin</t></is></c><c r="B4" s="2"><v>0.725</v></c></row>' +
+    '<row r="5"><c r="A5" t="inlineStr"><is><t>Net Income</t></is></c><c r="B5" t="e"><f>B3-#REF!</f><v>#REF!</v></c></row>' +
+    '</sheetData></worksheet>';
+  const srcZip = buildStoredZip([
+    { name: '[Content_Types].xml', data: '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>' },
+    { name: '_rels/.rels', data: '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>' },
+    {
+      name: 'xl/workbook.xml',
+      data: '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Q4 Summary" sheetId="1" r:id="rId1"/></sheets></workbook>',
+    },
+    {
+      name: 'xl/_rels/workbook.xml.rels',
+      data: '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+    },
+    { name: 'xl/styles.xml', data: stylesXml },
+    { name: 'xl/worksheets/sheet1.xml', data: sheetXml },
+  ]);
+
+  const slide1 =
+    '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">' +
+    '<p:cSld><p:spTree>' +
+    '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>' +
+    '<p:txBody><a:p><a:r><a:t>Q4 Board Financial Review</a:t></a:r></a:p></p:txBody></p:sp>' +
+    '<p:sp><p:nvSpPr><p:cNvPr id="3" name="Body"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:txBody>' +
+    '<a:p><a:r><a:t>Q4 Revenue reached $12.4M with Gross Margin at 72.5%.</a:t></a:r></a:p>' +
+    '<a:p><a:r><a:t>Q4 EBITDA reached $3.9M in the board deck.</a:t></a:r></a:p>' +
+    '<a:p><a:r><a:t>Q4 Net Income reached $2.2M.</a:t></a:r></a:p>' +
+    '<a:p><a:r><a:t>Annual ARR Bookings hit $99.9M.</a:t></a:r></a:p>' +
+    '</p:txBody></p:sp></p:spTree></p:cSld></p:sld>';
+  const chart1 =
+    '<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">' +
+    '<c:chart><c:title><c:tx><c:rich><a:p><a:r><a:t>Quarterly Performance ($M)</a:t></a:r></a:p></c:rich></c:tx></c:title>' +
+    '<c:plotArea><c:barChart><c:ser><c:tx><c:v>Q4 Actual</c:v></c:tx>' +
+    '<c:cat><c:strRef><c:strCache><c:pt idx="0"><c:v>Revenue</c:v></c:pt><c:pt idx="1"><c:v>EBITDA</c:v></c:pt></c:strCache></c:strRef></c:cat>' +
+    '<c:val><c:numRef><c:numCache><c:formatCode>$#,##0.0</c:formatCode><c:pt idx="0"><c:v>12.4</c:v></c:pt><c:pt idx="1"><c:v>4.5</c:v></c:pt></c:numCache></c:numRef></c:val>' +
+    '</c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>';
+  const tgtZip = buildStoredZip([
+    { name: '[Content_Types].xml', data: '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>' },
+    { name: '_rels/.rels', data: '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>' },
+    {
+      name: 'ppt/presentation.xml',
+      data: '<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>',
+    },
+    {
+      name: 'ppt/_rels/presentation.xml.rels',
+      data: '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>',
+    },
+    { name: 'ppt/slides/slide1.xml', data: slide1 },
+    {
+      name: 'ppt/slides/_rels/slide1.xml.rels',
+      data: '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart1.xml"/></Relationships>',
+    },
+    { name: 'ppt/charts/chart1.xml', data: chart1 },
+  ]);
+
+  return {
+    source_base64: uint8ToBase64(srcZip),
+    target_base64: uint8ToBase64(tgtZip),
+  };
+}
+
 function buildDemoFakeRedactionPdfBase64() {
   const pdf = [
     '%PDF-1.4\n',
@@ -390,7 +469,7 @@ function parsePayload(result) {
       }
     }
   }
-  if (result.view || result.checks || result.lineage || result.security_delta || result.signals || result.budget || typeof result.total_hidden === 'number') {
+  if (result.view || result.checks || result.reconciliations || result.lineage || result.security_delta || result.signals || result.budget || typeof result.total_hidden === 'number') {
     return result;
   }
   return null;
@@ -399,6 +478,7 @@ function parsePayload(result) {
 function detectMode(payload) {
   if (!payload || typeof payload !== 'object') return 'empty';
   if (payload.view === 'cue_office_inspector_home') return 'welcome';
+  if (Array.isArray(payload.reconciliations) && typeof payload.score === 'number') return 'reconcile';
   if (Array.isArray(payload.checks) && typeof payload.score === 'number') return 'quality';
   if (payload.lineage && (payload.mode === 'summary' || payload.mode === 'target')) return 'trace';
   if (payload.level === 'L3' && payload.security_delta) return 'diff';
@@ -467,6 +547,15 @@ function readLocalFile(file, maxBytes) {
 }
 
 function buildCompactSummary(payload, mode) {
+  if (mode === 'reconcile') {
+    const s = payload.summary || {};
+    return (
+      `Cue Office Reconciler (${String(payload.source_format || '').toUpperCase()} -> ${String(payload.target_format || '').toUpperCase()}): ` +
+      `status=${payload.status}, score=${payload.score}/100, ` +
+      `mismatches=${s.mismatch_count || 0}, stale_errors=${s.stale_source_error_count || 0}, ` +
+      `ungrounded=${s.ungrounded_count || 0}, matched=${(s.matched_count || 0) + (s.matched_by_value_count || 0)}`
+    );
+  }
   if (mode === 'quality') {
     const s = payload.summary || {};
     return (
@@ -654,6 +743,17 @@ function renderWelcome(payload) {
   const demoGrid = el('div', 'card-grid');
   const demos = [
     {
+      id: 'demo-reconcile',
+      title: 'Reconcile Model -> Board Deck',
+      tool: 'reconcile_ooxml_numbers',
+      desc: 'Cross-check an Excel Q4 model ($12.4M Rev, $3.1M EBITDA, #REF! Net Income) against a PowerPoint board deck + embedded <c:chart> to catch KPI & chart drift.',
+      btn: 'Run Reconcile Demo',
+      run: () => {
+        reconcileFilter = 'all';
+        return invokeServerTool('reconcile_ooxml_numbers', buildDemoReconcilePairBase64(), 'Reconciling Excel model against PowerPoint deck & chart...', 'reconcile');
+      },
+    },
+    {
       id: 'demo-quality',
       title: 'Excel Quality & Formula-Graph Gate',
       tool: 'verify_ooxml_quality',
@@ -834,6 +934,87 @@ function renderWelcome(payload) {
   diffBox.appendChild(afterCol);
   diffBox.appendChild(runDiffBtn);
   fileSec.appendChild(diffBox);
+
+  // Dual-file Cross-Document Number & Chart Reconciler picker
+  const recBox = el('div', 'panel-row');
+  const srcInput = el('input', 'file-input-sm');
+  srcInput.type = 'file';
+  srcInput.accept = '.xlsx,.docx,.pptx,.xlsm,.docm,.pptm';
+  srcInput.setAttribute('aria-label', 'Source-of-truth OOXML model');
+  srcInput.addEventListener('change', async () => {
+    statusError = '';
+    try {
+      if (srcInput.files && srcInput.files[0]) {
+        reconcileSourceFile = await readLocalFile(srcInput.files[0], MAX_DIFF_FILE_BYTES);
+        render();
+      }
+    } catch (err) {
+      reconcileSourceFile = null;
+      srcInput.value = '';
+      statusError = String((err && err.message) || err);
+      render();
+    }
+  });
+  const tgtInput = el('input', 'file-input-sm');
+  tgtInput.type = 'file';
+  tgtInput.accept = '.pptx,.docx,.xlsx,.pptm,.docm,.xlsm';
+  tgtInput.setAttribute('aria-label', 'Target OOXML deliverable');
+  tgtInput.addEventListener('change', async () => {
+    statusError = '';
+    try {
+      if (tgtInput.files && tgtInput.files[0]) {
+        reconcileTargetFile = await readLocalFile(tgtInput.files[0], MAX_DIFF_FILE_BYTES);
+        render();
+      }
+    } catch (err) {
+      reconcileTargetFile = null;
+      tgtInput.value = '';
+      statusError = String((err && err.message) || err);
+      render();
+    }
+  });
+  const tolSelect = el('select', 'file-input-sm');
+  tolSelect.setAttribute('aria-label', 'Reconciliation tolerance percentage');
+  for (const v of [0, 0.5, 1, 2, 5]) {
+    const opt = el('option', '', '±' + String(v) + '%');
+    opt.value = String(v);
+    if (v === reconcileTolerance) opt.selected = true;
+    tolSelect.appendChild(opt);
+  }
+  tolSelect.addEventListener('change', () => {
+    reconcileTolerance = Number(tolSelect.value);
+  });
+  const runRecBtn = el('button', 'btn btn-primary', 'Reconcile Numbers');
+  runRecBtn.type = 'button';
+  runRecBtn.disabled = busy || !reconcileSourceFile || !reconcileTargetFile;
+  runRecBtn.addEventListener('click', () => {
+    if (!reconcileSourceFile || !reconcileTargetFile) return;
+    reconcileFilter = 'all';
+    invokeServerTool(
+      'reconcile_ooxml_numbers',
+      {
+        source_base64: reconcileSourceFile.base64,
+        target_base64: reconcileTargetFile.base64,
+        tolerance_pct: reconcileTolerance,
+      },
+      'Reconciling ' + reconcileTargetFile.name + ' against ' + reconcileSourceFile.name + '...',
+      'reconcile'
+    );
+  });
+  const srcCol = el('div', 'mini-col');
+  srcCol.appendChild(el('div', 'kpi-label', 'Reconcile Source Model (max 3 MiB)' + (reconcileSourceFile ? ': ' + reconcileSourceFile.name : '')));
+  srcCol.appendChild(srcInput);
+  const tgtCol = el('div', 'mini-col');
+  tgtCol.appendChild(el('div', 'kpi-label', 'Reconcile Target Deck/Memo (max 3 MiB)' + (reconcileTargetFile ? ': ' + reconcileTargetFile.name : '')));
+  tgtCol.appendChild(tgtInput);
+  const tolCol = el('div', 'mini-col');
+  tolCol.appendChild(el('div', 'kpi-label', 'Tolerance'));
+  tolCol.appendChild(tolSelect);
+  recBox.appendChild(srcCol);
+  recBox.appendChild(tgtCol);
+  recBox.appendChild(tolCol);
+  recBox.appendChild(runRecBtn);
+  fileSec.appendChild(recBox);
   wrap.appendChild(fileSec);
 
   // 3. Interactive Unicode Prompt-Injection Scanner
@@ -1375,6 +1556,118 @@ function renderTrace(payload) {
   return wrap;
 }
 
+function renderReconcile(payload) {
+  const wrap = el('div', 'stack');
+  const s = payload.summary || {};
+  const tone = riskTone(payload.status);
+  const srcFmt = String(payload.source_format || 'ooxml').toUpperCase();
+  const tgtFmt = String(payload.target_format || 'ooxml').toUpperCase();
+  wrap.appendChild(
+    buildHeader(
+      'Cross-Document OOXML Numeric & Chart Reconciler',
+      srcFmt + ' -> ' + tgtFmt + ' · tolerance ±' + String(payload.tolerance_pct ?? 0.5) + '%',
+      String(payload.status || 'unknown').toUpperCase() + ' · ' + String(payload.score) + '/100',
+      tone
+    )
+  );
+  const errNode = buildErrorBanner();
+  if (errNode) wrap.appendChild(errNode);
+
+  for (const [label, secSum] of [
+    ['Source', payload.source_security_summary],
+    ['Target', payload.target_security_summary],
+  ]) {
+    if (secSum && secSum.decoded_unicode_tag_payload) {
+      const b = el('div', 'banner banner-danger');
+      b.textContent = label + ' document contained hidden Unicode Tag payload (UNTRUSTED, sanitized): ' + String(secSum.decoded_unicode_tag_payload);
+      wrap.appendChild(b);
+    }
+  }
+
+  const matchedTotal = (s.matched_count || 0) + (s.matched_by_value_count || 0);
+  const chartsTotal = (s.source_charts_inspected || 0) + (s.target_charts_inspected || 0);
+  const kpis = el('div', 'kpi-grid');
+  kpis.appendChild(kpi('Reconcile Score', String(payload.score) + ' / 100', tone));
+  kpis.appendChild(kpi('Mismatches', String(s.mismatch_count || 0), (s.mismatch_count || 0) > 0 ? 'danger' : 'ok'));
+  kpis.appendChild(kpi('Stale Source Errors', String(s.stale_source_error_count || 0), (s.stale_source_error_count || 0) > 0 ? 'danger' : 'ok'));
+  kpis.appendChild(kpi('Ungrounded Claims', String(s.ungrounded_count || 0), (s.ungrounded_count || 0) > 0 ? 'warn' : 'ok'));
+  kpis.appendChild(kpi('Matched KPIs', String(matchedTotal), matchedTotal > 0 ? 'ok' : 'info'));
+  kpis.appendChild(kpi('Charts Inspected', String(chartsTotal), 'info'));
+  wrap.appendChild(kpis);
+
+  const items = Array.isArray(payload.reconciliations) ? payload.reconciliations : [];
+  const filterBar = el('div', 'chip-bar');
+  const filters = [
+    ['all', 'All (' + String(items.length) + ')'],
+    ['mismatch', 'Mismatches (' + String(items.filter((x) => x.status === 'mismatch').length) + ')'],
+    ['stale_source_error', 'Stale Errors (' + String(items.filter((x) => x.status === 'stale_source_error').length) + ')'],
+    ['ungrounded', 'Ungrounded (' + String(items.filter((x) => x.status === 'ungrounded').length) + ')'],
+    ['matched', 'Matched (' + String(items.filter((x) => x.status === 'matched' || x.status === 'matched_by_value').length) + ')'],
+  ];
+  for (const [key, lbl] of filters) {
+    const fBtn = el('button', 'chip' + (reconcileFilter === key ? ' chip-active' : ''), lbl);
+    fBtn.type = 'button';
+    fBtn.dataset.reconcileFilter = key;
+    fBtn.addEventListener('click', () => {
+      reconcileFilter = key;
+      render();
+    });
+    filterBar.appendChild(fBtn);
+  }
+  wrap.appendChild(filterBar);
+
+  const filtered = items.filter((it) => {
+    if (reconcileFilter === 'all') return true;
+    if (reconcileFilter === 'matched') return it.status === 'matched' || it.status === 'matched_by_value';
+    return it.status === reconcileFilter;
+  });
+
+  const sec = el('div', 'section');
+  sec.appendChild(el('div', 'section-title', 'Reconciled Numeric & Chart Claims (' + String(filtered.length) + ')'));
+  if (filtered.length === 0) {
+    const okBox = el('div', 'item item-info');
+    okBox.appendChild(el('div', 'item-title', 'No reconciliation entries in this filter.'));
+    sec.appendChild(okBox);
+  } else {
+    for (const it of filtered) {
+      const cls =
+        it.status === 'mismatch' || it.status === 'stale_source_error'
+          ? 'danger'
+          : it.status === 'ungrounded'
+            ? 'warn'
+            : 'ok';
+      const box = el('div', 'item item-' + cls);
+      const topRow = el('div', 'chip-bar');
+      topRow.appendChild(pill(String(it.status || '').toUpperCase().replace(/_/g, ' '), cls));
+      if (it.rule_id) topRow.appendChild(pill(String(it.rule_id), cls));
+      if (it.target_kind === 'chart_point') topRow.appendChild(pill('CHART', 'info'));
+      topRow.appendChild(el('span', 'item-title', '[' + String(it.target_anchor || '') + '] ' + String(it.target_raw || '')));
+      if (typeof it.delta_pct === 'number' && it.status === 'mismatch') {
+        const sign = it.delta_abs > 0 ? '+' : it.delta_abs < 0 ? '-' : '';
+        topRow.appendChild(pill('delta ' + sign + String(it.delta_pct) + '%', 'danger'));
+      }
+      box.appendChild(topRow);
+      if (it.target_label) {
+        box.appendChild(el('div', 'subtitle', 'Target: ' + String(it.target_label)));
+      }
+      if (it.source_anchor) {
+        const srcDesc =
+          'Source [' +
+          String(it.source_anchor) +
+          ']: ' +
+          (it.source_value !== undefined && it.source_value !== null ? String(it.source_value) : String(it.source_raw || '')) +
+          (it.source_formula ? ' (' + String(it.source_formula) + ')' : '') +
+          (it.source_label ? ' · ' + String(it.source_label) : '');
+        box.appendChild(el('div', 'subtitle', srcDesc));
+      }
+      sec.appendChild(box);
+    }
+  }
+  wrap.appendChild(sec);
+  wrap.appendChild(buildFooter());
+  return wrap;
+}
+
 function render() {
   clear(root);
   if (busy) {
@@ -1386,6 +1679,7 @@ function render() {
   }
   const mode = detectMode(lastPayload);
   if (mode === 'welcome') root.appendChild(renderWelcome(lastPayload));
+  else if (mode === 'reconcile') root.appendChild(renderReconcile(lastPayload));
   else if (mode === 'quality') root.appendChild(renderQuality(lastPayload));
   else if (mode === 'trace') root.appendChild(renderTrace(lastPayload));
   else if (mode === 'diff') root.appendChild(renderDiff(lastPayload));
@@ -1430,7 +1724,10 @@ app.ontoolresult = (result) => {
   }
   statusError = '';
   const parsed = parsePayload(result);
-  if (parsed) lastPayload = parsed;
+  if (parsed) {
+    reconcileFilter = 'all';
+    lastPayload = parsed;
+  }
   render();
 };
 
@@ -1457,6 +1754,7 @@ function hydrateFromOpenAiGlobals(globals) {
       const parsed = parsePayload(globals.toolOutput);
       if (parsed) {
         statusError = '';
+        reconcileFilter = 'all';
         lastPayload = parsed;
       }
     }
