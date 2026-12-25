@@ -1,4 +1,4 @@
-// Auto-generated from data/benchmarks.jsonl and data/fixtures.jsonl for zero-FS edge runtimes.
+// Auto-synced from data/benchmarks.jsonl (17 records) and data/fixtures.jsonl (25 records)
 export const BENCHMARKS = [
   {
     "id": "voiceagentbench",
@@ -62,6 +62,27 @@ export const BENCHMARKS = [
     "paper_url": "https://arxiv.org/abs/2605.13841",
     "last_verified": "2026-09-01",
     "evidence_notes": "Bot-to-bot evaluations cover 213 scenarios across three enterprise domains, complete multi-turn spoken conversations, task accuracy, interaction experience, voice perturbations, and 12 evaluated systems."
+  },
+  {
+    "id": "aicc-bench",
+    "name": "AICC Bench",
+    "primary_focus": "Search decisions and timely spoken answers in full-duplex calls",
+    "audio_input": "yes",
+    "audio_output": "yes",
+    "multi_turn": "yes",
+    "tool_use": "yes",
+    "goal_completion": "partial",
+    "computer_or_browser_action": "no",
+    "meeting_or_long_form": "no",
+    "real_time": "yes",
+    "public_data": "yes",
+    "code_license": "MIT + NO CLAUDE (MITNC-1.0)",
+    "data_license": "AICC Bench Non-Commercial Research License 1.0 + No Claude Exclusion",
+    "github_url": null,
+    "huggingface_url": "https://huggingface.co/datasets/sungguk/aicc-bench",
+    "paper_url": "https://arxiv.org/abs/2612.30293",
+    "last_verified": "2026-12-21",
+    "evidence_notes": "The 932 held-out English calls test whether previous search results cover a question and whether the caller hears a correct answer by a deadline. The tool is retrieval. Completion covers knowledge questions within a call, with no external transaction. Caller audio and evaluation scripts are public. Restoring source-dependent answer fields requires separately obtained source material."
   },
   {
     "id": "voiceassistant-eval",

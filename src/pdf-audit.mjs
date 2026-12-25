@@ -235,6 +235,7 @@ const MAX_GRID_INSERTIONS = 100000;
 const MAX_LARGE_RECTS = 256;
 const MAX_OVERLAP_CHECKS = 200000;
 const UTF16BE_DECODER = new TextDecoder('utf-16be', { fatal: false });
+const UTF16LE_DECODER = new TextDecoder('utf-16le', { fatal: false });
 const NUM_TOKEN_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
 const DARK_RESET_CS = new Set(['/DeviceGray', '/DeviceRGB', '/DeviceCMYK', '/CalGray', '/CalRGB', '/G', '/RGB', '/CMYK']);
 
@@ -660,12 +661,11 @@ function extractContentSpansAndDarkRects(streamContent, state) {
       if (vals) {
         if (pendingPaths.length < 256) {
           const [x, y, w, h] = vals;
-          const pts = [
-            applyCtm(ctm, x, y),
-            applyCtm(ctm, x + w, y),
-            applyCtm(ctm, x, y + h),
-            applyCtm(ctm, x + w, y + h),
-          ];
+          const p0 = applyCtm(ctm, x, y);
+          const p1 = applyCtm(ctm, x + w, y);
+          const p2 = applyCtm(ctm, x, y + h);
+          const p3 = applyCtm(ctm, x + w, y + h);
+          const pts = [p0, p1, p2, p3];
           let x1 = Infinity;
           let y1 = Infinity;
           let x2 = -Infinity;
@@ -681,7 +681,9 @@ function extractContentSpansAndDarkRects(streamContent, state) {
             if (py < y1) y1 = py;
             if (py > y2) y2 = py;
           }
-          if (valid) pendingPaths.push({ count: 4, x1, y1, x2, y2 });
+          const edgeW = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+          const edgeH = Math.hypot(p2[0] - p0[0], p2[1] - p0[1]);
+          if (valid && edgeW >= 4 && edgeH >= 4) pendingPaths.push({ count: 4, x1, y1, x2, y2 });
         } else {
           state.hitCap = true;
         }
@@ -747,31 +749,88 @@ function extractContentSpansAndDarkRects(streamContent, state) {
   return { spans, rects };
 }
 
+function extractBalancedDictAround(text, anchorIdx, anchorLen, maxSpan = 1200) {
+  const minStart = Math.max(0, anchorIdx - maxSpan);
+  const maxEnd = Math.min(text.length, anchorIdx + anchorLen + maxSpan);
+  let depth = 0;
+  let dictStart = -1;
+  for (let i = anchorIdx - 1; i >= minStart; i -= 1) {
+    if (i > minStart && text[i] === '>' && text[i - 1] === '>') {
+      depth += 1;
+      i -= 1;
+    } else if (i > minStart && text[i] === '<' && text[i - 1] === '<') {
+      if (depth === 0) {
+        dictStart = i - 1;
+        break;
+      }
+      depth -= 1;
+      i -= 1;
+    }
+  }
+  if (dictStart === -1) return null;
+
+  let fwdDepth = 0;
+  let i = dictStart;
+  while (i < maxEnd) {
+    const ch = text[i];
+    if (ch === '(') {
+      i = scanPdfLiteralString(text, i, maxEnd, false).next;
+      continue;
+    }
+    if (ch === '<' && i + 1 < maxEnd && text[i + 1] === '<') {
+      fwdDepth += 1;
+      i += 2;
+      continue;
+    }
+    if (ch === '>' && i + 1 < maxEnd && text[i + 1] === '>') {
+      fwdDepth -= 1;
+      i += 2;
+      if (fwdDepth === 0) return text.slice(dictStart, i);
+      continue;
+    }
+    i += 1;
+  }
+  return null;
+}
+
+function parseAnnotColorArray(dict, key) {
+  const re = new RegExp(`\\/${key}[ \\t\\r\\n]{0,16}\\[([ \\t\\r\\n+\\-\\d.]{0,120})\\]`);
+  const m = dict.match(re);
+  if (!m) return null;
+  const parts = m[1].trim().split(/[ \t\r\n]+/).filter(Boolean);
+  if (parts.length === 0) return [];
+  if (parts.length !== 1 && parts.length !== 3 && parts.length !== 4) return null;
+  const nums = parts.map(Number);
+  return nums.every(Number.isFinite) ? nums : null;
+}
+
+function isDarkColorArray(nums) {
+  if (!nums) return false;
+  if (nums.length === 1) return nums[0] >= 0 && nums[0] <= 0.15;
+  if (nums.length === 3) {
+    return nums[0] >= 0 && nums[0] <= 0.15 && nums[1] >= 0 && nums[1] <= 0.15 && nums[2] >= 0 && nums[2] <= 0.15;
+  }
+  if (nums.length === 4) {
+    return nums[3] >= 0.85 || (nums[0] >= 0.7 && nums[1] >= 0.7 && nums[2] >= 0.7);
+  }
+  return false;
+}
+
 function extractDarkAnnotationRects(text, state) {
   const rects = [];
   const subtypeRe = /\/Subtype[ \t\r\n]{0,16}\/(Square|Redact|Highlight|Ink)\b/g;
   let m;
   while ((m = subtypeRe.exec(text)) !== null) {
     const subtype = m[1];
-    const winStart = Math.max(0, m.index - 600);
-    const relStart = text.slice(winStart, m.index).lastIndexOf('<<');
-    if (relStart === -1) continue;
-    const dictStart = winStart + relStart;
-    const afterSubtype = m.index + m[0].length;
-    const relEnd = text.slice(afterSubtype, Math.min(text.length, afterSubtype + 600)).indexOf('>>');
-    if (relEnd === -1) continue;
-    const dictEnd = afterSubtype + relEnd;
-    const dict = text.slice(dictStart, dictEnd + 2);
+    const dict = extractBalancedDictAround(text, m.index, m[0].length, 1200);
+    if (!dict) continue;
     const rm = dict.match(
       /\/Rect[ \t\r\n]{0,16}\[[ \t\r\n]{0,16}([+\-\d.]{1,24})[ \t\r\n]{1,16}([+\-\d.]{1,24})[ \t\r\n]{1,16}([+\-\d.]{1,24})[ \t\r\n]{1,16}([+\-\d.]{1,24})[ \t\r\n]{0,16}\]/,
     );
     if (!rm) continue;
-    const ic = dict.match(
-      /\/(?:IC|C)[ \t\r\n]{0,16}\[[ \t\r\n]{0,16}([+\-\d.]{1,24})(?:[ \t\r\n]{1,16}([+\-\d.]{1,24})[ \t\r\n]{1,16}([+\-\d.]{1,24}))?[ \t\r\n]{0,16}\]/,
-    );
-    const isDark =
-      subtype === 'Redact' ||
-      (ic && Number(ic[1]) <= 0.15 && (ic[2] === undefined || (Number(ic[2]) <= 0.15 && Number(ic[3]) <= 0.15)));
+    const icNums = parseAnnotColorArray(dict, 'IC');
+    const cNums = icNums ? null : parseAnnotColorArray(dict, 'C');
+    const isDark = subtype === 'Redact' || (icNums ? isDarkColorArray(icNums) : isDarkColorArray(cNums));
     if (!isDark) continue;
     const r1 = Number(rm[1]);
     const r2 = Number(rm[2]);
@@ -868,13 +927,52 @@ function decodePdfHexMetadata(hexStr) {
   if (clean.length % 2 === 1) clean += '0';
   const bytes = Buffer.from(clean, 'hex');
   if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
-    // UTF-16BE with BOM (LibreOffice / Acrobat standard); preserves valid surrogate pairs
-    // and replaces malformed lone surrogates with U+FFFD so JSON/UTF-8 serialization never fails.
     const evenEnd = bytes.length - (bytes.length % 2);
     const decoded = UTF16BE_DECODER.decode(bytes.subarray(2, evenEnd));
     return decoded.replace(/[\x00-\x1f\x7f]/g, '').trim();
   }
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    const evenEnd = bytes.length - (bytes.length % 2);
+    const decoded = UTF16LE_DECODER.decode(bytes.subarray(2, evenEnd));
+    return decoded.replace(/[\x00-\x1f\x7f]/g, '').trim();
+  }
   return bytes.toString('latin1').replace(/[^\x20-\x7e]/g, '').trim();
+}
+
+function extractKeyStringValues(corpora, keyName, maxResults = 20) {
+  const out = [];
+  const keyRe = new RegExp(`\\/${keyName}(?=[\\s(<])`, 'g');
+  for (const txt of corpora) {
+    keyRe.lastIndex = 0;
+    let nextCloseAngle = -2;
+    let m;
+    while ((m = keyRe.exec(txt)) !== null) {
+      let p = m.index + keyName.length + 1;
+      const wsCap = Math.min(txt.length, p + 32);
+      while (p < wsCap && isPdfWhitespace(txt[p])) p += 1;
+      if (p >= txt.length) break;
+
+      let val = '';
+      if (txt[p] === '(') {
+        const res = scanPdfLiteralString(txt, p, txt.length, true);
+        val = res.text;
+        keyRe.lastIndex = Math.max(keyRe.lastIndex, res.next);
+      } else if (txt[p] === '<' && txt[p + 1] !== '<') {
+        if (nextCloseAngle !== -1 && nextCloseAngle <= p) {
+          nextCloseAngle = txt.indexOf('>', p + 1);
+        }
+        if (nextCloseAngle !== -1 && nextCloseAngle - p <= 2048) {
+          val = decodePdfHexMetadata(txt.slice(p + 1, nextCloseAngle));
+          keyRe.lastIndex = Math.max(keyRe.lastIndex, nextCloseAngle + 1);
+        }
+      }
+      if (val) {
+        out.push(val);
+        if (out.length >= maxResults) return out;
+      }
+    }
+  }
+  return out;
 }
 
 function spanOverlapsRect(sp, rc) {
@@ -931,25 +1029,12 @@ export function auditPdfBuffer(buf, opts = {}) {
   const hasMediaBox = corpora.some((txt) => /\/MediaBox\b/.test(txt));
 
   // Check /Info metadata across both raw PDF bytes and decompressed streams (e.g. PDF 1.5+ /ObjStm),
-  // supporting both literal (...) strings and LibreOffice/Acrobat hex <FEFF...> UTF-16BE strings.
+  // supporting escaped literal (...) strings and LibreOffice/Acrobat hex <FEFF...>/<FFFE...> strings.
   const infoMetadata = {};
   for (const key of INFO_KEYS) {
-    const litRe = new RegExp(`\\/${key}[ \\t\\r\\n]{0,16}\\(([^)\\r\\n]{1,200})\\)`);
-    const hexRe = new RegExp(`\\/${key}[ \\t\\r\\n]{0,16}<([0-9A-Fa-f \\t\\r\\n]{2,400})>`);
-    for (const txt of corpora) {
-      const m = txt.match(litRe);
-      if (m && m[1].trim()) {
-        infoMetadata[key] = m[1].trim();
-        break;
-      }
-      const hm = txt.match(hexRe);
-      if (hm) {
-        const dec = decodePdfHexMetadata(hm[1]);
-        if (dec) {
-          infoMetadata[key] = dec;
-          break;
-        }
-      }
+    const vals = extractKeyStringValues(corpora, key, 1);
+    if (vals.length > 0) {
+      infoMetadata[key] = vals[0];
     }
   }
 
@@ -976,18 +1061,8 @@ export function auditPdfBuffer(buf, opts = {}) {
     uninspectedStreams += 1;
   }
 
-  // Extract unflattened annotation /Contents (...) and hex <FEFF...> strings across raw & decompressed streams
-  const annotContents = [];
-  for (const txt of corpora) {
-    for (const m of txt.matchAll(/\/Contents[ \t\r\n]{0,16}\(([^)\r\n]{1,240})\)/g)) {
-      const val = m[1].trim();
-      if (val) annotContents.push(val);
-    }
-    for (const hm of txt.matchAll(/\/Contents[ \t\r\n]{0,16}<([0-9A-Fa-f \t\r\n]{2,480})>/g)) {
-      const dec = decodePdfHexMetadata(hm[1]);
-      if (dec) annotContents.push(dec);
-    }
-  }
+  // Extract unflattened annotation /Contents (...) (with escaped parens) and hex <FEFF...>/<FFFE...> strings
+  const annotContents = extractKeyStringValues(corpora, 'Contents', 200);
   const annotationContentsCount = annotContents.length;
 
   let canaryFound = null;
@@ -1080,7 +1155,7 @@ export function auditPdfBuffer(buf, opts = {}) {
           'Use true content-stream redaction (not visual black rectangles) and verify extracted text via pdftotext.',
           'Rewrite or linearize PDFs to eliminate incremental %%EOF revisions and strip /Info + XMP metadata.',
           'Flatten interactive AcroForm fields and verify /CropBox margins before external sharing.',
-          'Interactive zero-upload browser checker: https://sophon-llc.github.io/office-pdf-local-fidelity-benchmark/',
+          'Interactive zero-upload browser checker: https://cueoffice.ai/tools/pdf-redaction-checker',
         ],
   };
 }

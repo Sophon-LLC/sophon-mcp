@@ -2,7 +2,7 @@
 title: Sophon Offline PDF Redaction & Metadata Auditor
 author: Sophon LLC
 author_url: https://github.com/Sophon-LLC/sophon-mcp
-version: 1.0.8
+version: 1.0.9
 license: MIT
 description: Zero-dependency offline O(N) PDF static auditor (Python stdlib). Detects fake black-box overlay redactions (unified CTM-aware literal & hex Tj/TJ and stateful graphics fill colors), residual /Info (including PDF 1.5+ /ObjStm & hex UTF-16BE) and XMP metadata, unflattened annotations, /OCProperties, /CropBox+/MediaBox, and multiple %%EOF incremental updates before sharing or RAG ingestion.
 """
@@ -31,9 +31,8 @@ SUBTYPE_RE = re.compile(r"/Subtype[ \t\r\n]{0,16}/(Square|Redact|Highlight|Ink)\
 RECT_FIELD_RE = re.compile(
     r"/Rect[ \t\r\n]{0,16}\[[ \t\r\n]{0,16}([+\-\d.]{1,24})[ \t\r\n]{1,16}([+\-\d.]{1,24})[ \t\r\n]{1,16}([+\-\d.]{1,24})[ \t\r\n]{1,16}([+\-\d.]{1,24})[ \t\r\n]{0,16}\]"
 )
-IC_FIELD_RE = re.compile(
-    r"/(?:IC|C)[ \t\r\n]{0,16}\[[ \t\r\n]{0,16}([+\-\d.]{1,24})(?:[ \t\r\n]{1,16}([+\-\d.]{1,24})[ \t\r\n]{1,16}([+\-\d.]{1,24}))?[ \t\r\n]{0,16}\]"
-)
+IC_FIELD_RE = re.compile(r"/IC[ \t\r\n]{0,16}\[([ \t\r\n+\-\d.]{0,120})\]")
+C_FIELD_RE = re.compile(r"/C[ \t\r\n]{0,16}\[([ \t\r\n+\-\d.]{0,120})\]")
 LENGTH_RE = re.compile(r"/Length[ \t\r\n]{1,16}(\d{1,12})\b(?![ \t\r\n]{1,16}\d{1,12}[ \t\r\n]{1,16}R)")
 FILTER_KEY_RE = re.compile(r"/Filter\b")
 OTHER_FILTER_RE = re.compile(
@@ -253,7 +252,46 @@ def _decode_hex_metadata(raw_hex: str) -> str:
         even_end = len(b) - (len(b) % 2)
         decoded = b[2:even_end].decode("utf-16-be", errors="replace")
         return "".join(c for c in decoded if ord(c) >= 0x20 and ord(c) != 0x7F).strip()
+    if len(b) >= 2 and b[0] == 0xFF and b[1] == 0xFE:
+        even_end = len(b) - (len(b) % 2)
+        decoded = b[2:even_end].decode("utf-16-le", errors="replace")
+        return "".join(c for c in decoded if ord(c) >= 0x20 and ord(c) != 0x7F).strip()
     return "".join(c for c in b.decode("latin-1", errors="ignore") if 32 <= ord(c) <= 126).strip()
+
+
+def _extract_key_string_values(corpora: list[str], key_name: str, max_results: int = 20) -> list[str]:
+    out: list[str] = []
+    key_re = re.compile(rf"/{key_name}(?=[\s(<])")
+    for txt in corpora:
+        n = len(txt)
+        pos = 0
+        next_close_angle = -2
+        while pos < n:
+            m = key_re.search(txt, pos)
+            if not m:
+                break
+            p = m.end()
+            ws_cap = min(n, p + 32)
+            while p < ws_cap and txt[p] in _PDF_WS:
+                p += 1
+            if p >= n:
+                break
+            pos = m.end()
+            val = ""
+            if txt[p] == "(":
+                val, nxt = _scan_literal_string(txt, p, n, True)
+                pos = max(pos, nxt)
+            elif txt[p] == "<" and (p + 1 >= n or txt[p + 1] != "<"):
+                if next_close_angle != -1 and next_close_angle <= p:
+                    next_close_angle = txt.find(">", p + 1)
+                if next_close_angle != -1 and next_close_angle - p <= 2048:
+                    val = _decode_hex_metadata(txt[p + 1 : next_close_angle])
+                    pos = max(pos, next_close_angle + 1)
+            if val:
+                out.append(val)
+                if len(out) >= max_results:
+                    return out
+    return out
 
 
 def _scan_literal_string(s: str, start: int, end: int, capture: bool) -> tuple[str, int]:
@@ -611,15 +649,16 @@ def _extract_content_spans_and_dark_rects(
             if vals is not None:
                 if len(pending_paths) < 256:
                     rx, ry, rw, rh = vals
-                    pts = [
-                        _apply_ctm(ctm, rx, ry),
-                        _apply_ctm(ctm, rx + rw, ry),
-                        _apply_ctm(ctm, rx, ry + rh),
-                        _apply_ctm(ctm, rx + rw, ry + rh),
-                    ]
+                    p0 = _apply_ctm(ctm, rx, ry)
+                    p1 = _apply_ctm(ctm, rx + rw, ry)
+                    p2 = _apply_ctm(ctm, rx, ry + rh)
+                    p3 = _apply_ctm(ctm, rx + rw, ry + rh)
+                    pts = [p0, p1, p2, p3]
                     xs = [p[0] for p in pts]
                     ys = [p[1] for p in pts]
-                    if all(math.isfinite(v) for v in xs) and all(math.isfinite(v) for v in ys):
+                    edge_w = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
+                    edge_h = math.hypot(p2[0] - p0[0], p2[1] - p0[1])
+                    if all(math.isfinite(v) for v in xs) and all(math.isfinite(v) for v in ys) and edge_w >= 4.0 and edge_h >= 4.0:
                         pending_paths.append([4.0, min(xs), min(ys), max(xs), max(ys)])
                 else:
                     state["hit_cap"] = True
@@ -679,33 +718,92 @@ def _extract_content_spans_and_dark_rects(
     return spans, rects
 
 
+def _extract_balanced_dict_around(text: str, anchor_idx: int, anchor_len: int, max_span: int = 1200) -> Optional[str]:
+    min_start = max(0, anchor_idx - max_span)
+    max_end = min(len(text), anchor_idx + anchor_len + max_span)
+    depth = 0
+    dict_start = -1
+    i = anchor_idx - 1
+    while i >= min_start:
+        if i > min_start and text[i] == ">" and text[i - 1] == ">":
+            depth += 1
+            i -= 2
+            continue
+        if i > min_start and text[i] == "<" and text[i - 1] == "<":
+            if depth == 0:
+                dict_start = i - 1
+                break
+            depth -= 1
+            i -= 2
+            continue
+        i -= 1
+    if dict_start == -1:
+        return None
+
+    fwd_depth = 0
+    i = dict_start
+    while i < max_end:
+        ch = text[i]
+        if ch == "(":
+            _, i = _scan_literal_string(text, i, max_end, False)
+            continue
+        if ch == "<" and i + 1 < max_end and text[i + 1] == "<":
+            fwd_depth += 1
+            i += 2
+            continue
+        if ch == ">" and i + 1 < max_end and text[i + 1] == ">":
+            fwd_depth -= 1
+            i += 2
+            if fwd_depth == 0:
+                return text[dict_start:i]
+            continue
+        i += 1
+    return None
+
+
+def _parse_annot_color(d: str, pattern: re.Pattern[str]) -> Optional[list[float]]:
+    m = pattern.search(d)
+    if not m:
+        return None
+    parts = [tok for tok in m.group(1).strip().split() if tok]
+    if len(parts) == 0:
+        return []
+    if len(parts) not in (1, 3, 4):
+        return None
+    vals = [_safe_float(tok) for tok in parts]
+    if any(v is None for v in vals):
+        return None
+    return [v for v in vals if v is not None]
+
+
+def _is_dark_color_array(vals: Optional[list[float]]) -> bool:
+    if not vals:
+        return False
+    if len(vals) == 1:
+        return 0.0 <= vals[0] <= 0.15
+    if len(vals) == 3:
+        return (0.0 <= vals[0] <= 0.15) and (0.0 <= vals[1] <= 0.15) and (0.0 <= vals[2] <= 0.15)
+    if len(vals) == 4:
+        return vals[3] >= 0.85 or (vals[0] >= 0.7 and vals[1] >= 0.7 and vals[2] >= 0.7)
+    return False
+
+
 def _extract_dark_annot_rects(text: str, state: dict) -> list[tuple[float, float, float, float]]:
     rects: list[tuple[float, float, float, float]] = []
-    n = len(text)
     for m in SUBTYPE_RE.finditer(text):
         subtype = m.group(1)
-        win_start = max(0, m.start() - 600)
-        dict_start = text.rfind("<<", win_start, m.start())
-        if dict_start == -1:
+        d = _extract_balanced_dict_around(text, m.start(), m.end() - m.start(), 1200)
+        if not d:
             continue
-        dict_end = text.find(">>", m.end(), min(n, m.end() + 600))
-        if dict_end == -1:
-            continue
-        d = text[dict_start : dict_end + 2]
         rm = RECT_FIELD_RE.search(d)
         if not rm:
             continue
         coords = [_safe_float(rm.group(k)) for k in (1, 2, 3, 4)]
         if any(v is None for v in coords):
             continue
-        ic = IC_FIELD_RE.search(d)
-        is_dark = subtype == "Redact"
-        if not is_dark and ic is not None:
-            c1 = _safe_float(ic.group(1))
-            c2 = _safe_float(ic.group(2)) if ic.group(2) is not None else None
-            c3 = _safe_float(ic.group(3)) if ic.group(3) is not None else None
-            if c1 is not None and c1 <= 0.15 and (ic.group(2) is None or (c2 is not None and c3 is not None and c2 <= 0.15 and c3 <= 0.15)):
-                is_dark = True
+        ic_vals = _parse_annot_color(d, IC_FIELD_RE)
+        c_vals = None if ic_vals is not None else _parse_annot_color(d, C_FIELD_RE)
+        is_dark = subtype == "Redact" or (_is_dark_color_array(ic_vals) if ic_vals is not None else _is_dark_color_array(c_vals))
         if not is_dark:
             continue
         x1, x2 = sorted((coords[0], coords[2]))  # type: ignore[arg-type]
@@ -807,19 +905,9 @@ def audit_pdf_bytes_stdlib(pdf_bytes: bytes, canary: Optional[str] = None) -> di
 
     info_metadata: dict[str, str] = {}
     for key in INFO_KEYS:
-        lit_re = re.compile(rf"/{key}[ \t\r\n]{{0,16}}\(([^)\r\n]{{1,200}})\)")
-        hex_re = re.compile(rf"/{key}[ \t\r\n]{{0,16}}<([0-9A-Fa-f \t\r\n]{{2,400}})>")
-        for c in corpora:
-            km = lit_re.search(c)
-            if km and km.group(1).strip():
-                info_metadata[key] = km.group(1).strip()
-                break
-            hm = hex_re.search(c)
-            if hm:
-                dec = _decode_hex_metadata(hm.group(1))
-                if dec:
-                    info_metadata[key] = dec
-                    break
+        vals = _extract_key_string_values(corpora, key, 1)
+        if vals:
+            info_metadata[key] = vals[0]
 
     all_spans: list[tuple[str, float, float]] = []
     all_rects: list[tuple[float, float, float, float]] = []
@@ -837,16 +925,7 @@ def audit_pdf_bytes_stdlib(pdf_bytes: bytes, canary: Optional[str] = None) -> di
     if scan_state["hit_cap"]:
         uninspected_streams += 1
 
-    annot_contents: list[str] = []
-    for c in corpora:
-        for am in re.finditer(r"/Contents[ \t\r\n]{0,16}\(([^)\r\n]{1,240})\)", c):
-            val = am.group(1).strip()
-            if val:
-                annot_contents.append(val)
-        for hm in re.finditer(r"/Contents[ \t\r\n]{0,16}<([0-9A-Fa-f \t\r\n]{2,480})>", c):
-            dec = _decode_hex_metadata(hm.group(1))
-            if dec:
-                annot_contents.append(dec)
+    annot_contents = _extract_key_string_values(corpora, "Contents", 200)
     annotation_contents_count = len(annot_contents)
     has_annotations = any(bool(re.search(r"/Annots\b", c)) for c in corpora) or annotation_contents_count > 0
 
@@ -908,6 +987,18 @@ def audit_pdf_bytes_stdlib(pdf_bytes: bytes, canary: Optional[str] = None) -> di
             "canary_found_in_bytes": canary_found,
         },
         "findings": findings,
+        "remediation": (
+            [
+                "No static byte-level, FlateDecode-stream, metadata, or incremental-save warnings detected. Always pair static checks with pdftotext and visual verification before sharing sensitive files.",
+            ]
+            if not findings
+            else [
+                "Use true content-stream redaction (not visual black rectangles) and verify extracted text via pdftotext.",
+                "Rewrite or linearize PDFs to eliminate incremental %%EOF revisions and strip /Info + XMP metadata.",
+                "Flatten interactive AcroForm fields and verify /CropBox margins before external sharing.",
+                "Interactive zero-upload browser checker: https://cueoffice.ai/tools/pdf-redaction-checker",
+            ]
+        ),
         "scope_note": "Read-only offline O(N) static audit (Python stdlib, unified CTM-aware literal & hex text/box overlap across stateful grayscale/RGB/CMYK fills, compressed /ObjStm & hex UTF-16BE /Info/annotation metadata, /OCProperties, /CropBox+/MediaBox, ignoring <4pt rules). Does not perform OCR or modify PDFs. Full MCP server, CLI & GitHub Action: https://github.com/Sophon-LLC/sophon-mcp",
     }
 

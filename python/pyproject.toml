@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sophon-pdf-audit"
-version = "1.0.8"
+version = "1.0.9"
 description = "Zero-dependency offline PDF redaction leak, DocInfo/XMP metadata, and incremental %%EOF auditor + RAG pre-ingestion guard."
 readme = "README.md"
 license = { text = "MIT" }

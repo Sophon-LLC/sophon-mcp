@@ -12,7 +12,7 @@
 
 ```bash
 # 1. Inspect before cleanup (expect non-zero exit if risky)
-npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.0.8 sophon-pdf-audit --fail-on medium draft-redacted.pdf
+npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.0.9 sophon-pdf-audit --fail-on medium draft-redacted.pdf
 
 # 2. Strip metadata and rewrite incremental revisions with mat2 + qpdf
 # (Note: if black-box overlays still have underlying text, apply true content-stream redaction
@@ -21,7 +21,7 @@ mat2 --inplace draft-redacted.pdf
 qpdf --linearize draft-redacted.pdf clean-output.pdf
 
 # 3. Re-verify the output is clean
-npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.0.8 sophon-pdf-audit --fail-on medium clean-output.pdf
+npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.0.9 sophon-pdf-audit --fail-on medium clean-output.pdf
 pdftotext clean-output.pdf - | grep -i "CONFIDENTIAL" || echo "No plain-text match"
 ```
 

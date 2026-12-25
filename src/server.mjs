@@ -8,7 +8,7 @@ const DATA_DIR = path.resolve(__dirname, '../data');
 
 export const SERVER_INFO = {
   name: 'sophon-mcp',
-  version: '1.0.8',
+  version: '1.0.9',
 };
 
 export const PROTOCOL_VERSION = '2025-03-26';
@@ -31,7 +31,7 @@ export const TOOLS = [
     name: 'search_voice_agent_benchmarks',
     title: 'Search Voice-Agent Benchmarks',
     description:
-      'Search and filter the MIT/CC0 source-audited catalog of 16 public voice-agent, ASR, diarization, full-duplex, and spoken tool-use benchmarks (Zenodo DOI 10.5281/zenodo.25570051).',
+      'Search and filter the MIT/CC0 source-audited catalog of 17 public voice-agent, ASR, diarization, full-duplex, and spoken tool-use benchmarks (Zenodo DOI 10.5281/zenodo.25570051).',
     annotations: {
       title: 'Search Voice-Agent Benchmarks',
       readOnlyHint: true,
@@ -70,7 +70,7 @@ export const TOOLS = [
           type: 'integer',
           minimum: 1,
           maximum: 50,
-          description: 'Maximum results to return (default 16).',
+          description: 'Maximum results to return (default 17).',
         },
       },
       additionalProperties: false,
@@ -182,7 +182,7 @@ function errTool(message) {
 export function handleToolCall(name, args = {}, context = { transport: 'stdio' }) {
   if (name === 'search_voice_agent_benchmarks') {
     const q = (args.query || '').trim().toLowerCase();
-    const limit = Math.min(Math.max(Number(args.limit) || 16, 1), 50);
+    const limit = Math.min(Math.max(Number(args.limit) || BENCHMARKS.length, 1), 50);
     let rows = BENCHMARKS.slice();
     for (const axis of ['tool_use', 'multi_turn', 'real_time', 'meeting_or_long_form']) {
       if (args[axis]) {

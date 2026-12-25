@@ -26,7 +26,20 @@ test('GET /health and /.well-known/mcp.json return stateless discovery metadata'
   assert.equal(wellKnownRes.status, 200);
   const wk = await wellKnownRes.json();
   assert.equal(wk.name, 'io.github.Sophon-LLC/sophon-mcp');
+  assert.equal(wk.version, '1.0.9');
   assert.equal(wk.endpoint, 'https://mcp.example.com/mcp');
+  assert.equal(wk.serverCard, 'https://mcp.example.com/.well-known/mcp/server-card.json');
+
+  const cardRes = await worker.fetch(new Request('https://mcp.example.com/.well-known/mcp/server-card.json'));
+  assert.equal(cardRes.status, 200);
+  const card = await cardRes.json();
+  assert.equal(card.version, '1.0');
+  assert.equal(card.protocolVersion, '2025-03-26');
+  assert.equal(card.serverInfo.version, '1.0.9');
+  assert.equal(card.transport.type, 'streamable-http');
+  assert.equal(card.transport.endpoint, 'https://mcp.example.com/mcp');
+  assert.equal(card.tools.length, 4);
+  assert.ok(card.tools.every((t) => typeof t.title === 'string' && typeof t.inputSchema === 'object'));
 });
 
 test('OPTIONS /mcp returns CORS preflight 204', async () => {
@@ -121,12 +134,14 @@ test('POST /mcp searches voice-agent benchmarks and rejects oversized payloads w
         jsonrpc: '2.0',
         id: 5,
         method: 'tools/call',
-        params: { name: 'search_voice_agent_benchmarks', arguments: { tool_use: 'yes' } },
+        params: { name: 'search_voice_agent_benchmarks', arguments: {} },
       }),
     }),
   );
   const searchJson = await searchRes.json();
-  assert.ok(searchJson.result.structuredContent.matched >= 1);
+  assert.equal(searchJson.result.structuredContent.total_catalog_benchmarks, 17);
+  assert.equal(searchJson.result.structuredContent.benchmarks.length, 17);
+  assert.ok(searchJson.result.structuredContent.benchmarks.some((b) => b.id === 'aicc-bench'));
 
   const hugeRes = await worker.fetch(
     new Request('https://mcp.example.com/mcp', {

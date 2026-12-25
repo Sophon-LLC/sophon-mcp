@@ -15,6 +15,7 @@ Deploy `Sophon-LLC/sophon-mcp` as a zero-persistence, stateless **Streamable HTT
 | :---: | --- | --- |
 | `POST` | `/mcp` | Stateless MCP JSON-RPC 2.0 endpoint (`initialize`, `tools/list`, `tools/call`, `ping`) |
 | `GET` | `/health` | Readiness & tool list JSON |
+| `GET` | `/.well-known/mcp/server-card.json` | SEP-1649 MCP Server Card discovery document |
 | `GET` | `/.well-known/mcp.json` | Machine-readable MCP discovery manifest |
 | `OPTIONS` | `/mcp` | CORS preflight |
 
@@ -29,4 +30,4 @@ cd examples/remote-mcp-worker
 npx wrangler deploy
 ```
 
-> **Note**: For confidential corporate or legal PDFs that must never leave your machine, use the local stdio MCP server (`npx github:Sophon-LLC/sophon-mcp#v1.0.8`) or local CLI (`sophon-pdf-audit`) instead of a remote HTTP endpoint.
+> **Note**: For confidential corporate or legal PDFs that must never leave your machine, use the local stdio MCP server (`npx github:Sophon-LLC/sophon-mcp#v1.0.9`) or local CLI (`sophon-pdf-audit`) instead of a remote HTTP endpoint.

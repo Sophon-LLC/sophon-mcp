@@ -23,15 +23,17 @@ test('initialize and tools/list expose 4 read-only annotated tools', () => {
   assert.equal(TOOLS.length, 4);
 });
 
-test('search_voice_agent_benchmarks returns all 16 benchmarks and filters accurately', () => {
+test('search_voice_agent_benchmarks returns all 17 benchmarks (including AICC Bench) and filters accurately', () => {
   const all = handleJsonRpc({
     jsonrpc: '2.0',
     id: 3,
     method: 'tools/call',
     params: { name: 'search_voice_agent_benchmarks', arguments: {} },
   });
-  assert.equal(all.result.structuredContent.total_catalog_benchmarks, 16);
-  assert.equal(all.result.structuredContent.matched, 16);
+  assert.equal(all.result.structuredContent.total_catalog_benchmarks, 17);
+  assert.equal(all.result.structuredContent.matched, 17);
+  assert.equal(all.result.structuredContent.benchmarks.length, 17);
+  assert.ok(all.result.structuredContent.benchmarks.some((b) => b.id === 'aicc-bench'));
 
   const filtered = handleJsonRpc({
     jsonrpc: '2.0',
@@ -43,7 +45,7 @@ test('search_voice_agent_benchmarks returns all 16 benchmarks and filters accura
   assert.ok(filtered.result.structuredContent.benchmarks.every((b) => b.tool_use === 'yes'));
 });
 
-test('get_voice_benchmark_by_id fetches voiceagentbench and rejects unknown id', () => {
+test('get_voice_benchmark_by_id fetches voiceagentbench and aicc-bench and rejects unknown id', () => {
   const ok = handleJsonRpc({
     jsonrpc: '2.0',
     id: 5,
@@ -51,6 +53,14 @@ test('get_voice_benchmark_by_id fetches voiceagentbench and rejects unknown id',
     params: { name: 'get_voice_benchmark_by_id', arguments: { id: 'voiceagentbench' } },
   });
   assert.equal(ok.result.structuredContent.benchmark.name, 'VoiceAgentBench');
+
+  const aicc = handleJsonRpc({
+    jsonrpc: '2.0',
+    id: 51,
+    method: 'tools/call',
+    params: { name: 'get_voice_benchmark_by_id', arguments: { id: 'aicc-bench' } },
+  });
+  assert.equal(aicc.result.structuredContent.benchmark.name, 'AICC Bench');
 
   const miss = handleJsonRpc({
     jsonrpc: '2.0',
@@ -324,4 +334,58 @@ test('Streamable HTTP transport serves /health and POST /mcp', async () => {
   } finally {
     proc.kill('SIGTERM');
   }
+});
+
+test('v1.0.9 PDF audit hardening: /IC vs /C + CMYK + nested /AP annotations, rotated thin rules, escaped /Info & /Contents, UTF-16LE, and O(N) unclosed hex flood', () => {
+  const baseText = 'BT /F1 12 Tf 100 700 Td (SECRET-TARGET) Tj ET\n';
+  const wrap = (extra) =>
+    Buffer.from(`%PDF-1.5\n1 0 obj << /Length ${baseText.length} >>\nstream\n${baseText}endstream\nendobj\n${extra}\n%%EOF\n`, 'latin1');
+
+  // 1. /C [1 1 1] /IC [0 0 0] (white border, black fill) -> high
+  assert.equal(
+    auditPdfBuffer(wrap('2 0 obj << /Type /Annot /Subtype /Square /Rect [70 690 300 720] /C [1 1 1] /IC [0 0 0] >> endobj')).risk_level,
+    'high',
+  );
+  // 2. CMYK black fill /IC [0 0 0 1] with nested /AP << /N 9 0 R >> -> high
+  assert.equal(
+    auditPdfBuffer(wrap('2 0 obj << /Type /Annot /Subtype /Square /AP << /N 9 0 R >> /Rect [70 690 300 720] /IC [0 0 0 1] >> endobj')).risk_level,
+    'high',
+  );
+  // 3. /C [0 0 0] /IC [1 1 1] (black border, white fill) and /C [0 0 0] /IC [] (transparent interior) -> clean (zero FP)
+  assert.equal(
+    auditPdfBuffer(wrap('2 0 obj << /Type /Annot /Subtype /Square /Rect [70 690 300 720] /C [0 0 0] /IC [1 1 1] >> endobj')).risk_level,
+    'clean',
+  );
+  assert.equal(
+    auditPdfBuffer(wrap('2 0 obj << /Type /Annot /Subtype /Square /Rect [70 690 300 720] /C [0 0 0] /IC [] >> endobj')).risk_level,
+    'clean',
+  );
+  // 4. Rotated 45-degree 1pt thin rule -> clean; rotated 100x20 black box -> high
+  const rotThin = 'BT /F1 12 Tf 120 120 Td (NEAR-RULE) Tj ET\nq 0.7071 0.7071 -0.7071 0.7071 100 100 cm 0 g 0 0 100 1 re f Q\n';
+  assert.equal(
+    auditPdfBuffer(Buffer.from(`%PDF-1.5\n1 0 obj << /Length ${rotThin.length} >>\nstream\n${rotThin}endstream\nendobj\n%%EOF\n`, 'latin1')).risk_level,
+    'clean',
+  );
+  const rotBox = 'BT /F1 12 Tf 120 130 Td (UNDER-ROT-BOX) Tj ET\nq 0.7071 0.7071 -0.7071 0.7071 100 100 cm 0 g 0 0 100 20 re f Q\n';
+  assert.equal(
+    auditPdfBuffer(Buffer.from(`%PDF-1.5\n1 0 obj << /Length ${rotBox.length} >>\nstream\n${rotBox}endstream\nendobj\n%%EOF\n`, 'latin1')).risk_level,
+    'high',
+  );
+  // 5. Escaped parens in /Info & /Contents + UTF-16LE <FFFE...>
+  const metaPdf = Buffer.from(
+    '%PDF-1.5\n1 0 obj << /Author (Acrobat \\(Internal\\) Draft) /Title <FFFE41004200> /Contents (Note \\(secret\\) text) >> endobj\n%%EOF\n',
+    'latin1',
+  );
+  const metaRep = auditPdfBuffer(metaPdf);
+  assert.equal(metaRep.signals.info_metadata.Author, 'Acrobat (Internal) Draft');
+  assert.equal(metaRep.signals.info_metadata.Title, 'AB');
+  assert.equal(metaRep.signals.annotation_contents_count, 1);
+
+  // 6. Monotonic O(N) unclosed `/Author < ` flood (~1.5 MB) completes quickly (<500ms)
+  const dosBuf = Buffer.from('%PDF-1.5\n' + '/Author < '.repeat(150000) + '\n%%EOF\n', 'latin1');
+  const t0 = performance.now();
+  const dosRep = auditPdfBuffer(dosBuf);
+  const dt = performance.now() - t0;
+  assert.equal(dosRep.risk_level, 'clean');
+  assert.ok(dt < 500, `Unclosed /Author < flood too slow: ${dt.toFixed(1)}ms`);
 });

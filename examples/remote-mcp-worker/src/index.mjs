@@ -4,7 +4,7 @@ import { BENCHMARKS, FIXTURES } from './catalog-data.mjs';
 
 export const SERVER_INFO = {
   name: 'sophon-mcp',
-  version: '1.0.8',
+  version: '1.0.9',
 };
 
 export const PROTOCOL_VERSION = '2025-03-26';
@@ -15,7 +15,7 @@ export const TOOLS = [
     name: 'search_voice_agent_benchmarks',
     title: 'Search Voice-Agent Benchmarks',
     description:
-      'Search and filter the MIT/CC0 source-audited catalog of 16 public voice-agent, ASR, diarization, full-duplex, and spoken tool-use benchmarks (Zenodo DOI 10.5281/zenodo.25570051).',
+      'Search and filter the MIT/CC0 source-audited catalog of 17 public voice-agent, ASR, diarization, full-duplex, and spoken tool-use benchmarks (Zenodo DOI 10.5281/zenodo.25570051).',
     annotations: {
       title: 'Search Voice-Agent Benchmarks',
       readOnlyHint: true,
@@ -138,7 +138,7 @@ function errTool(message) {
 function handleToolCall(name, args = {}) {
   if (name === 'search_voice_agent_benchmarks') {
     const q = (args.query || '').trim().toLowerCase();
-    const limit = Math.min(Math.max(Number(args.limit) || 16, 1), 50);
+    const limit = Math.min(Math.max(Number(args.limit) || BENCHMARKS.length, 1), 50);
     let rows = BENCHMARKS.slice();
     for (const axis of ['tool_use', 'multi_turn', 'real_time', 'meeting_or_long_form']) {
       if (args[axis]) {
@@ -322,12 +322,45 @@ export default {
       });
     }
 
+    if (request.method === 'GET' && pathname === '/.well-known/mcp/server-card.json') {
+      return jsonResponse({
+        version: '1.0',
+        protocolVersion: PROTOCOL_VERSION,
+        name: 'io.github.Sophon-LLC/sophon-mcp',
+        title: 'Sophon MCP (Stateless Remote Worker)',
+        serverInfo: {
+          name: 'io.github.Sophon-LLC/sophon-mcp',
+          title: 'Sophon MCP',
+          version: SERVER_INFO.version,
+          description:
+            'Read-only, zero-persistence MIT MCP server for offline PDF redaction & metadata auditing, OOXML fidelity fixtures, and 17 source-audited voice-agent benchmarks.',
+          documentationUrl: 'https://cueoffice.ai/docs/mcp',
+        },
+        transport: {
+          type: 'streamable-http',
+          endpoint: `${url.origin}/mcp`,
+        },
+        capabilities: {
+          tools: { listChanged: false },
+        },
+        tools: TOOLS.map((t) => ({
+          name: t.name,
+          title: t.title,
+          description: t.description,
+          inputSchema: t.inputSchema,
+          annotations: t.annotations,
+        })),
+        repository: 'https://github.com/Sophon-LLC/sophon-mcp',
+      });
+    }
+
     if (request.method === 'GET' && pathname === '/.well-known/mcp.json') {
       return jsonResponse({
         schemaVersion: '2025-03-26',
         name: 'io.github.Sophon-LLC/sophon-mcp',
         title: 'Sophon PDF Redaction Audit & Voice-Agent Benchmarks MCP',
         version: SERVER_INFO.version,
+        serverCard: `${url.origin}/.well-known/mcp/server-card.json`,
         endpoint: `${url.origin}/mcp`,
         transport: 'streamable-http',
         authentication: { type: 'none' },

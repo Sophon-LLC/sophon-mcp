@@ -1,6 +1,6 @@
 # Sophon MCP (`io.github.Sophon-LLC/sophon-mcp`)
 
-> Zero-dependency MIT-licensed Model Context Protocol (MCP) server by Sophon LLC (`sophoninc.com`) for local offline PDF black-box redaction & metadata leak auditing, deterministic OOXML fidelity fixture lookups, and 16-benchmark voice-agent dataset queries.
+> Zero-dependency MIT-licensed Model Context Protocol (MCP) server by Sophon LLC (`sophoninc.com`) for local offline PDF black-box redaction & metadata leak auditing, deterministic OOXML fidelity fixture lookups, and 17-benchmark voice-agent dataset queries.
 
 ## Canonical Links
 
@@ -16,7 +16,7 @@
 
 - `audit_pdf_bytes_locally`: Single-pass O(N) PDF lexical stream scanner using built-in `node:zlib` (`/FlateDecode` inflation with 2 MiB/stream & 8 MiB aggregate zip-bomb caps, honoring direct integer `/Length N` boundaries, geometric text-to-dark-box overlap across `0 g` / `0 0 0 rg` / `0 0 0 1 k` while ignoring `<4pt` table rules & `1.0 g` white boxes, unflattened `/Annots` `/Contents` detection via `signals.annotation_contents_count`, and flagging encrypted or unsupported streams in `signals.uninspected_streams`). Accepts `pdf_base64` (all transports) or `file_path` (`stdio` only; disabled over HTTP). Full detection parity shared across Node MCP, SARIF 2.1.0 CLI, zero-dependency Python CLI, Open WebUI/RAG guard, and Cloudflare Workers remote MCP.
 - `list_pdf_ooxml_fixtures`: Query and filter the 25 deterministic fixtures from the open MIT Office & PDF Local Fidelity Benchmark (`https://office-pdf-local-fidelity-benchmark.readthedocs.io/en/latest/`).
-- `search_voice_agent_benchmarks` / `get_voice_benchmark_by_id`: Search, filter, and retrieve records for the 16 open speech & voice-agent benchmarks tracked in Voice Agent Benchmark Landscape (`https://voice-agent-benchmark-landscape.readthedocs.io/en/latest/`, Zenodo DOI `10.5281/zenodo.25570051`).
+- `search_voice_agent_benchmarks` / `get_voice_benchmark_by_id`: Search, filter, and retrieve records for the 17 open speech & voice-agent benchmarks tracked in Voice Agent Benchmark Landscape (`https://voice-agent-benchmark-landscape.readthedocs.io/en/latest/`, Zenodo DOI `10.5281/zenodo.25570051`).
 
 ## Maintained by Sophon LLC
 

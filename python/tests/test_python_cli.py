@@ -335,6 +335,50 @@ class TestSophonPdfAuditPython(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             filter_safe_pdfs("/nonexistent/sophon_test_dir_12345")
 
+    def test_v109_annot_ic_c_cmyk_nested_ap_rotated_rules_escaped_meta_and_open_webui_parity(self):
+        import importlib.util as _ilu
+        import time as _time
+
+        spec = _ilu.spec_from_file_location(
+            "open_webui_tool_v109",
+            str(pathlib.Path(__file__).resolve().parents[2] / "examples" / "integrations" / "open-webui-pdf-redaction-audit-tool.py"),
+        )
+        ow = _ilu.module_from_spec(spec)
+        spec.loader.exec_module(ow)
+
+        base_text = b"BT /F1 12 Tf 100 700 Td (SECRET-TARGET) Tj ET\n"
+        wrap = lambda extra: b"%PDF-1.5\n1 0 obj << /Length " + str(len(base_text)).encode() + b" >>\nstream\n" + base_text + b"endstream\nendobj\n" + extra + b"\n%%EOF\n"
+
+        cases = [
+            ("white-border-black-fill", wrap(b"2 0 obj << /Type /Annot /Subtype /Square /Rect [70 690 300 720] /C [1 1 1] /IC [0 0 0] >> endobj"), "high"),
+            ("cmyk-nested-ap", wrap(b"2 0 obj << /Type /Annot /Subtype /Square /AP << /N 9 0 R >> /Rect [70 690 300 720] /IC [0 0 0 1] >> endobj"), "high"),
+            ("black-border-white-fill", wrap(b"2 0 obj << /Type /Annot /Subtype /Square /Rect [70 690 300 720] /C [0 0 0] /IC [1 1 1] >> endobj"), "clean"),
+            ("black-border-transparent-ic", wrap(b"2 0 obj << /Type /Annot /Subtype /Square /Rect [70 690 300 720] /C [0 0 0] /IC [] >> endobj"), "clean"),
+            ("rotated-1pt-rule", b"%PDF-1.5\n1 0 obj << /Length 120 >>\nstream\nBT /F1 12 Tf 120 120 Td (NEAR-RULE) Tj ET\nq 0.7071 0.7071 -0.7071 0.7071 100 100 cm 0 g 0 0 100 1 re f Q\nendstream\nendobj\n%%EOF\n", "clean"),
+            ("rotated-box", b"%PDF-1.5\n1 0 obj << /Length 125 >>\nstream\nBT /F1 12 Tf 120 130 Td (UNDER-ROT-BOX) Tj ET\nq 0.7071 0.7071 -0.7071 0.7071 100 100 cm 0 g 0 0 100 20 re f Q\nendstream\nendobj\n%%EOF\n", "high"),
+        ]
+        for label, pdf_bytes, expected in cases:
+            self.assertEqual(audit_pdf_bytes_stdlib(pdf_bytes)["risk_level"], expected, f"core failed {label}")
+            self.assertEqual(ow.audit_pdf_bytes_stdlib(pdf_bytes)["risk_level"], expected, f"open-webui failed {label}")
+
+        meta_pdf = b"%PDF-1.5\n1 0 obj << /Author (Acrobat \\(Internal\\) Draft) /Title <FFFE41004200> /Contents (Note \\(secret\\) text) >> endobj\n%%EOF\n"
+        for engine_name, fn in (("core", audit_pdf_bytes_stdlib), ("open-webui", ow.audit_pdf_bytes_stdlib)):
+            rep = fn(meta_pdf)
+            self.assertEqual(rep["signals"]["info_metadata"].get("Author"), "Acrobat (Internal) Draft", engine_name)
+            self.assertEqual(rep["signals"]["info_metadata"].get("Title"), "AB", engine_name)
+            self.assertEqual(rep["signals"]["annotation_contents_count"], 1, engine_name)
+            self.assertTrue(
+                any("https://cueoffice.ai/tools/pdf-redaction-checker" in item for item in rep.get("remediation", [])),
+                f"{engine_name} missing remediation browser checker URL",
+            )
+
+        dos_pdf = b"%PDF-1.5\n" + (b"/Author < " * 150000) + b"\n%%EOF\n"
+        t0 = _time.perf_counter()
+        rep_dos = audit_pdf_bytes_stdlib(dos_pdf)
+        elapsed_ms = (_time.perf_counter() - t0) * 1000.0
+        self.assertEqual(rep_dos["risk_level"], "clean")
+        self.assertLess(elapsed_ms, 1000.0, f"Python unclosed /Author < flood too slow: {elapsed_ms:.1f}ms")
+
 
 if __name__ == "__main__":
     unittest.main()

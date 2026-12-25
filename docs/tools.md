@@ -17,7 +17,7 @@ Inspects a PDF locally in memory (zero network upload, 5 MiB safety cap) across 
 
 ## 2. `search_voice_agent_benchmarks`
 
-Searches and filters the 16 source-audited public voice-agent, ASR, diarization, full-duplex, and spoken tool-use benchmarks archived under [Zenodo DOI `10.5281/zenodo.25570051`](https://doi.org/10.5281/zenodo.25570051).
+Searches and filters the 17 source-audited public voice-agent, ASR, diarization, full-duplex, and spoken tool-use benchmarks archived under [Zenodo DOI `10.5281/zenodo.25570051`](https://doi.org/10.5281/zenodo.25570051).
 
 - Filters: `query`, `tool_use`, `multi_turn`, `real_time`, `meeting_or_long_form`, `limit` (`1–50`).
 

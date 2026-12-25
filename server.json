@@ -2,21 +2,21 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.Sophon-LLC/sophon-mcp",
   "title": "Sophon MCP",
-  "description": "Offline PDF redaction/metadata auditor (MCP+CLI+SARIF) + 16 voice benchmarks & 25 PDF fixtures.",
-  "version": "1.0.8",
+  "description": "Offline PDF redaction/metadata auditor (MCP+CLI+SARIF) + 17 voice benchmarks & 25 PDF fixtures.",
+  "version": "1.0.9",
   "repository": {
     "url": "https://github.com/Sophon-LLC/sophon-mcp",
     "source": "github"
   },
-  "websiteUrl": "https://cueoffice.ai/",
+  "websiteUrl": "https://cueoffice.ai/docs/mcp",
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/Sophon-LLC/sophon-mcp/releases/download/v1.0.8/sophon-mcp.mcpb",
+      "identifier": "https://github.com/Sophon-LLC/sophon-mcp/releases/download/v1.0.9/sophon-mcp.mcpb",
       "transport": {
         "type": "stdio"
       },
-      "fileSha256": "c0b76b14d2d37cef81e44a9231c57208b89c29de78172e1bd52a0a326e798ff0"
+      "fileSha256": "5c16a65d589065706e58d3b10260112470690cff803b8d9232cc7859f2de3403"
     }
   ]
 }
