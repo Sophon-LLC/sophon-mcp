@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sophon-pdf-audit"
-version = "1.1.0"
-description = "Zero-dependency offline PDF redaction leak and OOXML (.docx/.xlsx/.pptx) security, metadata, macro/DDE, and invisible Unicode prompt-injection auditor + RAG pre-ingestion guard."
+version = "1.2.0"
+description = "Zero-dependency offline PDF redaction leak auditor, OOXML (.docx/.xlsx/.pptx) security/leak auditor, and Progressive OOXML Context Protocol (L0/L1/L2) CLI + RAG guard."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.9"
@@ -29,6 +29,7 @@ Documentation = "https://sophon-mcp.readthedocs.io/en/latest/"
 [project.scripts]
 sophon-pdf-audit = "sophon_pdf_audit.cli:main"
 sophon-ooxml-audit = "sophon_pdf_audit.ooxml:main"
+sophon-ooxml-context = "sophon_pdf_audit.ooxml_context:main"
 
 [tool.setuptools.packages.find]
 where = ["."]

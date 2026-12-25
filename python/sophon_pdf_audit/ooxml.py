@@ -23,7 +23,7 @@ import zipfile
 import zlib
 from typing import Any
 
-OOXML_ENGINE_VERSION = "1.1.0"
+OOXML_ENGINE_VERSION = "1.2.0"
 MAX_OOXML_BYTES = 10 * 1024 * 1024
 MAX_ZIP_ENTRIES = 2000
 MAX_ENTRY_UNCOMPRESSED = 4 * 1024 * 1024
@@ -295,17 +295,32 @@ def _scan_unicode(text: str) -> tuple[dict[str, int], str]:
 
 def _extract_text_runs(part_name: str, xml: str) -> str:
     low = part_name.lower()
+    chunks: list[str] = []
     if low.startswith("word/"):
         rx = WORD_TEXT_SCAN_RE
+        if "comment" in low:
+            for cm in re.finditer(rf"<(?:[A-Za-z0-9_-]+:)?comment\b{TAG_BODY}>", xml, re.IGNORECASE):
+                attrs = _parse_attrs(cm.group(0))
+                author = attrs.get("w:author") or attrs.get("author") or ""
+                if author:
+                    chunks.append(author)
     elif low.startswith("ppt/"):
         rx = TEXT_T_RE
     elif low.startswith("xl/"):
         rx = XL_TEXT_SCAN_RE
+        if re.search(r"<(?:[A-Za-z0-9_-]+:)?workbook\b", xml, re.IGNORECASE):
+            for sm in SHEET_TAG_RE.finditer(xml):
+                attrs = _parse_attrs(sm.group(0))
+                if attrs.get("name"):
+                    chunks.append(attrs["name"])
     elif low.startswith("docprops/") or low.startswith("customxml/"):
         rx = re.compile(r">([^<]+)<")
     else:
         return ""
-    return "\n".join(html.unescape(m.group(1)) for m in rx.finditer(xml) if m.group(1))
+    for m in rx.finditer(xml):
+        if m.group(1):
+            chunks.append(html.unescape(m.group(1)))
+    return "\n".join(chunks)
 
 
 def audit_ooxml_bytes(data: bytes, canary: str | None = None) -> dict[str, Any]:

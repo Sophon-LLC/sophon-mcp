@@ -1,7 +1,7 @@
 import zlib from 'node:zlib';
 import { scanUnicodeText } from './unicode-scan.mjs';
 
-export const OOXML_ENGINE_VERSION = '1.1.0';
+export const OOXML_ENGINE_VERSION = '1.2.0';
 export const MAX_OOXML_BYTES = 10 * 1024 * 1024;
 const MAX_ZIP_ENTRIES = 2000;
 const MAX_ENTRY_UNCOMPRESSED = 4 * 1024 * 1024;
@@ -540,10 +540,27 @@ function extractTextRunsForScan(partName, xml) {
   let tagRe;
   if (lower.startsWith('word/')) {
     tagRe = WORD_TEXT_SCAN_RE;
+    if (/comment/i.test(lower)) {
+      const cRe = new RegExp(`<(?:[A-Za-z0-9_-]+:)?comment\\b${TAG_BODY}>`, 'gi');
+      let cm;
+      while ((cm = cRe.exec(xml)) !== null) {
+        const attrs = parseTagAttrs(cm[0]);
+        const author = attrs['w:author'] || attrs.author || '';
+        if (author) chunks.push(author);
+      }
+    }
   } else if (lower.startsWith('ppt/')) {
     tagRe = TEXT_T_RE;
   } else if (lower.startsWith('xl/')) {
     tagRe = XL_TEXT_SCAN_RE;
+    if (/<(?:[A-Za-z0-9_-]+:)?workbook\b/i.test(xml)) {
+      SHEET_TAG_RE.lastIndex = 0;
+      let sm;
+      while ((sm = SHEET_TAG_RE.exec(xml)) !== null) {
+        const attrs = parseTagAttrs(sm[0]);
+        if (attrs.name) chunks.push(attrs.name);
+      }
+    }
   } else if (lower.startsWith('docprops/') || lower.startsWith('customxml/')) {
     tagRe = />([^<]+)</g;
   } else {
@@ -1096,3 +1113,15 @@ export function auditOoxmlBuffer(buf, opts = {}) {
           ],
   };
 }
+
+export {
+  decodeXmlEntities,
+  stripXmlCommentsAndUnwrapCdata,
+  normalizeZipPath,
+  resolveInternalRelTarget,
+  parseZipPackage,
+  parseTagAttrs,
+  stripSlideNumFields,
+  isActiveBooleanTag,
+  TAG_BODY,
+};

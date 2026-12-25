@@ -2,8 +2,8 @@
   "manifest_version": "0.3",
   "name": "sophon-mcp",
   "display_name": "Sophon MCP",
-  "version": "1.1.0",
-  "description": "Zero-dependency read-only MIT MCP server (MCP 2025-06-18) for local PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security & outbound leak auditing, invisible Unicode prompt-injection scanning, and querying 17 open voice-agent benchmarks + 25 PDF/OOXML fidelity fixtures.",
+  "version": "1.2.0",
+  "description": "Zero-dependency read-only MIT MCP server (MCP 2025-06-18) for local PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security & outbound leak auditing, Progressive OOXML Context extraction (L0/L1/L2), invisible Unicode prompt-injection scanning, and querying 17 open voice-agent benchmarks + 25 PDF/OOXML fidelity fixtures.",
   "author": {
     "name": "Sophon LLC",
     "url": "https://sophoninc.com/"
@@ -32,6 +32,10 @@
     {
       "name": "audit_ooxml_locally",
       "description": "Inspect DOCX/XLSX/PPTX packages offline for VBA/XLM/ActiveX macros, Word/Excel DDE & external web formulas, external relationship beacons, XML DTD/XXE, Zip-Slip & duplicate ZIP shadowing, unaccepted tracked deletions, vanished text, veryHidden sheets, comments, speaker notes, embedded files, metadata, formula errors, and invisible Unicode prompt injections."
+    },
+    {
+      "name": "inspect_ooxml_context",
+      "description": "Extract token-budgeted Progressive OOXML Context (L0 Manifest + inline security preflight, L1 Outline/Sheet Schema/Slide Outline, L2 Targeted Anchor Slice) from DOCX/XLSX/PPTX files offline with untrusted-content isolation and invisible-Unicode sanitization."
     },
     {
       "name": "scan_invisible_unicode",

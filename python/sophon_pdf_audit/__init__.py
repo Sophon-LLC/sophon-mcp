@@ -9,8 +9,9 @@ from .core import (
     filter_safe_pdfs,
 )
 from .ooxml import audit_ooxml_bytes
+from .ooxml_context import extract_ooxml_context
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 __all__ = [
     "__version__",
     "PdfRedactionLeakError",
@@ -19,5 +20,6 @@ __all__ = [
     "audit_pdf_bytes_stdlib",
     "audit_pdf_file",
     "audit_ooxml_bytes",
+    "extract_ooxml_context",
     "filter_safe_pdfs",
 ]

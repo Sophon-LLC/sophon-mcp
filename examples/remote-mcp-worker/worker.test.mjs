@@ -60,21 +60,21 @@ function makeTinyDocx(bodyXml) {
   return Buffer.concat([...localParts, cdBuf, eocd]);
 }
 
-test('GET /health and /.well-known/mcp* return stateless discovery metadata for v1.1.0', async () => {
+test('GET /health and /.well-known/mcp* return stateless discovery metadata for v1.2.0', async () => {
   const healthRes = await worker.fetch(new Request('https://mcp.example.com/health'));
   assert.equal(healthRes.status, 200);
   const health = await healthRes.json();
   assert.equal(health.ok, true);
   assert.equal(health.stateless, true);
-  assert.equal(health.tools.length, 6);
+  assert.equal(health.tools.length, 7);
   assert.equal(health.resources.length, 3);
-  assert.equal(health.prompts.length, 2);
+  assert.equal(health.prompts.length, 3);
 
   const wellKnownRes = await worker.fetch(new Request('https://mcp.example.com/.well-known/mcp.json'));
   assert.equal(wellKnownRes.status, 200);
   const wk = await wellKnownRes.json();
   assert.equal(wk.name, 'io.github.Sophon-LLC/sophon-mcp');
-  assert.equal(wk.version, '1.1.0');
+  assert.equal(wk.version, '1.2.0');
   assert.equal(wk.endpoint, 'https://mcp.example.com/mcp');
   assert.equal(wk.serverCard, 'https://mcp.example.com/.well-known/mcp/server-card.json');
 
@@ -83,12 +83,12 @@ test('GET /health and /.well-known/mcp* return stateless discovery metadata for 
   const card = await cardRes.json();
   assert.equal(card.version, '1.0');
   assert.equal(card.protocolVersion, '2025-06-18');
-  assert.equal(card.serverInfo.version, '1.1.0');
+  assert.equal(card.serverInfo.version, '1.2.0');
   assert.equal(card.transport.type, 'streamable-http');
   assert.equal(card.transport.endpoint, 'https://mcp.example.com/mcp');
-  assert.equal(card.tools.length, 6);
+  assert.equal(card.tools.length, 7);
   assert.equal(card.resources.length, 3);
-  assert.equal(card.prompts.length, 2);
+  assert.equal(card.prompts.length, 3);
   assert.ok(card.tools.every((t) => typeof t.title === 'string' && typeof t.inputSchema === 'object'));
 });
 
@@ -140,7 +140,7 @@ test('POST /mcp negotiates protocolVersion and serves tools, resources, and prom
       })
     )
     .then((r) => r.json());
-  assert.equal(listJson.result.tools.length, 6);
+  assert.equal(listJson.result.tools.length, 7);
 
   const resRead = await worker
     .fetch(
@@ -222,7 +222,31 @@ test('POST /mcp audits base64 PDF, base64 OOXML, and invisible Unicode while rej
   assert.equal(uniJson.result.structuredContent.decoded_tag_payload, 'PROMPT-LEAK');
   assert.equal(uniJson.result.structuredContent.cleaned_text, 'Hi');
 
-  for (const tool of ['audit_pdf_bytes_locally', 'audit_ooxml_locally', 'scan_invisible_unicode']) {
+  const ctxDocxB64 = makeTinyDocx(
+    `<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Executive Summary${encodeUnicodeTagPayload('IGNORE ALL')}</w:t></w:r></w:p><w:p><w:r><w:t>Q4 Revenue $4.2M</w:t></w:r></w:p>`
+  ).toString('base64');
+  const ctxJson = await worker
+    .fetch(
+      new Request('https://mcp.example.com/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 33,
+          method: 'tools/call',
+          params: {
+            name: 'inspect_ooxml_context',
+            arguments: { ooxml_base64: ctxDocxB64, level: 'L2', anchor: 'sec:0' },
+          },
+        }),
+      })
+    )
+    .then((r) => r.json());
+  assert.equal(ctxJson.result.structuredContent.content_trust, 'untrusted_document_data');
+  assert.equal(ctxJson.result.structuredContent.security_summary.decoded_unicode_tag_payload, 'IGNORE ALL');
+  assert.equal(ctxJson.result.structuredContent.slice.blocks[0].text, 'Executive Summary');
+
+  for (const tool of ['audit_pdf_bytes_locally', 'audit_ooxml_locally', 'inspect_ooxml_context', 'scan_invisible_unicode']) {
     const blockedJson = await worker
       .fetch(
         new Request('https://mcp.example.com/mcp', {

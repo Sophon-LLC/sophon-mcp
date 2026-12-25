@@ -1,14 +1,15 @@
 {
   "name": "@sophon-llc/sophon-mcp",
-  "version": "1.1.0",
-  "description": "Zero-dependency MIT MCP server (stdio + Streamable HTTP, MCP 2025-06-18) for local PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security & leak auditing, invisible Unicode scanning, and 17 open voice-agent benchmarks + 25 PDF/OOXML fixtures.",
+  "version": "1.2.0",
+  "description": "Zero-dependency MIT MCP server (stdio + Streamable HTTP, MCP 2025-06-18) for local PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security & leak auditing, Progressive OOXML Context extraction (L0/L1/L2), invisible Unicode scanning, and 17 open voice-agent benchmarks + 25 PDF/OOXML fixtures.",
   "license": "MIT",
   "type": "module",
   "main": "src/index.mjs",
   "bin": {
     "sophon-mcp": "src/index.mjs",
     "sophon-pdf-audit": "bin/audit-pdfs.mjs",
-    "sophon-ooxml-audit": "bin/audit-ooxml.mjs"
+    "sophon-ooxml-audit": "bin/audit-ooxml.mjs",
+    "sophon-ooxml-context": "bin/ooxml-context.mjs"
   },
   "scripts": {
     "start": "node src/index.mjs",

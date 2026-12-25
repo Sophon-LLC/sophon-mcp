@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "sophon-mcp",
-  "version": "1.1.0",
-  "description": "Read-only, zero-dependency Node.js MCP server (MCP 2025-06-18) and Agent Skills for offline PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security & outbound leak auditing, invisible Unicode prompt-injection scanning, OOXML fidelity fixture lookups, and 17 open voice-agent benchmarks.",
+  "version": "1.2.0",
+  "description": "Read-only, zero-dependency Node.js MCP server (MCP 2025-06-18) and Agent Skills for offline PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security & outbound leak auditing, Progressive OOXML Context extraction (L0/L1/L2), invisible Unicode prompt-injection scanning, OOXML fidelity fixture lookups, and 17 open voice-agent benchmarks.",
   "author": {
     "name": "Sophon LLC",
     "email": "support@sophoninc.com",

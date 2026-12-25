@@ -11,10 +11,10 @@ import { encodeUnicodeTagPayload } from '../src/unicode-scan.mjs';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ENTRY = path.resolve(__dirname, '../src/index.mjs');
 
-test('initialize negotiates MCP protocolVersion and exposes 6 read-only tools, 3 resources, and 2 prompts', () => {
+test('initialize negotiates MCP protocolVersion and exposes 7 read-only tools, 3 resources, and 3 prompts', () => {
   const initDefault = handleJsonRpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
   assert.equal(initDefault.result.serverInfo.name, 'sophon-mcp');
-  assert.equal(initDefault.result.serverInfo.version, '1.1.0');
+  assert.equal(initDefault.result.serverInfo.version, '1.2.0');
   assert.equal(initDefault.result.protocolVersion, '2025-06-18');
   assert.ok(initDefault.result.capabilities.resources);
   assert.ok(initDefault.result.capabilities.prompts);
@@ -28,13 +28,13 @@ test('initialize negotiates MCP protocolVersion and exposes 6 read-only tools, 3
   assert.equal(initLegacy.result.protocolVersion, '2025-03-26');
 
   const list = handleJsonRpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
-  assert.equal(list.result.tools.length, 6);
+  assert.equal(list.result.tools.length, 7);
   for (const t of list.result.tools) {
     assert.ok(t.name.length <= 64);
     assert.equal(t.annotations.readOnlyHint, true);
     assert.equal(t.annotations.destructiveHint, false);
   }
-  assert.equal(TOOLS.length, 6);
+  assert.equal(TOOLS.length, 7);
 
   const resList = handleJsonRpc({ jsonrpc: '2.0', id: 201, method: 'resources/list' });
   assert.equal(resList.result.resources.length, 3);
@@ -45,11 +45,11 @@ test('initialize negotiates MCP protocolVersion and exposes 6 read-only tools, 3
     method: 'resources/read',
     params: { uri: 'sophon://guides/outbound-document-audit' },
   });
-  assert.match(resRead.result.contents[0].text, /audit_ooxml_locally/);
+  assert.match(resRead.result.contents[0].text, /inspect_ooxml_context/);
 
   const promptList = handleJsonRpc({ jsonrpc: '2.0', id: 203, method: 'prompts/list' });
-  assert.equal(promptList.result.prompts.length, 2);
-  assert.equal(PROMPTS.length, 2);
+  assert.equal(promptList.result.prompts.length, 3);
+  assert.equal(PROMPTS.length, 3);
   const promptGet = handleJsonRpc({
     jsonrpc: '2.0',
     id: 204,
@@ -57,6 +57,13 @@ test('initialize negotiates MCP protocolVersion and exposes 6 read-only tools, 3
     params: { name: 'audit-outbound-office-file', arguments: { file_path: 'board-deck.pptx' } },
   });
   assert.match(promptGet.result.messages[0].content.text, /audit_ooxml_locally/);
+  const promptSafe = handleJsonRpc({
+    jsonrpc: '2.0',
+    id: 205,
+    method: 'prompts/get',
+    params: { name: 'read-office-document-safely', arguments: { file_path: 'model.xlsx', question: 'Q4 ARR' } },
+  });
+  assert.match(promptSafe.result.messages[0].content.text, /inspect_ooxml_context/);
 });
 
 test('scan_invisible_unicode detects hidden Unicode Tag payloads & Bidi overrides and blocks file_path over HTTP', () => {
@@ -93,6 +100,17 @@ test('scan_invisible_unicode detects hidden Unicode Tag payloads & Bidi override
     { transport: 'http' }
   );
   assert.equal(blockedOoxml.result.isError, true);
+
+  const blockedCtx = handleJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 304,
+      method: 'tools/call',
+      params: { name: 'inspect_ooxml_context', arguments: { file_path: '/etc/passwd', level: 'L0' } },
+    },
+    { transport: 'http' }
+  );
+  assert.equal(blockedCtx.result.isError, true);
 });
 
 test('search_voice_agent_benchmarks returns all 17 benchmarks (including AICC Bench) and filters accurately', () => {
@@ -370,7 +388,7 @@ test('stdio transport responds cleanly to initialize + tools/list', async () => 
   await new Promise((resolve) => proc.on('close', resolve));
   assert.equal(lines.length, 2);
   assert.equal(lines[0].result.serverInfo.name, 'sophon-mcp');
-  assert.equal(lines[1].result.tools.length, 6);
+  assert.equal(lines[1].result.tools.length, 7);
 });
 
 test('Streamable HTTP transport serves /health and POST /mcp', async () => {
@@ -390,13 +408,13 @@ test('Streamable HTTP transport serves /health and POST /mcp', async () => {
   try {
     const h = await fetch(`http://127.0.0.1:${port}/health`).then((r) => r.json());
     assert.equal(h.status, 'ok');
-    assert.equal(h.tools.length, 6);
+    assert.equal(h.tools.length, 7);
     assert.equal(h.resources.length, 3);
-    assert.equal(h.prompts.length, 2);
+    assert.equal(h.prompts.length, 3);
 
     const card = await fetch(`http://127.0.0.1:${port}/.well-known/mcp/server-card.json`).then((r) => r.json());
-    assert.equal(card.serverInfo.version, '1.1.0');
-    assert.equal(card.tools.length, 6);
+    assert.equal(card.serverInfo.version, '1.2.0');
+    assert.equal(card.tools.length, 7);
 
     const r = await fetch(`http://127.0.0.1:${port}/mcp`, {
       method: 'POST',
