@@ -263,22 +263,35 @@ function findTokenWithWordBounds(str, token, fromIndex) {
   return -1;
 }
 
+const MAX_BT_BLOCK_LEN = 65536;
+const MAX_SPANS_PER_CORPUS = 10000;
+const MAX_RECTS_PER_CORPUS = 5000;
+const NUM = '(?<![-\\d.])-?\\d{1,12}(?:\\.\\d{1,12})?';
+const WS = '[ \\t\\r\\n]{1,32}';
+
 function extractPositionedTextSpans(streamContent) {
   const spans = [];
   let cursor = 0;
-  while (cursor < streamContent.length) {
+  const opRe = new RegExp(
+    `(${NUM})${WS}(${NUM})${WS}(${NUM})${WS}(${NUM})${WS}(${NUM})${WS}(${NUM})${WS}Tm\\b|` +
+      `(${NUM})${WS}(${NUM})${WS}T[dD]\\b|` +
+      `\\[((?:[^\\[\\]\\\\]|\\\\.){0,4096})\\]${WS}?TJ\\b|` +
+      `\\(((?:[^()\\\\]|\\\\.){0,4096})\\)${WS}?Tj\\b`,
+    'g',
+  );
+  while (cursor < streamContent.length && spans.length < MAX_SPANS_PER_CORPUS) {
     const btPos = findTokenWithWordBounds(streamContent, 'BT', cursor);
     if (btPos === -1) break;
     const etPos = findTokenWithWordBounds(streamContent, 'ET', btPos + 2);
     if (etPos === -1) break;
-    const blk = streamContent.slice(btPos + 2, etPos);
     cursor = etPos + 2;
+    if (etPos - (btPos + 2) > MAX_BT_BLOCK_LEN) continue;
+    const blk = streamContent.slice(btPos + 2, etPos);
     let tx = 0;
     let ty = 0;
-    const opRe =
-      /([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+Tm\b|([-\d.]+)\s+([-\d.]+)\s+T[dD]\b|\[((?:[^\]\\]|\\.)*)\]\s*TJ\b|\(((?:[^)\\]|\\.)*)\)\s*Tj\b/g;
+    opRe.lastIndex = 0;
     let om;
-    while ((om = opRe.exec(blk)) !== null) {
+    while ((om = opRe.exec(blk)) !== null && spans.length < MAX_SPANS_PER_CORPUS) {
       if (om[5] !== undefined) {
         tx = Number(om[5]);
         ty = Number(om[6]);
@@ -300,18 +313,18 @@ function extractPositionedTextSpans(streamContent) {
 function extractDarkRectangles(streamContent) {
   const rects = [];
   // Strict leading boundary so white fill `1.0 g` never matches grayscale black `0 g`.
-  // Supports grayscale (0 g), RGB (0 0 0 rg), and CMYK (0 0 0 1 k) dark fills.
-  const darkColor =
-    '(?:0(?:\\.0+)?\\s+g|0(?:\\.0+)?\\s+0(?:\\.0+)?\\s+0(?:\\.0+)?\\s+rg|0(?:\\.0+)?\\s+0(?:\\.0+)?\\s+0(?:\\.0+)?\\s+1(?:\\.0+)?\\s+k)';
+  // Supports grayscale (0 g), RGB (0 0 0 rg), and CMYK (0 0 0 1 k) dark fills with bounded quantifiers.
+  const z = '0(?:\\.0{1,8})?';
+  const o = '1(?:\\.0{1,8})?';
+  const darkColor = `(?:${z}${WS}g|${z}${WS}${z}${WS}${z}${WS}rg|${z}${WS}${z}${WS}${z}${WS}${o}${WS}k)`;
   const reRect = new RegExp(
-    '(?:^|[\\s\\r\\n])' +
-      darkColor +
-      '(?:[\\s\\r\\n]+(?:q[\\s\\r\\n]+)?([-\\d.]+)\\s+([-\\d.]+)\\s+([-\\d.]+)\\s+([-\\d.]+)\\s+([-\\d.]+)\\s+([-\\d.]+)\\s+cm)?' +
-      '[\\s\\r\\n]+([-\\d.]+)\\s+([-\\d.]+)\\s+([-\\d.]+)\\s+([-\\d.]+)\\s+re\\s+(?:f\\*?|B\\*?)\\b',
+    `(?:^|[ \\t\\r\\n])${darkColor}` +
+      `(?:${WS}(?:q${WS})?(${NUM})${WS}(${NUM})${WS}(${NUM})${WS}(${NUM})${WS}(${NUM})${WS}(${NUM})${WS}cm)?` +
+      `${WS}(${NUM})${WS}(${NUM})${WS}(${NUM})${WS}(${NUM})${WS}re${WS}(?:f\\*?|B\\*?)\\b`,
     'gm',
   );
   let m;
-  while ((m = reRect.exec(streamContent)) !== null) {
+  while ((m = reRect.exec(streamContent)) !== null && rects.length < MAX_RECTS_PER_CORPUS) {
     const tx = m[5] !== undefined ? Number(m[5]) : 0;
     const ty = m[6] !== undefined ? Number(m[6]) : 0;
     const x = Number(m[7]) + tx;
@@ -328,12 +341,11 @@ function extractDarkRectangles(streamContent) {
     });
   }
   const rePoly = new RegExp(
-    '(?:^|[\\s\\r\\n])' +
-      darkColor +
-      '[\\s\\r\\n]+([-\\d.]+)\\s+([-\\d.]+)\\s+m\\s+([-\\d.]+)\\s+([-\\d.]+)\\s+l\\s+([-\\d.]+)\\s+([-\\d.]+)\\s+l\\s+([-\\d.]+)\\s+([-\\d.]+)\\s+l\\s+h\\s+(?:f\\*?|B\\*?)\\b',
+    `(?:^|[ \\t\\r\\n])${darkColor}` +
+      `${WS}(${NUM})${WS}(${NUM})${WS}m${WS}(${NUM})${WS}(${NUM})${WS}l${WS}(${NUM})${WS}(${NUM})${WS}l${WS}(${NUM})${WS}(${NUM})${WS}l${WS}h${WS}(?:f\\*?|B\\*?)\\b`,
     'gm',
   );
-  while ((m = rePoly.exec(streamContent)) !== null) {
+  while ((m = rePoly.exec(streamContent)) !== null && rects.length < MAX_RECTS_PER_CORPUS) {
     const xs = [Number(m[1]), Number(m[3]), Number(m[5]), Number(m[7])];
     const ys = [Number(m[2]), Number(m[4]), Number(m[6]), Number(m[8])];
     const x1 = Math.min(...xs);
@@ -348,19 +360,26 @@ function extractDarkRectangles(streamContent) {
 
 function extractDarkAnnotationRects(latin1) {
   const rects = [];
-  const subtypeRe = /\/Subtype\s*\/(Square|Redact|Highlight|Ink)\b/g;
+  const subtypeRe = /\/Subtype[ \t\r\n]{0,16}\/(Square|Redact|Highlight|Ink)\b/g;
   let m;
-  while ((m = subtypeRe.exec(latin1)) !== null) {
+  while ((m = subtypeRe.exec(latin1)) !== null && rects.length < MAX_RECTS_PER_CORPUS) {
     const subtype = m[1];
     const winStart = Math.max(0, m.index - 600);
-    const dictStart = latin1.lastIndexOf('<<', m.index);
-    if (dictStart === -1 || dictStart < winStart) continue;
-    const dictEnd = latin1.indexOf('>>', m.index + m[0].length);
-    if (dictEnd === -1 || dictEnd - (m.index + m[0].length) > 600) continue;
+    const relStart = latin1.slice(winStart, m.index).lastIndexOf('<<');
+    if (relStart === -1) continue;
+    const dictStart = winStart + relStart;
+    const afterSubtype = m.index + m[0].length;
+    const relEnd = latin1.slice(afterSubtype, Math.min(latin1.length, afterSubtype + 600)).indexOf('>>');
+    if (relEnd === -1) continue;
+    const dictEnd = afterSubtype + relEnd;
     const dict = latin1.slice(dictStart, dictEnd + 2);
-    const rm = dict.match(/\/Rect\s*\[\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*\]/);
+    const rm = dict.match(
+      /\/Rect[ \t\r\n]{0,16}\[[ \t\r\n]{0,16}([-\d.]{1,24})[ \t\r\n]{1,16}([-\d.]{1,24})[ \t\r\n]{1,16}([-\d.]{1,24})[ \t\r\n]{1,16}([-\d.]{1,24})[ \t\r\n]{0,16}\]/,
+    );
     if (!rm) continue;
-    const ic = dict.match(/\/(?:IC|C)\s*\[\s*([-\d.]+)(?:\s+([-\d.]+)\s+([-\d.]+))?\s*\]/);
+    const ic = dict.match(
+      /\/(?:IC|C)[ \t\r\n]{0,16}\[[ \t\r\n]{0,16}([-\d.]{1,24})(?:[ \t\r\n]{1,16}([-\d.]{1,24})[ \t\r\n]{1,16}([-\d.]{1,24}))?[ \t\r\n]{0,16}\]/,
+    );
     const isDark =
       subtype === 'Redact' ||
       (ic && Number(ic[1]) <= 0.15 && (ic[2] === undefined || (Number(ic[2]) <= 0.15 && Number(ic[3]) <= 0.15)));
