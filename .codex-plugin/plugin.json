@@ -1,6 +1,6 @@
 {
   "name": "sophon-mcp",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "description": "Read-only, zero-dependency Node.js MCP server and Agent Skill for offline PDF black-box redaction leak & metadata auditing, OOXML fidelity fixture lookups, and open voice-agent benchmarks.",
   "author": {
     "name": "Sophon LLC",

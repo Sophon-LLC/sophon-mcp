@@ -7,6 +7,7 @@ WORKDIR /app
 COPY package.json LICENSE README.md server.json ./
 COPY data ./data
 COPY src ./src
+COPY bin ./bin
 USER node
 EXPOSE 3333
 ENTRYPOINT ["node", "src/index.mjs"]

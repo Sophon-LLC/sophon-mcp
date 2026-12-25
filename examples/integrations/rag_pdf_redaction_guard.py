@@ -16,11 +16,12 @@ License: MIT (Sophon LLC — https://github.com/Sophon-LLC/sophon-mcp)
 
 from __future__ import annotations
 
+import os
 import pathlib
 from typing import Dict, Iterable, List, Tuple
 
 try:
-    from open_webui_pdf_redaction_audit_tool import audit_pdf_bytes_stdlib
+    from open_webui_pdf_redaction_audit_tool import MAX_PDF_BYTES, audit_pdf_bytes_stdlib
 except ImportError:
     import importlib.util
 
@@ -30,8 +31,10 @@ except ImportError:
     _mod = importlib.util.module_from_spec(_spec)
     _spec.loader.exec_module(_mod)
     audit_pdf_bytes_stdlib = _mod.audit_pdf_bytes_stdlib
+    MAX_PDF_BYTES = getattr(_mod, "MAX_PDF_BYTES", 5 * 1024 * 1024)
 
-SEVERITY_RANK = {"clean": 0, "low": 1, "medium": 2, "high": 3, "error": 4}
+SEVERITY_RANK = {"clean": 0, "low": 1, "medium": 2, "high": 3, "invalid": 4, "error": 4}
+SKIP_DIRS = frozenset({".git", "node_modules", ".venv", "venv", "dist", "build", ".next"})
 
 
 class PdfRedactionLeakError(RuntimeError):
@@ -44,9 +47,35 @@ class PdfRedactionLeakError(RuntimeError):
         super().__init__(f"Blocked '{path}' from RAG ingestion (risk={report.get('risk_level')}): {summary}")
 
 
+def _walk_pdf_dir(root: pathlib.Path) -> List[pathlib.Path]:
+    """Fail-closed case-insensitive recursive PDF walker (never swallows PermissionError, skips symlinks)."""
+    collected: List[pathlib.Path] = []
+    with os.scandir(root) as it:
+        entries = list(it)
+    for entry in entries:
+        if entry.is_symlink():
+            continue
+        if entry.is_dir(follow_symlinks=False):
+            if entry.name in SKIP_DIRS:
+                continue
+            collected.extend(_walk_pdf_dir(pathlib.Path(entry.path)))
+        elif entry.is_file(follow_symlinks=False) and entry.name.lower().endswith(".pdf"):
+            collected.append(pathlib.Path(entry.path))
+    return sorted(collected)
+
+
 def audit_pdf_file(path: str | pathlib.Path, canary: str | None = None) -> Dict:
     p = pathlib.Path(path)
-    return audit_pdf_bytes_stdlib(p.read_bytes(), canary=canary)
+    try:
+        st = p.stat()
+        if st.st_size == 0:
+            return {"valid_pdf_header": False, "risk_level": "invalid", "findings": ["Empty 0-byte PDF file."]}
+        if st.st_size > MAX_PDF_BYTES:
+            return {"valid_pdf_header": False, "risk_level": "invalid", "findings": [f"PDF exceeds {MAX_PDF_BYTES} byte cap ({st.st_size} bytes)."]}
+        data = p.read_bytes()
+    except OSError as exc:
+        return {"valid_pdf_header": False, "risk_level": "invalid", "findings": [f"Unreadable file: {exc.strerror or exc}"]}
+    return audit_pdf_bytes_stdlib(data, canary=canary)
 
 
 def assert_pdf_safe_for_rag(
@@ -58,7 +87,7 @@ def assert_pdf_safe_for_rag(
     if fail_on not in ("low", "medium", "high"):
         raise ValueError(f"fail_on must be 'low', 'medium', or 'high' (got {fail_on!r})")
     report = audit_pdf_file(path, canary=canary)
-    if SEVERITY_RANK.get(report.get("risk_level", "error"), 4) >= SEVERITY_RANK[fail_on]:
+    if SEVERITY_RANK.get(report.get("risk_level", "invalid"), 4) >= SEVERITY_RANK[fail_on]:
         raise PdfRedactionLeakError(str(path), report)
     return report
 
@@ -69,6 +98,8 @@ def filter_safe_pdfs(
     canary: str | None = None,
 ) -> Tuple[List[pathlib.Path], List[Tuple[pathlib.Path, Dict]]]:
     """Partition PDF files or directories into (safe_paths, [(quarantined_path, report), ...])."""
+    if fail_on not in ("low", "medium", "high"):
+        raise ValueError(f"fail_on must be 'low', 'medium', or 'high' (got {fail_on!r})")
     if isinstance(paths, (str, pathlib.Path)):
         roots = [pathlib.Path(paths)]
     else:
@@ -76,17 +107,22 @@ def filter_safe_pdfs(
 
     pdf_files: List[pathlib.Path] = []
     for root in roots:
-        if root.is_file() and root.suffix.lower() == ".pdf":
+        root.stat()  # Fail closed on nonexistent or unreadable root paths
+        if root.is_file():
+            if root.suffix.lower() != ".pdf":
+                raise ValueError(f"Explicit target is not a .pdf file: {root}")
             pdf_files.append(root)
         elif root.is_dir():
-            pdf_files.extend(sorted(p for p in root.rglob("*.pdf") if p.is_file()))
+            pdf_files.extend(_walk_pdf_dir(root))
+        else:
+            raise ValueError(f"Unsupported target type: {root}")
 
     safe: List[pathlib.Path] = []
     quarantined: List[Tuple[pathlib.Path, Dict]] = []
     threshold = SEVERITY_RANK[fail_on]
-    for pdf in pdf_files:
+    for pdf in sorted(set(pdf_files)):
         rep = audit_pdf_file(pdf, canary=canary)
-        if SEVERITY_RANK.get(rep.get("risk_level", "error"), 4) >= threshold:
+        if SEVERITY_RANK.get(rep.get("risk_level", "invalid"), 4) >= threshold:
             quarantined.append((pdf, rep))
         else:
             safe.append(pdf)

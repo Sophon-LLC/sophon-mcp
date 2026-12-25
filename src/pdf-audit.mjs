@@ -29,6 +29,7 @@ function isPdfDelimiter(ch) {
  */
 function inspectPdfStreams(buf, latin1) {
   const decodedParts = [];
+  const filteredRanges = [];
   let flateDecompressed = 0;
   let uninspectedStreams = 0;
   let totalInflatedBytes = 0;
@@ -106,17 +107,21 @@ function inspectPdfStreams(buf, latin1) {
       continue;
     }
 
-    // 6. Top-level `stream` keyword followed by `\r\n` or `\n`
+    // 6. Top-level `stream` keyword followed by optional horizontal spaces/tabs + EOL (`\r\n`, `\n`, or `\r`)
     if (
       dictDepth === 0 &&
       latin1.startsWith('stream', i) &&
       (i === 0 || isPdfDelimiter(latin1[i - 1]))
     ) {
-      const afterKw = i + 6;
+      let afterKw = i + 6;
+      const trailCap = Math.min(n, afterKw + 64);
+      while (afterKw < trailCap && (latin1[afterKw] === ' ' || latin1[afterKw] === '\t')) {
+        afterKw += 1;
+      }
       let dataStart = -1;
       if (afterKw + 1 < n && latin1[afterKw] === '\r' && latin1[afterKw + 1] === '\n') {
         dataStart = afterKw + 2;
-      } else if (afterKw < n && latin1[afterKw] === '\n') {
+      } else if (afterKw < n && (latin1[afterKw] === '\n' || latin1[afterKw] === '\r')) {
         dataStart = afterKw + 1;
       }
       if (dataStart !== -1) {
@@ -129,7 +134,7 @@ function inspectPdfStreams(buf, latin1) {
         let endIdx = -1;
         let declaredLen = -1;
         if (dictStr) {
-          const lenMatch = dictStr.match(/\/Length\s+(\d+)\b(?!\s+\d+\s+R)/);
+          const lenMatch = dictStr.match(/\/Length[ \t\r\n]{1,16}(\d{1,12})\b(?![ \t\r\n]{1,16}\d{1,12}[ \t\r\n]{1,16}R)/);
           if (lenMatch) {
             const parsed = Number(lenMatch[1]);
             if (Number.isSafeInteger(parsed) && parsed >= 0 && dataStart + parsed <= n) {
@@ -146,7 +151,12 @@ function inspectPdfStreams(buf, latin1) {
         if (endIdx === -1) {
           endIdx = latin1.indexOf('endstream', dataStart);
         }
-        if (endIdx === -1) break;
+        if (endIdx === -1) {
+          if (dictStr === null || /\/Filter\b/.test(dictStr)) {
+            uninspectedStreams += 1;
+          }
+          break;
+        }
         i = endIdx + 'endstream'.length;
 
         if (dictStr === null) {
@@ -161,6 +171,7 @@ function inspectPdfStreams(buf, latin1) {
         if (!hasFilter) {
           continue;
         }
+        filteredRanges.push([dataStart, endIdx]);
 
         if (flateCount !== 1 || hasOtherFilter || flateDecompressed >= MAX_FLATE_STREAMS || totalInflatedBytes >= MAX_TOTAL_INFLATED) {
           uninspectedStreams += 1;
@@ -202,69 +213,20 @@ function inspectPdfStreams(buf, latin1) {
     i += 1;
   }
 
-  return { decodedParts, flateDecompressed, uninspectedStreams };
-}
-
-function decodePdfLiteralStrings(fragment) {
-  const parts = [];
-  let i = 0;
-  while (i < fragment.length) {
-    if (fragment[i] === '(') {
-      let depth = 1;
-      let buf = '';
-      i += 1;
-      while (i < fragment.length && depth > 0) {
-        const ch = fragment[i];
-        if (ch === '\\' && i + 1 < fragment.length) {
-          const nxt = fragment[i + 1];
-          if (nxt === 'n') buf += '\n';
-          else if (nxt === 'r') buf += '\r';
-          else if (nxt === 't') buf += '\t';
-          else buf += nxt;
-          i += 2;
-          continue;
-        }
-        if (ch === '(') depth += 1;
-        else if (ch === ')') {
-          depth -= 1;
-          if (depth === 0) {
-            i += 1;
-            break;
-          }
-        }
-        buf += ch;
-        i += 1;
-      }
-      const cleaned = buf.replace(/[^\x20-\x7e\n\t]/g, '').trim();
-      if (cleaned) parts.push(cleaned);
-    } else {
-      i += 1;
+  let strippedLatin1 = latin1;
+  if (filteredRanges.length > 0) {
+    const chunks = [];
+    let pos = 0;
+    for (const [rs, re] of filteredRanges) {
+      if (rs > pos) chunks.push(latin1.slice(pos, rs));
+      chunks.push('\n');
+      pos = re;
     }
+    if (pos < latin1.length) chunks.push(latin1.slice(pos));
+    strippedLatin1 = chunks.join('');
   }
-  return parts;
-}
 
-function isWordChar(code) {
-  return (
-    (code >= 48 && code <= 57) ||
-    (code >= 65 && code <= 90) ||
-    (code >= 97 && code <= 122) ||
-    code === 95
-  );
-}
-
-function findTokenWithWordBounds(str, token, fromIndex) {
-  let idx = fromIndex;
-  while (idx <= str.length - token.length) {
-    const pos = str.indexOf(token, idx);
-    if (pos === -1) return -1;
-    const beforeOk = pos === 0 || !isWordChar(str.charCodeAt(pos - 1));
-    const afterPos = pos + token.length;
-    const afterOk = afterPos >= str.length || !isWordChar(str.charCodeAt(afterPos));
-    if (beforeOk && afterOk) return pos;
-    idx = pos + 1;
-  }
-  return -1;
+  return { decodedParts, strippedLatin1, flateDecompressed, uninspectedStreams };
 }
 
 const MAX_SPANS_TOTAL = 25000;
@@ -272,17 +234,9 @@ const MAX_RECTS_TOTAL = 10000;
 const MAX_GRID_INSERTIONS = 100000;
 const MAX_LARGE_RECTS = 256;
 const MAX_OVERLAP_CHECKS = 200000;
-const NUM = '(?<![-\\d.])-?\\d{1,12}(?:\\.\\d{1,12})?';
-const WS = '[ \\t\\r\\n]{1,32}';
-
-function findCharBounded(str, ch, startIdx, endIdx) {
-  let i = startIdx;
-  while (i < endIdx) {
-    if (str[i] === ch) return i;
-    i += 1;
-  }
-  return -1;
-}
+const UTF16BE_DECODER = new TextDecoder('utf-16be', { fatal: false });
+const NUM_TOKEN_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
+const DARK_RESET_CS = new Set(['/DeviceGray', '/DeviceRGB', '/DeviceCMYK', '/CalGray', '/CalRGB', '/G', '/RGB', '/CMYK']);
 
 function isHexChar(ch) {
   return (
@@ -311,23 +265,25 @@ function decodeHexStringToken(rawHex) {
         break;
       }
     }
-    if (allPrintable && ascii.trim()) return ascii.trim();
+    if (allPrintable) return ascii.trim();
   }
   return '<hex>';
 }
 
-function scanPdfLiteralString(str, startIdx, endIdx) {
+function scanPdfLiteralString(str, startIdx, endIdx, captureText) {
   let i = startIdx + 1; // skip '('
   let depth = 1;
   let buf = '';
   while (i < endIdx && depth > 0) {
     const ch = str[i];
     if (ch === '\\' && i + 1 < endIdx) {
-      const nxt = str[i + 1];
-      if (nxt === 'n') buf += '\n';
-      else if (nxt === 'r') buf += '\r';
-      else if (nxt === 't') buf += '\t';
-      else buf += nxt;
+      if (captureText && buf.length < 4096) {
+        const nxt = str[i + 1];
+        if (nxt === 'n') buf += '\n';
+        else if (nxt === 'r') buf += '\r';
+        else if (nxt === 't') buf += '\t';
+        else buf += nxt;
+      }
       i += 2;
       continue;
     }
@@ -339,81 +295,172 @@ function scanPdfLiteralString(str, startIdx, endIdx) {
         break;
       }
     }
-    if (buf.length < 4096) buf += ch;
+    if (captureText && buf.length < 4096) buf += ch;
     i += 1;
   }
-  const cleaned = buf.replace(/[^\x20-\x7e\n\t]/g, '').trim();
+  const cleaned = captureText ? buf.replace(/[^\x20-\x7e\n\t]/g, '').trim() : '';
   return { text: cleaned, next: i };
 }
 
-function extractPositionedTextSpans(streamContent, state) {
+function applyCtm(ctm, x, y) {
+  return [ctm[0] * x + ctm[2] * y + ctm[4], ctm[1] * x + ctm[3] * y + ctm[5]];
+}
+
+function concatCtm(m, c) {
+  const next = [
+    m[0] * c[0] + m[1] * c[2],
+    m[0] * c[1] + m[1] * c[3],
+    m[2] * c[0] + m[3] * c[2],
+    m[2] * c[1] + m[3] * c[3],
+    m[4] * c[0] + m[5] * c[2] + c[4],
+    m[4] * c[1] + m[5] * c[3] + c[5],
+  ];
+  return next.every(Number.isFinite) ? next : c;
+}
+
+function getTrailingNums(opStack, count) {
+  if (opStack.length < count) return null;
+  const out = [];
+  const start = opStack.length - count;
+  for (let k = start; k < opStack.length; k += 1) {
+    if (opStack[k].type !== 'num') return null;
+    out.push(opStack[k].val);
+  }
+  return out;
+}
+
+function getAllTrailingNums(opStack) {
+  const out = [];
+  for (let k = opStack.length - 1; k >= 0; k -= 1) {
+    if (opStack[k].type !== 'num') break;
+    out.push(opStack[k].val);
+  }
+  out.reverse();
+  return out;
+}
+
+/**
+ * Unified single-pass O(N) lexical PDF content-stream scanner.
+ * Tracks graphics state (`q`/`Q`, `cm`, default black DeviceGray fill + `g`/`rg`/`k`/`sc`/`scn`/`cs`),
+ * lexical `BT`/`ET` text state with full 6-element `Tm`/`Tlm`/`Td`/`TD`/`TL`/`T*` projected through CTM,
+ * and O(1)-memory unlimited-vertex path bounding boxes (`re`, `m`/`l`/`c`/`v`/`y`/`h`) in shared page space.
+ */
+function extractContentSpansAndDarkRects(streamContent, state) {
   const spans = [];
-  let cursor = 0;
-  while (cursor < streamContent.length) {
-    const btPos = findTokenWithWordBounds(streamContent, 'BT', cursor);
-    if (btPos === -1) break;
-    const etPos = findTokenWithWordBounds(streamContent, 'ET', btPos + 2);
-    if (etPos === -1) break;
-    cursor = etPos + 2;
+  const rects = [];
+  const n = streamContent.length;
+  let i = 0;
+  let dictDepth = 0;
+  let darkFill = true; // ISO 32000-1 §8.4.1 Table 52 default non-stroking color is DeviceGray 0.0 (black)
+  let ctm = [1, 0, 0, 1, 0, 0];
+  const gsStack = [];
+  let inText = false;
+  let tm = [1, 0, 0, 1, 0, 0];
+  let tlm = [1, 0, 0, 1, 0, 0];
+  let tl = 0;
+  const opStack = [];
+  let pendingPaths = [];
+  let currentBbox = null;
 
-    let i = btPos + 2;
-    let tx = 0;
-    let ty = 0;
-    const stack = [];
-    const pushOp = (item) => {
-      if (stack.length >= 16) stack.shift();
-      stack.push(item);
-    };
+  const pushOp = (item) => {
+    if (opStack.length >= 16) opStack.shift();
+    opStack.push(item);
+  };
 
-    while (i < etPos) {
-      const ch = streamContent[i];
-      if (isPdfWhitespace(ch)) {
-        i += 1;
-        continue;
+  const resetStreamState = () => {
+    darkFill = true;
+    ctm = [1, 0, 0, 1, 0, 0];
+    gsStack.length = 0;
+    inText = false;
+    tm = [1, 0, 0, 1, 0, 0];
+    tlm = [1, 0, 0, 1, 0, 0];
+    tl = 0;
+    opStack.length = 0;
+    pendingPaths = [];
+    currentBbox = null;
+  };
+
+  const emitTextSpan = (text) => {
+    if (!text) return;
+    const [px, py] = applyCtm(ctm, tm[4], tm[5]);
+    if (!Number.isFinite(px) || !Number.isFinite(py)) return;
+    if (state.totalSpans >= MAX_SPANS_TOTAL) {
+      state.hitCap = true;
+      return;
+    }
+    state.totalSpans += 1;
+    spans.push({ text, x: px, y: py });
+  };
+
+  while (i < n) {
+    const ch = streamContent[i];
+    if (isPdfWhitespace(ch)) {
+      i += 1;
+      continue;
+    }
+    if (ch === '%') {
+      i += 1;
+      while (i < n && streamContent[i] !== '\n' && streamContent[i] !== '\r') i += 1;
+      continue;
+    }
+    if (ch === '(') {
+      const res = scanPdfLiteralString(streamContent, i, n, dictDepth === 0 && inText);
+      if (dictDepth === 0) {
+        if (inText) pushOp({ type: 'str', text: res.text });
+        else opStack.length = 0;
       }
-      if (ch === '%') {
-        i += 1;
-        while (i < etPos && streamContent[i] !== '\n' && streamContent[i] !== '\r') i += 1;
-        continue;
+      i = res.next;
+      continue;
+    }
+    if (ch === '<' && i + 1 < n && streamContent[i + 1] === '<') {
+      dictDepth += 1;
+      opStack.length = 0;
+      i += 2;
+      continue;
+    }
+    if (ch === '>' && i + 1 < n && streamContent[i + 1] === '>') {
+      if (dictDepth > 0) dictDepth -= 1;
+      opStack.length = 0;
+      i += 2;
+      continue;
+    }
+    if (ch === '<') {
+      const close = streamContent.indexOf('>', i + 1);
+      if (close === -1) {
+        i = n;
+        break;
       }
-      if (ch === '(') {
-        const res = scanPdfLiteralString(streamContent, i, etPos);
-        pushOp({ type: 'str', text: res.text });
-        i = res.next;
-        continue;
+      if (dictDepth === 0) {
+        if (inText) pushOp({ type: 'hex', text: decodeHexStringToken(streamContent.slice(i + 1, close)) });
+        else opStack.length = 0;
       }
-      if (ch === '<') {
-        if (i + 1 < etPos && streamContent[i + 1] === '<') {
-          i += 2;
-          continue;
-        }
-        const close = findCharBounded(streamContent, '>', i + 1, etPos);
-        if (close === -1) {
-          i = etPos;
-          break;
-        }
-        const rawHex = streamContent.slice(i + 1, close);
-        pushOp({ type: 'hex', text: decodeHexStringToken(rawHex) });
-        i = close + 1;
-        continue;
-      }
-      if (ch === '>' && i + 1 < etPos && streamContent[i + 1] === '>') {
-        i += 2;
-        continue;
-      }
-      if (ch === '[') {
-        i += 1;
+      i = close + 1;
+      continue;
+    }
+    if (dictDepth > 0) {
+      i += 1;
+      continue;
+    }
+    if (ch === '[') {
+      i += 1;
+      if (inText) {
         let parts = '';
-        while (i < etPos && streamContent[i] !== ']') {
+        let arrDepth = 1;
+        while (i < n && arrDepth > 0) {
           const ac = streamContent[i];
           if (ac === '(') {
-            const res = scanPdfLiteralString(streamContent, i, etPos);
+            const res = scanPdfLiteralString(streamContent, i, n, true);
             if (res.text && parts.length < 4096) parts += res.text;
             i = res.next;
-          } else if (ac === '<' && (i + 1 >= etPos || streamContent[i + 1] !== '<')) {
-            const close = findCharBounded(streamContent, '>', i + 1, etPos);
+          } else if (
+            (ac === '<' && i + 1 < n && streamContent[i + 1] === '<') ||
+            (ac === '>' && i + 1 < n && streamContent[i + 1] === '>')
+          ) {
+            i += 2;
+          } else if (ac === '<') {
+            const close = streamContent.indexOf('>', i + 1);
             if (close === -1) {
-              i = etPos;
+              i = n;
               break;
             }
             const dec = decodeHexStringToken(streamContent.slice(i + 1, close));
@@ -421,130 +468,283 @@ function extractPositionedTextSpans(streamContent, state) {
             i = close + 1;
           } else if (ac === '%') {
             i += 1;
-            while (i < etPos && streamContent[i] !== '\n' && streamContent[i] !== '\r') i += 1;
+            while (i < n && streamContent[i] !== '\n' && streamContent[i] !== '\r') i += 1;
+          } else if (ac === '[') {
+            arrDepth += 1;
+            i += 1;
+          } else if (ac === ']') {
+            arrDepth -= 1;
+            i += 1;
           } else {
             i += 1;
           }
         }
-        if (i < etPos && streamContent[i] === ']') i += 1;
         pushOp({ type: 'arr', text: parts.trim() });
-        continue;
-      }
-      if (ch === '/' || ch === ']' || ch === '{' || ch === '}' || ch === ')' || ch === '>') {
-        i += 1;
-        if (ch === '/') {
-          while (i < etPos && !isPdfDelimiter(streamContent[i])) i += 1;
-        }
-        continue;
-      }
-
-      const start = i;
-      while (i < etPos && !isPdfDelimiter(streamContent[i])) i += 1;
-      const tok = streamContent.slice(start, i);
-      if (tok === 'Tm' && stack.length >= 6) {
-        const a = stack[stack.length - 2];
-        const b = stack[stack.length - 1];
-        if (a.type === 'num' && b.type === 'num') {
-          tx = a.val;
-          ty = b.val;
-        }
-        stack.length = 0;
-      } else if ((tok === 'Td' || tok === 'TD') && stack.length >= 2) {
-        const a = stack[stack.length - 2];
-        const b = stack[stack.length - 1];
-        if (a.type === 'num' && b.type === 'num') {
-          tx += a.val;
-          ty += b.val;
-        }
-        stack.length = 0;
-      } else if (tok === 'Tj' || tok === "'" || tok === '"') {
-        const top = stack[stack.length - 1];
-        if (top && (top.type === 'str' || top.type === 'hex') && top.text) {
-          if (state.totalSpans >= MAX_SPANS_TOTAL) {
-            state.hitCap = true;
-            return spans;
-          }
-          state.totalSpans += 1;
-          spans.push({ text: top.text, x: tx, y: ty });
-        }
-        stack.length = 0;
-      } else if (tok === 'TJ') {
-        const top = stack[stack.length - 1];
-        if (top && top.type === 'arr' && top.text) {
-          if (state.totalSpans >= MAX_SPANS_TOTAL) {
-            state.hitCap = true;
-            return spans;
-          }
-          state.totalSpans += 1;
-          spans.push({ text: top.text, x: tx, y: ty });
-        }
-        stack.length = 0;
-      } else if (tok.length <= 24 && /^-?(?:\d+(?:\.\d*)?|\.\d+)$/.test(tok)) {
-        pushOp({ type: 'num', val: Number(tok) });
       } else {
-        stack.length = 0;
+        let arrDepth = 1;
+        while (i < n && arrDepth > 0) {
+          const ac = streamContent[i];
+          if (ac === '(') {
+            i = scanPdfLiteralString(streamContent, i, n, false).next;
+          } else if (
+            (ac === '<' && i + 1 < n && streamContent[i + 1] === '<') ||
+            (ac === '>' && i + 1 < n && streamContent[i + 1] === '>')
+          ) {
+            i += 2;
+          } else if (ac === '<') {
+            const close = streamContent.indexOf('>', i + 1);
+            i = close === -1 ? n : close + 1;
+          } else if (ac === '%') {
+            i += 1;
+            while (i < n && streamContent[i] !== '\n' && streamContent[i] !== '\r') i += 1;
+          } else if (ac === '[') {
+            arrDepth += 1;
+            i += 1;
+          } else if (ac === ']') {
+            arrDepth -= 1;
+            i += 1;
+          } else {
+            i += 1;
+          }
+        }
+        opStack.length = 0;
       }
+      continue;
     }
-  }
-  return spans;
-}
+    if (ch === '/') {
+      const start = i;
+      i += 1;
+      while (i < n && !isPdfDelimiter(streamContent[i])) i += 1;
+      pushOp({ type: 'name', val: streamContent.slice(start, i) });
+      continue;
+    }
+    if (ch === ']' || ch === '{' || ch === '}' || ch === ')' || ch === '>') {
+      i += 1;
+      opStack.length = 0;
+      continue;
+    }
 
-function extractDarkRectangles(streamContent, state) {
-  const rects = [];
-  // Strict leading boundary so white fill `1.0 g` never matches grayscale black `0 g`.
-  // Supports grayscale (0 g), RGB (0 0 0 rg), and CMYK (0 0 0 1 k) dark fills with bounded quantifiers.
-  const z = '0(?:\\.0{1,8})?';
-  const o = '1(?:\\.0{1,8})?';
-  const darkColor = `(?:${z}${WS}g|${z}${WS}${z}${WS}${z}${WS}rg|${z}${WS}${z}${WS}${z}${WS}${o}${WS}k)`;
-  const reRect = new RegExp(
-    `(?:^|[ \\t\\r\\n])${darkColor}` +
-      `(?:${WS}(?:q${WS})?(${NUM})${WS}(${NUM})${WS}(${NUM})${WS}(${NUM})${WS}(${NUM})${WS}(${NUM})${WS}cm)?` +
-      `${WS}(${NUM})${WS}(${NUM})${WS}(${NUM})${WS}(${NUM})${WS}re${WS}(?:f\\*?|B\\*?)\\b`,
-    'gm',
-  );
-  let m;
-  while ((m = reRect.exec(streamContent)) !== null) {
-    const tx = m[5] !== undefined ? Number(m[5]) : 0;
-    const ty = m[6] !== undefined ? Number(m[6]) : 0;
-    const x = Number(m[7]) + tx;
-    const y = Number(m[8]) + ty;
-    const w = Number(m[9]);
-    const h = Number(m[10]);
-    // Ignore thin horizontal/vertical table rules (< 4pt in either dimension) before cap check
-    if (Math.abs(w) < 4 || Math.abs(h) < 4) continue;
-    if (state.totalRects >= MAX_RECTS_TOTAL) {
-      state.hitCap = true;
-      break;
+    const start = i;
+    while (i < n && !isPdfDelimiter(streamContent[i])) i += 1;
+    const tok = streamContent.slice(start, i);
+
+    if (tok.length <= 64 && NUM_TOKEN_RE.test(tok)) {
+      const v = Number(tok);
+      if (Number.isFinite(v)) {
+        pushOp({ type: 'num', val: v });
+      }
+      continue;
     }
-    state.totalRects += 1;
-    rects.push({
-      x1: Math.min(x, x + w),
-      y1: Math.min(y, y + h),
-      x2: Math.max(x, x + w),
-      y2: Math.max(y, y + h),
-    });
-  }
-  const rePoly = new RegExp(
-    `(?:^|[ \\t\\r\\n])${darkColor}` +
-      `${WS}(${NUM})${WS}(${NUM})${WS}m${WS}(${NUM})${WS}(${NUM})${WS}l${WS}(${NUM})${WS}(${NUM})${WS}l${WS}(${NUM})${WS}(${NUM})${WS}l${WS}h${WS}(?:f\\*?|B\\*?)\\b`,
-    'gm',
-  );
-  while ((m = rePoly.exec(streamContent)) !== null) {
-    const xs = [Number(m[1]), Number(m[3]), Number(m[5]), Number(m[7])];
-    const ys = [Number(m[2]), Number(m[4]), Number(m[6]), Number(m[8])];
-    const x1 = Math.min(...xs);
-    const x2 = Math.max(...xs);
-    const y1 = Math.min(...ys);
-    const y2 = Math.max(...ys);
-    if (x2 - x1 < 4 || y2 - y1 < 4) continue;
-    if (state.totalRects >= MAX_RECTS_TOTAL) {
-      state.hitCap = true;
-      break;
+
+    if (tok === 'stream' || tok === 'endstream' || tok === 'endobj') {
+      resetStreamState();
+    } else if (tok === 'BT') {
+      inText = true;
+      tm = [1, 0, 0, 1, 0, 0];
+      tlm = [1, 0, 0, 1, 0, 0];
+      opStack.length = 0;
+    } else if (tok === 'ET') {
+      inText = false;
+      opStack.length = 0;
+    } else if (inText && tok === 'Tm') {
+      const vals = getTrailingNums(opStack, 6);
+      if (vals) {
+        tm = vals;
+        tlm = vals.slice();
+      }
+      opStack.length = 0;
+    } else if (inText && (tok === 'Td' || tok === 'TD')) {
+      const vals = getTrailingNums(opStack, 2);
+      if (vals) {
+        if (tok === 'TD') tl = -vals[1];
+        tlm = concatCtm([1, 0, 0, 1, vals[0], vals[1]], tlm);
+        tm = tlm.slice();
+      }
+      opStack.length = 0;
+    } else if (tok === 'TL') {
+      const vals = getTrailingNums(opStack, 1);
+      if (vals) tl = vals[0];
+      opStack.length = 0;
+    } else if (inText && tok === 'T*') {
+      tlm = concatCtm([1, 0, 0, 1, 0, -tl], tlm);
+      tm = tlm.slice();
+      opStack.length = 0;
+    } else if (inText && tok === 'Tj') {
+      const top = opStack[opStack.length - 1];
+      if (top && (top.type === 'str' || top.type === 'hex') && top.text) {
+        emitTextSpan(top.text);
+      }
+      opStack.length = 0;
+    } else if (inText && (tok === "'" || tok === '"')) {
+      tlm = concatCtm([1, 0, 0, 1, 0, -tl], tlm);
+      tm = tlm.slice();
+      const top = opStack[opStack.length - 1];
+      if (top && (top.type === 'str' || top.type === 'hex') && top.text) {
+        emitTextSpan(top.text);
+      }
+      opStack.length = 0;
+    } else if (inText && tok === 'TJ') {
+      const top = opStack[opStack.length - 1];
+      if (top && top.type === 'arr' && top.text) {
+        emitTextSpan(top.text);
+      }
+      opStack.length = 0;
+    } else if (tok === 'q') {
+      if (gsStack.length < 64) {
+        gsStack.push({ darkFill, ctm: ctm.slice(), tl });
+      } else {
+        state.hitCap = true;
+      }
+      opStack.length = 0;
+    } else if (tok === 'Q') {
+      if (gsStack.length > 0) {
+        const prev = gsStack.pop();
+        darkFill = prev.darkFill;
+        ctm = prev.ctm;
+        tl = prev.tl;
+      }
+      opStack.length = 0;
+    } else if (tok === 'cm') {
+      const vals = getTrailingNums(opStack, 6);
+      if (vals) ctm = concatCtm(vals, ctm);
+      opStack.length = 0;
+    } else if (tok === 'cs') {
+      const top = opStack[opStack.length - 1];
+      if (top && top.type === 'name') {
+        if (DARK_RESET_CS.has(top.val)) darkFill = true;
+        else if (top.val === '/Pattern') darkFill = false;
+      }
+      opStack.length = 0;
+    } else if (tok === 'g') {
+      const vals = getTrailingNums(opStack, 1);
+      if (vals) darkFill = vals[0] >= 0 && vals[0] <= 0.15;
+      opStack.length = 0;
+    } else if (tok === 'rg') {
+      const vals = getTrailingNums(opStack, 3);
+      if (vals) {
+        darkFill =
+          vals[0] >= 0 && vals[0] <= 0.15 &&
+          vals[1] >= 0 && vals[1] <= 0.15 &&
+          vals[2] >= 0 && vals[2] <= 0.15;
+      }
+      opStack.length = 0;
+    } else if (tok === 'k') {
+      const vals = getTrailingNums(opStack, 4);
+      if (vals) {
+        darkFill = vals[3] >= 0.85 || (vals[0] >= 0.7 && vals[1] >= 0.7 && vals[2] >= 0.7);
+      }
+      opStack.length = 0;
+    } else if (tok === 'sc' || tok === 'scn') {
+      const top = opStack[opStack.length - 1];
+      if (top && top.type === 'name') {
+        darkFill = false;
+      } else {
+        const vals = getAllTrailingNums(opStack);
+        if (vals.length === 1) {
+          darkFill = vals[0] >= 0 && vals[0] <= 0.15;
+        } else if (vals.length === 3) {
+          darkFill =
+            vals[0] >= 0 && vals[0] <= 0.15 &&
+            vals[1] >= 0 && vals[1] <= 0.15 &&
+            vals[2] >= 0 && vals[2] <= 0.15;
+        } else if (vals.length >= 4) {
+          const [c, m, y, k] = vals.slice(-4);
+          darkFill = k >= 0.85 || (c >= 0.7 && m >= 0.7 && y >= 0.7);
+        } else {
+          darkFill = false;
+        }
+      }
+      opStack.length = 0;
+    } else if (tok === 're') {
+      const vals = getTrailingNums(opStack, 4);
+      if (vals) {
+        if (pendingPaths.length < 256) {
+          const [x, y, w, h] = vals;
+          const pts = [
+            applyCtm(ctm, x, y),
+            applyCtm(ctm, x + w, y),
+            applyCtm(ctm, x, y + h),
+            applyCtm(ctm, x + w, y + h),
+          ];
+          let x1 = Infinity;
+          let y1 = Infinity;
+          let x2 = -Infinity;
+          let y2 = -Infinity;
+          let valid = true;
+          for (const [px, py] of pts) {
+            if (!Number.isFinite(px) || !Number.isFinite(py)) {
+              valid = false;
+              break;
+            }
+            if (px < x1) x1 = px;
+            if (px > x2) x2 = px;
+            if (py < y1) y1 = py;
+            if (py > y2) y2 = py;
+          }
+          if (valid) pendingPaths.push({ count: 4, x1, y1, x2, y2 });
+        } else {
+          state.hitCap = true;
+        }
+      }
+      currentBbox = null;
+      opStack.length = 0;
+    } else if (tok === 'm') {
+      const vals = getTrailingNums(opStack, 2);
+      if (vals) {
+        if (pendingPaths.length < 256) {
+          const [px, py] = applyCtm(ctm, vals[0], vals[1]);
+          if (Number.isFinite(px) && Number.isFinite(py)) {
+            currentBbox = { count: 1, x1: px, y1: py, x2: px, y2: py };
+            pendingPaths.push(currentBbox);
+          } else {
+            currentBbox = null;
+          }
+        } else {
+          currentBbox = null;
+          state.hitCap = true;
+        }
+      }
+      opStack.length = 0;
+    } else if (tok === 'l' || tok === 'c' || tok === 'v' || tok === 'y') {
+      const vals = getTrailingNums(opStack, 2);
+      if (currentBbox && vals) {
+        const [px, py] = applyCtm(ctm, vals[0], vals[1]);
+        if (Number.isFinite(px) && Number.isFinite(py)) {
+          currentBbox.count += 1;
+          if (px < currentBbox.x1) currentBbox.x1 = px;
+          if (px > currentBbox.x2) currentBbox.x2 = px;
+          if (py < currentBbox.y1) currentBbox.y1 = py;
+          if (py > currentBbox.y2) currentBbox.y2 = py;
+        }
+      }
+      opStack.length = 0;
+    } else if (tok === 'h') {
+      currentBbox = null;
+      opStack.length = 0;
+    } else if (tok === 'f' || tok === 'F' || tok === 'f*' || tok === 'B' || tok === 'B*' || tok === 'b' || tok === 'b*') {
+      if (darkFill && pendingPaths.length > 0) {
+        for (const box of pendingPaths) {
+          if (box.count < 3 || box.x2 - box.x1 < 4 || box.y2 - box.y1 < 4) continue;
+          if (state.totalRects >= MAX_RECTS_TOTAL) {
+            state.hitCap = true;
+            break;
+          }
+          state.totalRects += 1;
+          rects.push({ x1: box.x1, y1: box.y1, x2: box.x2, y2: box.y2 });
+        }
+      }
+      pendingPaths = [];
+      currentBbox = null;
+      opStack.length = 0;
+    } else if (tok === 'S' || tok === 's' || tok === 'n') {
+      pendingPaths = [];
+      currentBbox = null;
+      opStack.length = 0;
+    } else {
+      opStack.length = 0;
     }
-    state.totalRects += 1;
-    rects.push({ x1, y1, x2, y2 });
   }
-  return rects;
+  return { spans, rects };
 }
 
 function extractDarkAnnotationRects(text, state) {
@@ -563,20 +763,25 @@ function extractDarkAnnotationRects(text, state) {
     const dictEnd = afterSubtype + relEnd;
     const dict = text.slice(dictStart, dictEnd + 2);
     const rm = dict.match(
-      /\/Rect[ \t\r\n]{0,16}\[[ \t\r\n]{0,16}([-\d.]{1,24})[ \t\r\n]{1,16}([-\d.]{1,24})[ \t\r\n]{1,16}([-\d.]{1,24})[ \t\r\n]{1,16}([-\d.]{1,24})[ \t\r\n]{0,16}\]/,
+      /\/Rect[ \t\r\n]{0,16}\[[ \t\r\n]{0,16}([+\-\d.]{1,24})[ \t\r\n]{1,16}([+\-\d.]{1,24})[ \t\r\n]{1,16}([+\-\d.]{1,24})[ \t\r\n]{1,16}([+\-\d.]{1,24})[ \t\r\n]{0,16}\]/,
     );
     if (!rm) continue;
     const ic = dict.match(
-      /\/(?:IC|C)[ \t\r\n]{0,16}\[[ \t\r\n]{0,16}([-\d.]{1,24})(?:[ \t\r\n]{1,16}([-\d.]{1,24})[ \t\r\n]{1,16}([-\d.]{1,24}))?[ \t\r\n]{0,16}\]/,
+      /\/(?:IC|C)[ \t\r\n]{0,16}\[[ \t\r\n]{0,16}([+\-\d.]{1,24})(?:[ \t\r\n]{1,16}([+\-\d.]{1,24})[ \t\r\n]{1,16}([+\-\d.]{1,24}))?[ \t\r\n]{0,16}\]/,
     );
     const isDark =
       subtype === 'Redact' ||
       (ic && Number(ic[1]) <= 0.15 && (ic[2] === undefined || (Number(ic[2]) <= 0.15 && Number(ic[3]) <= 0.15)));
     if (!isDark) continue;
-    const x1 = Math.min(Number(rm[1]), Number(rm[3]));
-    const y1 = Math.min(Number(rm[2]), Number(rm[4]));
-    const x2 = Math.max(Number(rm[1]), Number(rm[3]));
-    const y2 = Math.max(Number(rm[2]), Number(rm[4]));
+    const r1 = Number(rm[1]);
+    const r2 = Number(rm[2]);
+    const r3 = Number(rm[3]);
+    const r4 = Number(rm[4]);
+    if (!Number.isFinite(r1) || !Number.isFinite(r2) || !Number.isFinite(r3) || !Number.isFinite(r4)) continue;
+    const x1 = Math.min(r1, r3);
+    const y1 = Math.min(r2, r4);
+    const x2 = Math.max(r1, r3);
+    const y2 = Math.max(r2, r4);
     if (x2 - x1 < 4 || y2 - y1 < 4) continue;
     if (state.totalRects >= MAX_RECTS_TOTAL) {
       state.hitCap = true;
@@ -663,13 +868,11 @@ function decodePdfHexMetadata(hexStr) {
   if (clean.length % 2 === 1) clean += '0';
   const bytes = Buffer.from(clean, 'hex');
   if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
-    // UTF-16BE with BOM (LibreOffice / Acrobat standard)
-    let out = '';
-    for (let i = 2; i + 1 < bytes.length; i += 2) {
-      const code = (bytes[i] << 8) | bytes[i + 1];
-      if (code >= 0x20 && code !== 0x7f) out += String.fromCharCode(code);
-    }
-    return out.trim();
+    // UTF-16BE with BOM (LibreOffice / Acrobat standard); preserves valid surrogate pairs
+    // and replaces malformed lone surrogates with U+FFFD so JSON/UTF-8 serialization never fails.
+    const evenEnd = bytes.length - (bytes.length % 2);
+    const decoded = UTF16BE_DECODER.decode(bytes.subarray(2, evenEnd));
+    return decoded.replace(/[\x00-\x1f\x7f]/g, '').trim();
   }
   return bytes.toString('latin1').replace(/[^\x20-\x7e]/g, '').trim();
 }
@@ -713,17 +916,19 @@ export function auditPdfBuffer(buf, opts = {}) {
   const eofCount = (latin1.match(/%%EOF/g) || []).length;
   const hasIncrementalUpdates = eofCount > 1;
   const isEncrypted = /\/Encrypt\b/.test(latin1);
-  const hasXmpMetadata = /<x:xmpmeta\b/i.test(latin1) || /\/Subtype\s*\/XML/i.test(latin1);
-  const hasAcroForm = /\/AcroForm\b/.test(latin1);
-  const hasAnnotations = /\/Annots\b/.test(latin1);
-  const hasOptionalContent = /\/OCProperties\b/.test(latin1);
-  const hasCropBox = /\/CropBox\b/.test(latin1);
-  const hasMediaBox = /\/MediaBox\b/.test(latin1);
 
-  const { decodedParts, flateDecompressed, uninspectedStreams: rawUninspected } = inspectPdfStreams(buf, latin1);
+  const { decodedParts, strippedLatin1, flateDecompressed, uninspectedStreams: rawUninspected } = inspectPdfStreams(buf, latin1);
   let uninspectedStreams = rawUninspected;
   const corpora = [latin1, ...decodedParts];
+  const streamCorpora = [strippedLatin1, ...decodedParts];
   const scanState = { hitCap: false, totalSpans: 0, totalRects: 0 };
+
+  const hasXmpMetadata = corpora.some((txt) => /<x:xmpmeta\b|\/Subtype[ \t\r\n]{0,16}\/XML\b/i.test(txt));
+  const hasAcroForm = corpora.some((txt) => /\/AcroForm\b/.test(txt));
+  const hasAnnotations = corpora.some((txt) => /\/Annots\b/.test(txt));
+  const hasOptionalContent = corpora.some((txt) => /\/OCProperties\b/.test(txt));
+  const hasCropBox = corpora.some((txt) => /\/CropBox\b/.test(txt));
+  const hasMediaBox = corpora.some((txt) => /\/MediaBox\b/.test(txt));
 
   // Check /Info metadata across both raw PDF bytes and decompressed streams (e.g. PDF 1.5+ /ObjStm),
   // supporting both literal (...) strings and LibreOffice/Acrobat hex <FEFF...> UTF-16BE strings.
@@ -754,9 +959,8 @@ export function auditPdfBuffer(buf, opts = {}) {
   const allSpans = [];
   const allDarkRects = [];
   let possibleOverlayRedactionRisk = false;
-  for (const txt of corpora) {
-    const spans = extractPositionedTextSpans(txt, scanState);
-    const rects = extractDarkRectangles(txt, scanState);
+  for (const txt of streamCorpora) {
+    const { spans, rects } = extractContentSpansAndDarkRects(txt, scanState);
     const annotRects = extractDarkAnnotationRects(txt, scanState);
     for (const sp of spans) allSpans.push(sp);
     for (const rc of rects) allDarkRects.push(rc);
@@ -772,12 +976,16 @@ export function auditPdfBuffer(buf, opts = {}) {
     uninspectedStreams += 1;
   }
 
-  // Extract unflattened annotation /Contents (...) strings across raw & decompressed streams
+  // Extract unflattened annotation /Contents (...) and hex <FEFF...> strings across raw & decompressed streams
   const annotContents = [];
   for (const txt of corpora) {
     for (const m of txt.matchAll(/\/Contents[ \t\r\n]{0,16}\(([^)\r\n]{1,240})\)/g)) {
       const val = m[1].trim();
       if (val) annotContents.push(val);
+    }
+    for (const hm of txt.matchAll(/\/Contents[ \t\r\n]{0,16}<([0-9A-Fa-f \t\r\n]{2,480})>/g)) {
+      const dec = decodePdfHexMetadata(hm[1]);
+      if (dec) annotContents.push(dec);
     }
   }
   const annotationContentsCount = annotContents.length;

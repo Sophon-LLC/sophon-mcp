@@ -10,7 +10,7 @@ All tools declare explicit MCP safety annotations (`readOnlyHint: true`, `destru
 
 | Tool | Description |
 | :--- | :--- |
-| `audit_pdf_bytes_locally` | Inspect a PDF locally in memory across raw bytes and standard `/FlateDecode` streams (via built-in `node:zlib`) for geometric text-under-dark-box redaction overlays (`0 g`, `0 0 0 rg`, `0 0 0 1 k` CMYK; ignoring `<4pt` thin table rules and `1.0 g` white boxes), unflattened `/Annots` `/Contents` strings (`signals.annotation_contents_count`), residual `/Info` & XMP metadata, incremental `%%EOF` save history, unflattened `/AcroForm` fields, `/Encrypt` flags, optional content layers, and leaked canary strings (zero network uploads). Does not decode encrypted, non-FlateDecode, or image-only PDFs; a clean static result does not alone guarantee safe redaction. |
+| `audit_pdf_bytes_locally` | Single-pass `O(N)` in-memory PDF auditor inspecting raw bytes and single-stage `/FlateDecode` streams (via built-in `node:zlib`) for geometric text-under-dark-box redaction overlays (literal `(...)` and hex-encoded `<...>` `Tj`/`TJ` text under `0 g`, `0 0 0 rg`, `0 0 0 1 k` CMYK rects or dark `/Redact`/`/Square` annotations; ignoring `<4pt` thin table rules and `1.0 g` white boxes), residual `/Info` (literal and hex UTF-16BE `<FEFF...>`, including inside PDF 1.5+ compressed `/ObjStm` streams) & XMP metadata, unflattened `/Annots` `/Contents`, incremental `%%EOF` save history, unflattened `/AcroForm` fields, `/Encrypt` flags, optional content layers, and leaked canary strings (zero network uploads). Exceeding static safety caps, encrypted PDFs, non-FlateDecode streams, or image-only PDFs are flagged explicitly (`SOPHON-PDF-006`) rather than silently passed clean. |
 | `search_voice_agent_benchmarks` | Search and filter all 16 source-audited voice-agent, ASR, diarization, full-duplex, and spoken tool-use benchmarks ([Zenodo DOI `10.5281/zenodo.25570051`](https://doi.org/10.5281/zenodo.25570051)). |
 | `get_voice_benchmark_by_id` | Retrieve the full 9-axis rubric, license, and audit record for one voice-agent benchmark. |
 | `list_pdf_ooxml_fixtures` | Filter the 25 deterministic open-source PDF redaction & OOXML (`DOCX`/`XLSX`/`PPTX`) fidelity benchmark fixtures. |
@@ -26,7 +26,7 @@ npm test
 node src/index.mjs
 ```
 
-Example MCP client config (commit-pinned `v1.0.7` tarball via `npx`, zero clone required):
+Example MCP client config (tag-pinned `v1.0.8` tarball via `npx`, zero clone required):
 
 ```json
 {
@@ -35,7 +35,7 @@ Example MCP client config (commit-pinned `v1.0.7` tarball via `npx`, zero clone 
       "command": "npx",
       "args": [
         "-y",
-        "https://github.com/Sophon-LLC/sophon-mcp/archive/eb6cbeba16a36021fef0fa468411f90e317fd7bc.tar.gz"
+        "https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.0.8.tar.gz"
       ]
     }
   }
@@ -54,6 +54,8 @@ node src/index.mjs --http --port 3333
 
 ## Related Open-Source Resources & Interactive Tools
 
+- **Multi-Harness MIT Agent Skills & Plugin Marketplace (5 Skills)**: https://github.com/Sophon-LLC/agent-plugins (`claude plugin marketplace add Sophon-LLC/agent-plugins` · Claude Code, Codex, Cursor, Antigravity, Gemini CLI, Windsurf, Copilot, OpenCode, OpenClaw)
+- **Cue Office Agent & Developer Docs (CLI / MCP / Skills)**: https://cueoffice.ai/docs ([MCP](https://cueoffice.ai/docs/mcp) · [CLI](https://cueoffice.ai/docs/cli) · [Skills](https://cueoffice.ai/docs/skills))
 - **Official Documentation (Read the Docs)**: https://sophon-mcp.readthedocs.io/en/latest/ · **Official MCP Registry**: https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Sophon-LLC%2Fsophon-mcp/versions/latest
 - **Zero-Upload Browser PDF Redaction Checker (Live, 15 locales)**: https://cueoffice.ai/tools/pdf-redaction-checker ([GitHub Pages Mirror](https://sophon-llc.github.io/office-pdf-local-fidelity-benchmark/) · [Hugging Face Space](https://huggingface.co/spaces/Sophon-LLC/pdf-redaction-leak-checker) · [Read the Docs](https://office-pdf-local-fidelity-benchmark.readthedocs.io/en/latest/))
 - **16 Open Voice-Agent Benchmarks Explorer**: https://sophon-llc.github.io/voice-agent-benchmark-landscape/ ([Hugging Face Space](https://huggingface.co/spaces/Sophon-LLC/voice-agent-benchmark-explorer) · [Zenodo DOI](https://doi.org/10.5281/zenodo.25570051))

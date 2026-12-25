@@ -21,6 +21,10 @@ inputs:
     description: 'Optional path to write OASIS SARIF 2.1.0 results for GitHub Code Scanning (upload-sarif)'
     required: false
     default: ''
+  allow-empty:
+    description: 'Permit directories containing 0 PDF files without failing closed (set false to fail when no PDFs match)'
+    required: false
+    default: 'true'
   node-version:
     description: 'Node.js major version (>=20)'
     required: false
@@ -53,16 +57,39 @@ runs:
         INPUT_FAIL_ON: ${{ inputs.fail-on }}
         INPUT_CANARY: ${{ inputs.canary }}
         INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        INPUT_ALLOW_EMPTY: ${{ inputs.allow-empty }}
       run: |
+        set -euo pipefail
         args=(--fail-on "$INPUT_FAIL_ON")
         if [ -n "$INPUT_CANARY" ]; then
-          args+=(--canary "$INPUT_CANARY")
+          args+=("--canary=$INPUT_CANARY")
         fi
         if [ -n "$INPUT_SARIF_FILE" ]; then
-          args+=(--sarif "$INPUT_SARIF_FILE")
+          args+=("--sarif=$INPUT_SARIF_FILE")
+        fi
+        if [ "$INPUT_ALLOW_EMPTY" = "true" ]; then
+          args+=(--allow-empty)
         fi
         if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-          args+=(--summary-file "$GITHUB_STEP_SUMMARY")
+          args+=("--summary-file=$GITHUB_STEP_SUMMARY")
         fi
-        read -r -a target_paths <<< "$INPUT_PATHS"
-        node "${{ github.action_path }}/bin/audit-pdfs.mjs" "${args[@]}" "${target_paths[@]}"
+        target_paths=()
+        while IFS= read -r line || [ -n "$line" ]; do
+          [ -z "${line//[[:space:]]/}" ] && continue
+          read -r -a line_parts <<< "$line"
+          for p in "${line_parts[@]}"; do
+            [ -n "$p" ] && target_paths+=("$p")
+          done
+        done <<< "$INPUT_PATHS"
+        if [ "${#target_paths[@]}" -eq 0 ]; then
+          if [ "$INPUT_ALLOW_EMPTY" = "true" ]; then
+            if [ -n "${GITHUB_OUTPUT:-}" ]; then
+              printf 'checked-count=0\nfailed-count=0\nhighest-risk=clean\n' >> "$GITHUB_OUTPUT"
+            fi
+            echo "sophon-pdf-audit: 0 target paths provided (allow-empty=true)."
+            exit 0
+          fi
+          echo "sophon-pdf-audit: inputs.paths is empty and allow-empty is false." >&2
+          exit 2
+        fi
+        node "$GITHUB_ACTION_PATH/bin/audit-pdfs.mjs" "${args[@]}" -- "${target_paths[@]}"

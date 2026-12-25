@@ -8,7 +8,7 @@ const DATA_DIR = path.resolve(__dirname, '../data');
 
 export const SERVER_INFO = {
   name: 'sophon-mcp',
-  version: '1.0.7',
+  version: '1.0.8',
 };
 
 export const PROTOCOL_VERSION = '2025-03-26';
@@ -243,10 +243,21 @@ export function handleToolCall(name, args = {}, context = { transport: 'stdio' }
         return errTool('file_path is disabled over HTTP transport for security; pass pdf_base64 instead.');
       }
       const resolved = path.resolve(String(args.file_path));
-      if (!fs.existsSync(resolved)) {
-        return errTool(`Local file not found: ${resolved}`);
+      try {
+        const st = fs.statSync(resolved);
+        if (!st.isFile()) {
+          return errTool(`Path is not a regular file: ${resolved}`);
+        }
+        if (st.size === 0) {
+          return errTool(`Local file is empty (0 bytes): ${resolved}`);
+        }
+        if (st.size > 5 * 1024 * 1024) {
+          return errTool(`Local file exceeds 5 MiB static audit limit (${st.size} bytes): ${resolved}`);
+        }
+        buf = fs.readFileSync(resolved);
+      } catch (e) {
+        return errTool(`Cannot read local file '${resolved}': ${e && e.code ? e.code : String(e.message || e)}`);
       }
-      buf = fs.readFileSync(resolved);
     } else {
       return errTool('Provide either pdf_base64 (all transports) or file_path (stdio only).');
     }

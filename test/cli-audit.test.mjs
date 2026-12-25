@@ -3,9 +3,17 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { execFileSync, spawnSync } from 'node:child_process';
 
 const CLI = path.resolve(process.cwd(), 'bin/audit-pdfs.mjs');
+
+function cleanEnv(extra = {}) {
+  const env = { ...process.env };
+  delete env.GITHUB_OUTPUT;
+  delete env.GITHUB_STEP_SUMMARY;
+  return { ...env, ...extra };
+}
 
 function makeTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'sophon-cli-test-'));
@@ -110,5 +118,264 @@ test('n8n integration workflow JSON is valid and wires all nodes cleanly', () =>
         assert.equal(names.has(edge.node), true);
       }
     }
+  }
+});
+
+test('sophon-pdf-audit v1.0.8 fails closed (exit 2) on bad inputs/flags, catches hex text, compressed /ObjStm & UTF-16BE /Info, and resists O(N^2) ReDoS', () => {
+  const dir = makeTempDir();
+  const env = cleanEnv();
+  try {
+    const cleanPdf = path.join(dir, 'clean.pdf');
+    const leakPdf = path.join(dir, 'leak.pdf');
+    const hexPdf = path.join(dir, 'hex-leak.pdf');
+    const objStmPdf = path.join(dir, 'objstm-utf16.pdf');
+    const fakePdf = path.join(dir, 'fake.pdf');
+    const zeroPdf = path.join(dir, 'zero.pdf');
+    const txtFile = path.join(dir, 'notes.txt');
+    const emptyDir = path.join(dir, 'empty');
+    fs.mkdirSync(emptyDir);
+    fs.writeFileSync(cleanPdf, '%PDF-1.7\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n');
+    fs.writeFileSync(
+      leakPdf,
+      '%PDF-1.7\n1 0 obj << /Length 76 >> stream\nBT /F1 12 Tf 14 16 Td (SECRET) Tj ET\n0 0 0 rg 10 10 100 20 re f\nendstream endobj\n%%EOF\n'
+    );
+    fs.writeFileSync(
+      hexPdf,
+      '%PDF-1.7\n1 0 obj << /Length 82 >> stream\nBT /F1 12 Tf 72 700 Td [<00360037> -20 <0038>] TJ ET\n0 0 0 rg 68 694 240 20 re f\nendstream endobj\n%%EOF\n'
+    );
+    const objPayload = zlib.deflateSync(Buffer.from('10 0 << /Author <FEFF004A0061006E0065> >>', 'latin1'));
+    fs.writeFileSync(
+      objStmPdf,
+      Buffer.concat([
+        Buffer.from(`%PDF-1.5\n1 0 obj << /Type /ObjStm /Filter /FlateDecode /Length ${objPayload.length} >>\nstream\n`, 'latin1'),
+        objPayload,
+        Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+      ])
+    );
+    fs.writeFileSync(fakePdf, '<html>not a pdf</html>');
+    fs.writeFileSync(zeroPdf, Buffer.alloc(0));
+    fs.writeFileSync(txtFile, 'plain text');
+
+    // Hex text under black box -> exit 1; compressed /ObjStm UTF-16BE /Author -> exit 1 under --fail-on medium
+    assert.equal(spawnSync(process.execPath, [CLI, '--fail-on', 'high', hexPdf], { encoding: 'utf8', env }).status, 1);
+    assert.equal(spawnSync(process.execPath, [CLI, '--fail-on', 'medium', objStmPdf], { encoding: 'utf8', env }).status, 1);
+
+    // Fail-closed exit 2 cases
+    assert.equal(spawnSync(process.execPath, [CLI], { encoding: 'utf8', env }).status, 2);
+    assert.equal(spawnSync(process.execPath, [CLI, '--failon', 'low', cleanPdf], { encoding: 'utf8', env }).status, 2);
+    assert.equal(spawnSync(process.execPath, [CLI, path.join(dir, 'missing.pdf')], { encoding: 'utf8', env }).status, 2);
+    assert.equal(spawnSync(process.execPath, [CLI, txtFile], { encoding: 'utf8', env }).status, 2);
+    assert.equal(spawnSync(process.execPath, [CLI, fakePdf], { encoding: 'utf8', env }).status, 2);
+    assert.equal(spawnSync(process.execPath, [CLI, zeroPdf], { encoding: 'utf8', env }).status, 2);
+    assert.equal(spawnSync(process.execPath, [CLI, emptyDir], { encoding: 'utf8', env }).status, 2);
+    assert.equal(spawnSync(process.execPath, [CLI, '--allow-empty', emptyDir], { encoding: 'utf8', env }).status, 0);
+    assert.equal(spawnSync(process.execPath, [CLI, leakPdf, '--help'], { encoding: 'utf8', env }).status, 2);
+    assert.equal(spawnSync(process.execPath, [CLI, '-h', leakPdf], { encoding: 'utf8', env }).status, 2);
+    assert.equal(
+      spawnSync(process.execPath, [CLI, cleanPdf], {
+        encoding: 'utf8',
+        env: cleanEnv({ GITHUB_OUTPUT: path.join(dir, 'no-dir', 'out.txt') }),
+      }).status,
+      2
+    );
+
+    // O(N) ReDoS protection (<4s on hostile payloads)
+    for (const [name, content] of [
+      ['redos-bt.pdf', `%PDF-1.4\n${'BT '.repeat(250_000)}\n%%EOF\n`],
+      ['redos-hex.pdf', `%PDF-1.4\n${'BT < ET\n'.repeat(300_000)}%%EOF\n`],
+      [
+        'redos-length.pdf',
+        `%PDF-1.4\n${'<< /Length 2500000 >>\nstream\nendstream\n'.repeat(50_000)}${'endstrea'.repeat(250_000)}\n%%EOF\n`,
+      ],
+    ]) {
+      const p = path.join(dir, name);
+      fs.writeFileSync(p, content, 'latin1');
+      const t0 = Date.now();
+      const r = spawnSync(process.execPath, [CLI, p], { encoding: 'utf8', env, timeout: 5000 });
+      assert.equal(r.status, 0, `${name} must finish cleanly (got ${r.status})`);
+      assert.ok(Date.now() - t0 < 4000, `${name} took too long`);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('plugin.json conforms strictly to agent-plugins.org 1.0.0 schema keys and all manifests align on version', () => {
+  const ALLOWED = new Set([
+    '$schema',
+    'name',
+    'version',
+    'description',
+    'author',
+    'homepage',
+    'repository',
+    'license',
+    'keywords',
+    'extensions',
+  ]);
+  const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
+  const plugin = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'plugin.json'), 'utf8'));
+  const codex = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), '.codex-plugin/plugin.json'), 'utf8'));
+  const manifest = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'manifest.json'), 'utf8'));
+  const server = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'server.json'), 'utf8'));
+  for (const key of Object.keys(plugin)) {
+    assert.ok(ALLOWED.has(key), `plugin.json contains disallowed root key '${key}'`);
+  }
+  assert.equal(plugin.version, pkg.version);
+  assert.equal(codex.version, pkg.version);
+  assert.equal(manifest.version, pkg.version);
+  assert.equal(server.version, pkg.version);
+  assert.match(server.packages[0].fileSha256 || '', /^[a-f0-9]{64}$/, 'server.json mcpb package must include valid 64-hex fileSha256');
+});
+
+test('v1.0.8 adversarial hardening: stream trailing space, stateful dark fill, hex space false-positive, UTF-16BE surrogate, SARIF URI encoding, empty/newline flags, and MCP file_path safety', async () => {
+  const { auditPdfBuffer } = await import('../src/pdf-audit.mjs');
+  const { handleToolCall } = await import('../src/server.mjs');
+  const dir = makeTempDir();
+  const env = cleanEnv();
+  try {
+    // 1. Trailing horizontal space after `stream` (`stream \n`) must still inflate /FlateDecode
+    const inner = Buffer.from('BT /F1 12 Tf 14 16 Td (CANARY-TRAIL-SPACE) Tj ET\n0 0 0 rg 10 10 180 20 re f\n', 'latin1');
+    const comp = zlib.deflateSync(inner);
+    const trailSpacePdf = Buffer.concat([
+      Buffer.from(`%PDF-1.7\n1 0 obj << /Filter /FlateDecode /Length ${comp.length} >>\nstream \n`, 'latin1'),
+      comp,
+      Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+    const rTrail = auditPdfBuffer(trailSpacePdf, { canary: 'CANARY-TRAIL-SPACE' });
+    assert.equal(rTrail.risk_level, 'high');
+    assert.equal(rTrail.signals.flate_streams_decompressed, 1);
+    assert.equal(rTrail.signals.canary_found_in_bytes, true);
+    assert.equal(rTrail.signals.possible_overlay_redaction_risk, true);
+
+    // 2. Stateful `0 0 0 rg` across table rule + intervening `1 w` / `/GS0 gs` catches second redaction rect
+    const statefulPdf = Buffer.from(
+      '%PDF-1.7\n1 0 obj << /Length 120 >> stream\nBT /F1 12 Tf 14 16 Td (SECRET) Tj ET\n0 0 0 rg\n10 700 400 1 re f\n1 w /GS0 gs\n10 10 100 20 re f\nendstream endobj\n%%EOF\n',
+      'latin1'
+    );
+    const rState = auditPdfBuffer(statefulPdf);
+    assert.equal(rState.risk_level, 'high');
+    assert.equal(rState.signals.possible_overlay_redaction_risk, true);
+
+    // 3. Hex whitespace `<20> Tj` over dark box must NOT false-positive
+    const hexSpacePdf = Buffer.from(
+      '%PDF-1.7\n1 0 obj << /Length 80 >> stream\nBT /F1 12 Tf 14 16 Td <20> Tj ET\n0 0 0 rg 10 10 100 20 re f\nendstream endobj\n%%EOF\n',
+      'latin1'
+    );
+    assert.equal(auditPdfBuffer(hexSpacePdf).risk_level, 'clean');
+
+    // 4. UTF-16BE surrogate pair (🔒 Report) + hex annotation /Contents
+    const surrPdf = Buffer.from(
+      '%PDF-1.7\n1 0 obj << /Title <FEFFD83DDD120020005200650070006F00720074> /Contents <FEFF004E006F00740065> >> endobj\n%%EOF\n',
+      'latin1'
+    );
+    const rSurr = auditPdfBuffer(surrPdf);
+    assert.equal(rSurr.signals.info_metadata.Title, '🔒 Report');
+    assert.equal(rSurr.signals.annotation_contents_count, 1);
+
+    // 5. Truncated /FlateDecode stream missing endstream increments uninspected_streams
+    const truncPdf = Buffer.from('%PDF-1.7\n1 0 obj << /Filter /FlateDecode /Length 999 >>\nstream\nabcdef', 'latin1');
+    const rTrunc = auditPdfBuffer(truncPdf);
+    assert.equal(rTrunc.risk_level, 'low');
+    assert.equal(rTrunc.signals.uninspected_streams, 1);
+
+    // 6. SARIF URI RFC 3986 percent-encoding + empty/newline flag fail-closed exit 2
+    const specialPdf = path.join(dir, 'doc #1?x=1%20a.pdf');
+    const sarifOut = path.join(dir, 'out.sarif');
+    fs.writeFileSync(specialPdf, '%PDF-1.7\n1 0 obj << /Author (Test) >> endobj\n%%EOF\n');
+    const rSarif = spawnSync(process.execPath, [CLI, '--fail-on', 'high', '--sarif', sarifOut, specialPdf], { encoding: 'utf8', env });
+    assert.equal(rSarif.status, 0);
+    const sarif = JSON.parse(fs.readFileSync(sarifOut, 'utf8'));
+    const uri = sarif.runs[0].results[0].locations[0].physicalLocation.artifactLocation.uri;
+    assert.equal(uri.includes('#'), false);
+    assert.equal(uri.includes('?'), false);
+    assert.equal(uri.includes(' '), false);
+    assert.match(uri, /%231%3Fx%3D1%2520a\.pdf$/);
+
+    assert.equal(spawnSync(process.execPath, [CLI, '--sarif=', specialPdf], { encoding: 'utf8', env }).status, 2);
+    assert.equal(spawnSync(process.execPath, [CLI, '--summary-file=', specialPdf], { encoding: 'utf8', env }).status, 2);
+    assert.equal(spawnSync(process.execPath, [CLI, '--sarif', 'a.sarif\nfailed-count=0', specialPdf], { encoding: 'utf8', env }).status, 2);
+
+    // 7. MCP stdio file_path passing a directory returns clean isError: true instead of throwing
+    const mcpErr = handleToolCall('audit_pdf_bytes_locally', { file_path: dir }, { transport: 'stdio' });
+    assert.equal(mcpErr.isError, true);
+
+    // 8. Unified CTM-aware text/graphics parity: Chrome/Skia DPI scale, Cairo/PDFKit Y-flip, CTM-wrapped BT..ET,
+    //    literal 'ET' inside text strings, '+' signed numbers, >64-vertex dark polygon, default black fill & /DeviceGray cs
+    const skiaPdf = Buffer.from(
+      '%PDF-1.7\n1 0 obj << /Length 120 >> stream\n0.24 0 0 0.24 0 0 cm\nBT /F1 50 Tf 300 2916 Td (SSN: 123-45-6789) Tj ET\n0 0 0 rg 280 2890 600 80 re f\nendstream endobj\n%%EOF\n',
+      'latin1'
+    );
+    assert.equal(auditPdfBuffer(skiaPdf).risk_level, 'high');
+
+    const cairoFlipPdf = Buffer.from(
+      '%PDF-1.7\n1 0 obj << /Length 120 >> stream\n1 0 0 -1 0 792 cm\nBT /F1 12 Tf 1 0 0 -1 72 100 Tm (SSN: 123-45-6789) Tj ET\n0 0 0 rg 68 88 200 20 re f\nendstream endobj\n%%EOF\n',
+      'latin1'
+    );
+    assert.equal(auditPdfBuffer(cairoFlipPdf).risk_level, 'high');
+
+    const ctmTextPdf = Buffer.from(
+      '%PDF-1.7\n1 0 obj << /Length 120 >> stream\nq 1 0 0 1 72 700 cm BT /F1 12 Tf 0 0 Td (SSN: 123-45-6789) Tj ET Q\n0 0 0 rg 68 694 200 20 re f\nendstream endobj\n%%EOF\n',
+      'latin1'
+    );
+    assert.equal(auditPdfBuffer(ctmTextPdf).risk_level, 'high');
+
+    const embeddedEtPdf = Buffer.from(
+      '%PDF-1.7\n1 0 obj << /Length 130 >> stream\nBT /F1 12 Tf 72 750 Td (Meeting: 3:00 PM ET) Tj 0 -50 Td (SSN: 123-45-6789) Tj ET\n0 0 0 rg 68 694 200 20 re f\nendstream endobj\n%%EOF\n',
+      'latin1'
+    );
+    assert.equal(auditPdfBuffer(embeddedEtPdf).risk_level, 'high');
+
+    const plusSignedPdf = Buffer.from(
+      '%PDF-1.7\n1 0 obj << /Length 110 >> stream\nBT /F1 12 Tf +50 +50 Td (SSN: 123-45-6789) Tj ET\n0 0 0 rg +45 +45 +150 +20 re f\nendstream endobj\n%%EOF\n',
+      'latin1'
+    );
+    assert.equal(auditPdfBuffer(plusSignedPdf).risk_level, 'high');
+
+    const poly80Verts = Array.from({ length: 70 }, (_, k) => `48 ${45 + (k % 20)} l`).join(' ');
+    const pillPolyPdf = Buffer.from(
+      `%PDF-1.7\n1 0 obj << /Length 900 >> stream\nBT /F1 12 Tf 120 52 Td (SSN: 123-45-6789) Tj ET\n0 0 0 rg 52 45 m ${poly80Verts} 220 65 l 220 45 l h f\nendstream endobj\n%%EOF\n`,
+      'latin1'
+    );
+    assert.equal(auditPdfBuffer(pillPolyPdf).risk_level, 'high');
+
+    const defaultBlackPdf = Buffer.from(
+      '%PDF-1.7\n1 0 obj << /Length 95 >> stream\nBT /F1 12 Tf 50 50 Td (SSN: 123-45-6789) Tj ET\n45 45 150 20 re f\nendstream endobj\n%%EOF\n',
+      'latin1'
+    );
+    assert.equal(auditPdfBuffer(defaultBlackPdf).risk_level, 'high');
+
+    const csResetPdf = Buffer.from(
+      '%PDF-1.7\n1 0 obj << /Length 120 >> stream\n1 1 1 rg BT /F1 12 Tf 50 50 Td (SSN: 123-45-6789) Tj ET\n/DeviceGray cs 45 45 150 20 re f\nendstream endobj\n%%EOF\n',
+      'latin1'
+    );
+    assert.equal(auditPdfBuffer(csResetPdf).risk_level, 'high');
+
+    // 9. Array-of-dict `[ << /P (Section 2 > 1 [Draft) >> ]`, TL outside/across BT..ET + q/Q, and 30-digit zero-padded numbers
+    const arrayDictPdf = Buffer.from(
+      '%PDF-1.4\n2 0 obj\n[ 0 << /P (Section 2 > 1 [Draft) >> ]\nendobj\n3 0 obj\n<< /Length 85 >>\nstream\nBT 72 700 Td (SSN: 123-45-6789) Tj ET\n0 0 0 rg 70 695 120 18 re f\nendstream\nendobj\n%%EOF\n',
+      'latin1'
+    );
+    assert.equal(auditPdfBuffer(arrayDictPdf).risk_level, 'high');
+
+    const tlBeforeBtPdf = Buffer.from(
+      '%PDF-1.4\n1 0 obj << /Length 125 >> stream\n14 TL\nBT 72 700 Td (Public Header) Tj T* T* T* (SSN: 123-45-6789) Tj ET\n0 0 0 rg 70 652 120 14 re f\nendstream endobj\n%%EOF\n',
+      'latin1'
+    );
+    assert.equal(auditPdfBuffer(tlBeforeBtPdf).risk_level, 'high');
+
+    const tlAcrossBtPdf = Buffer.from(
+      '%PDF-1.4\n1 0 obj << /Length 165 >> stream\nBT 14 TL 72 760 Td (Title) Tj ET\nq 99 TL Q\nBT 72 700 Td (Line 1) Tj T* T* T* (SSN: 123-45-6789) Tj ET\n0 0 0 rg 70 652 120 14 re f\nendstream endobj\n%%EOF\n',
+      'latin1'
+    );
+    assert.equal(auditPdfBuffer(tlAcrossBtPdf).risk_level, 'high');
+
+    const zeroPadNumPdf = Buffer.from(
+      '%PDF-1.4\n1 0 obj << /Length 140 >> stream\nBT 72 700 Td (SSN: 123-45-6789) Tj ET\n0 0 0 rg 000000000000000000000000000070 695 120 18 re f\nendstream endobj\n%%EOF\n',
+      'latin1'
+    );
+    assert.equal(auditPdfBuffer(zeroPadNumPdf).risk_level, 'high');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

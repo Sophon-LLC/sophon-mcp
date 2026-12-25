@@ -119,6 +119,222 @@ class TestSophonPdfAuditPython(unittest.TestCase):
         self.assertEqual(mod.audit_pdf_bytes_stdlib(white_pdf)["risk_level"], "clean")
         self.assertEqual(mod.audit_pdf_bytes_stdlib(cmyk_pdf)["risk_level"], "high")
 
+    def test_v108_hex_text_objstm_utf16be_and_fail_closed_cli(self):
+        import time
+        import zlib as _zlib
+
+        # 1. Hex-encoded text under dark rectangle -> high
+        hex_pdf = (
+            b"%PDF-1.7\n1 0 obj << /Length 80 >> stream\n"
+            b"BT /F1 12 Tf 72 700 Td [<00360037> -20 <0038>] TJ ET\n"
+            b"0 0 0 rg 68 694 240 20 re f\nendstream endobj\n%%EOF\n"
+        )
+        rep_hex = audit_pdf_bytes_stdlib(hex_pdf)
+        self.assertEqual(rep_hex["risk_level"], "high")
+        self.assertTrue(rep_hex["signals"]["possible_overlay_redaction_risk"])
+
+        # 2. Compressed /ObjStm with hex UTF-16BE /Author -> medium
+        obj_payload = _zlib.compress(b"10 0 << /Author <FEFF004A0061006E0065> >>")
+        objstm_pdf = (
+            b"%PDF-1.5\n1 0 obj << /Type /ObjStm /Filter /FlateDecode /Length "
+            + str(len(obj_payload)).encode()
+            + b" >>\nstream\n"
+            + obj_payload
+            + b"\nendstream\nendobj\n%%EOF\n"
+        )
+        rep_obj = audit_pdf_bytes_stdlib(objstm_pdf)
+        self.assertEqual(rep_obj["risk_level"], "medium")
+        self.assertEqual(rep_obj["signals"]["info_metadata"].get("Author"), "Jane")
+
+        # 3. Linear O(N) ReDoS protection (< 2s on ~1-4.9 MB hostile payloads)
+        for payload in (
+            b"%PDF-1.4\n" + b"BT " * 200_000 + b"\n%%EOF\n",
+            b"%PDF-1.4\n" + b"BT < ET\n" * 200_000 + b"%%EOF\n",
+            b"%PDF-1.4\n" + b"<< /Length 2500000 >>\nstream\nendstream\n" * 40_000 + b"endstrea" * 200_000 + b"\n%%EOF\n",
+        ):
+            t0 = time.monotonic()
+            rep = audit_pdf_bytes_stdlib(payload)
+            self.assertEqual(rep["risk_level"], "clean")
+            self.assertLess(time.monotonic() - t0, 2.0)
+
+        # 4. Fail-closed CLI exit 2 on missing path, non-PDF, corrupt .pdf, empty dir without --allow-empty
+        with tempfile.TemporaryDirectory() as td:
+            td_p = pathlib.Path(td)
+            empty_dir = td_p / "empty"
+            empty_dir.mkdir()
+            txt_p = td_p / "notes.txt"
+            txt_p.write_text("hello", encoding="utf-8")
+            fake_pdf = td_p / "fake.pdf"
+            fake_pdf.write_text("<html>not a pdf</html>", encoding="utf-8")
+
+            self.assertEqual(main([str(td_p / "missing.pdf")]), 2)
+            self.assertEqual(main([str(txt_p)]), 2)
+            self.assertEqual(main([str(fake_pdf)]), 2)
+            self.assertEqual(main([str(empty_dir)]), 2)
+            self.assertEqual(main(["--allow-empty", str(empty_dir)]), 0)
+
+    def test_v108_parity_stream_space_stateful_fill_utf16_surrogates_and_cli_fail_closed(self):
+        import os
+        import zlib as _zlib
+
+        # 1. Trailing space after `stream` (`stream \n`) must still inflate /FlateDecode
+        inner = b"BT /F1 12 Tf 14 16 Td (CANARY-TRAIL-SPACE) Tj ET\n0 0 0 rg 10 10 180 20 re f\n"
+        comp = _zlib.compress(inner)
+        trail_pdf = (
+            b"%PDF-1.7\n1 0 obj << /Filter /FlateDecode /Length "
+            + str(len(comp)).encode()
+            + b" >>\nstream \n"
+            + comp
+            + b"\nendstream\nendobj\n%%EOF\n"
+        )
+        rep_t = audit_pdf_bytes_stdlib(trail_pdf, canary="CANARY-TRAIL-SPACE")
+        self.assertEqual(rep_t["risk_level"], "high")
+        self.assertTrue(rep_t["signals"]["canary_found_in_bytes"])
+        self.assertTrue(rep_t["signals"]["possible_overlay_redaction_risk"])
+
+        # 2. Stateful `0 0 0 rg` across table rule + `1 w /GS0 gs` catches black redaction rect
+        stateful_pdf = (
+            b"%PDF-1.7\n1 0 obj << /Length 120 >> stream\n"
+            b"BT /F1 12 Tf 14 16 Td (SECRET) Tj ET\n0 0 0 rg\n10 700 400 1 re f\n1 w /GS0 gs\n10 10 100 20 re f\n"
+            b"endstream endobj\n%%EOF\n"
+        )
+        self.assertEqual(audit_pdf_bytes_stdlib(stateful_pdf)["risk_level"], "high")
+
+        # 3. Hex whitespace `<20> Tj` does NOT false-positive
+        hex_space_pdf = (
+            b"%PDF-1.7\n1 0 obj << /Length 80 >> stream\n"
+            b"BT /F1 12 Tf 14 16 Td <20> Tj ET\n0 0 0 rg 10 10 100 20 re f\nendstream endobj\n%%EOF\n"
+        )
+        self.assertEqual(audit_pdf_bytes_stdlib(hex_space_pdf)["risk_level"], "clean")
+
+        # 4. UTF-16BE surrogate pair (🔒 Report) & lone surrogate stay valid UTF-8
+        surr_pdf = b"%PDF-1.7\n1 0 obj << /Title <FEFFD83DDD120020005200650070006F00720074> /Author <FEFFD83D0041> /Contents <FEFF004E006F00740065> >> endobj\n%%EOF\n"
+        rep_s = audit_pdf_bytes_stdlib(surr_pdf)
+        self.assertEqual(rep_s["signals"]["info_metadata"].get("Title"), "\U0001f512 Report")
+        self.assertEqual(rep_s["signals"]["annotation_contents_count"], 1)
+        json.dumps(rep_s, ensure_ascii=False).encode("utf-8")
+
+        # 5. Compact /Subtype/XML, /OCProperties, /CropBox+/MediaBox parity with Node
+        self.assertEqual(audit_pdf_bytes_stdlib(b"%PDF-1.7\n1 0 obj << /Type/Metadata/Subtype/XML >> endobj\n%%EOF\n")["risk_level"], "medium")
+        self.assertEqual(audit_pdf_bytes_stdlib(b"%PDF-1.7\n1 0 obj << /OCProperties << >> >> endobj\n%%EOF\n")["risk_level"], "low")
+        self.assertEqual(audit_pdf_bytes_stdlib(b"%PDF-1.7\n1 0 obj << /MediaBox [0 0 612 792] /CropBox [0 0 500 700] >> endobj\n%%EOF\n")["risk_level"], "low")
+
+        # 6. CLI fail-closed: -h/--help paired with target, uppercase .PDF, unreadable subdir, order-independent highest_risk, `failed` JSON key
+        with tempfile.TemporaryDirectory() as td:
+            td_p = pathlib.Path(td)
+            upper_leak = td_p / "LEAK.PDF"
+            upper_leak.write_bytes(LEAKY_PDF)
+            self.assertEqual(main([str(upper_leak), "--help"]), 2)
+            self.assertEqual(main(["-h", str(upper_leak)]), 2)
+            self.assertEqual(main(["--help"]), 0)
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc_up = main(["--json", str(td_p)])
+            self.assertEqual(rc_up, 1)
+            payload = json.loads(buf.getvalue())
+            self.assertEqual(payload["checked_count"], 1)
+            self.assertTrue(payload["results"][0]["failed"])
+
+            # Order-independent highest_risk when mixing invalid + high PDFs
+            bad_pdf = td_p / "00_bad.pdf"
+            bad_pdf.write_text("not pdf", encoding="utf-8")
+            buf2 = io.StringIO()
+            with redirect_stdout(buf2):
+                rc_mix = main(["--json", str(bad_pdf), str(upper_leak)])
+            self.assertEqual(rc_mix, 2)
+            self.assertEqual(json.loads(buf2.getvalue())["highest_risk"], "high")
+
+            # Unreadable subdir fails closed (exit 2)
+            locked = td_p / "locked"
+            locked.mkdir()
+            (locked / "hidden.pdf").write_bytes(LEAKY_PDF)
+            os.chmod(locked, 0o000)
+            try:
+                if os.geteuid() != 0:
+                    self.assertEqual(main(["--allow-empty", str(td_p)]), 2)
+            finally:
+                os.chmod(locked, 0o700)
+
+        # 7. Unified CTM-aware text/graphics parity + truncated Flate EOF + /Filter\b word boundary
+        for label, pdf_bytes in (
+            (
+                "skia-cm",
+                b"%PDF-1.7\n1 0 obj << /Length 120 >> stream\n0.24 0 0 0.24 0 0 cm\nBT /F1 50 Tf 300 2916 Td (SSN: 123-45-6789) Tj ET\n0 0 0 rg 280 2890 600 80 re f\nendstream endobj\n%%EOF\n",
+            ),
+            (
+                "cairo-flip",
+                b"%PDF-1.7\n1 0 obj << /Length 120 >> stream\n1 0 0 -1 0 792 cm\nBT /F1 12 Tf 1 0 0 -1 72 100 Tm (SSN: 123-45-6789) Tj ET\n0 0 0 rg 68 88 200 20 re f\nendstream endobj\n%%EOF\n",
+            ),
+            (
+                "ctm-text",
+                b"%PDF-1.7\n1 0 obj << /Length 120 >> stream\nq 1 0 0 1 72 700 cm BT /F1 12 Tf 0 0 Td (SSN: 123-45-6789) Tj ET Q\n0 0 0 rg 68 694 200 20 re f\nendstream endobj\n%%EOF\n",
+            ),
+            (
+                "embedded-et",
+                b"%PDF-1.7\n1 0 obj << /Length 130 >> stream\nBT /F1 12 Tf 72 750 Td (Meeting: 3:00 PM ET) Tj 0 -50 Td (SSN: 123-45-6789) Tj ET\n0 0 0 rg 68 694 200 20 re f\nendstream endobj\n%%EOF\n",
+            ),
+            (
+                "plus-signed",
+                b"%PDF-1.7\n1 0 obj << /Length 110 >> stream\nBT /F1 12 Tf +50 +50 Td (SSN: 123-45-6789) Tj ET\n0 0 0 rg +45 +45 +150 +20 re f\nendstream endobj\n%%EOF\n",
+            ),
+            (
+                "pill-80-verts",
+                b"%PDF-1.7\n1 0 obj << /Length 900 >> stream\nBT /F1 12 Tf 120 52 Td (SSN: 123-45-6789) Tj ET\n0 0 0 rg 52 45 m "
+                + b" ".join(f"48 {45 + (k % 20)} l".encode() for k in range(70))
+                + b" 220 65 l 220 45 l h f\nendstream endobj\n%%EOF\n",
+            ),
+            (
+                "default-black",
+                b"%PDF-1.7\n1 0 obj << /Length 95 >> stream\nBT /F1 12 Tf 50 50 Td (SSN: 123-45-6789) Tj ET\n45 45 150 20 re f\nendstream endobj\n%%EOF\n",
+            ),
+            (
+                "devicegray-cs-reset",
+                b"%PDF-1.7\n1 0 obj << /Length 120 >> stream\n1 1 1 rg BT /F1 12 Tf 50 50 Td (SSN: 123-45-6789) Tj ET\n/DeviceGray cs 45 45 150 20 re f\nendstream endobj\n%%EOF\n",
+            ),
+            (
+                "array-of-dict-lex",
+                b"%PDF-1.4\n2 0 obj\n[ 0 << /P (Section 2 > 1 [Draft) >> ]\nendobj\n3 0 obj\n<< /Length 85 >>\nstream\nBT 72 700 Td (SSN: 123-45-6789) Tj ET\n0 0 0 rg 70 695 120 18 re f\nendstream\nendobj\n%%EOF\n",
+            ),
+            (
+                "tl-before-bt",
+                b"%PDF-1.4\n1 0 obj << /Length 125 >> stream\n14 TL\nBT 72 700 Td (Public Header) Tj T* T* T* (SSN: 123-45-6789) Tj ET\n0 0 0 rg 70 652 120 14 re f\nendstream endobj\n%%EOF\n",
+            ),
+            (
+                "tl-across-bt-qq",
+                b"%PDF-1.4\n1 0 obj << /Length 165 >> stream\nBT 14 TL 72 760 Td (Title) Tj ET\nq 99 TL Q\nBT 72 700 Td (Line 1) Tj T* T* T* (SSN: 123-45-6789) Tj ET\n0 0 0 rg 70 652 120 14 re f\nendstream endobj\n%%EOF\n",
+            ),
+            (
+                "zero-padded-num",
+                b"%PDF-1.4\n1 0 obj << /Length 140 >> stream\nBT 72 700 Td (SSN: 123-45-6789) Tj ET\n0 0 0 rg 000000000000000000000000000070 695 120 18 re f\nendstream endobj\n%%EOF\n",
+            ),
+        ):
+            self.assertEqual(audit_pdf_bytes_stdlib(pdf_bytes)["risk_level"], "high", f"Failed {label}")
+
+        # Truncated zlib & raw-deflate /FlateDecode streams with endstream must NOT fail open
+        trunc_zlib = _zlib.compress(b"BT /F1 12 Tf 10 10 Td (SECRET) Tj ET\n0 0 0 rg 5 5 100 20 re f\n")[:10]
+        trunc_pdf = (
+            b"%PDF-1.7\n1 0 obj << /Filter /FlateDecode /Length "
+            + str(len(trunc_zlib)).encode()
+            + b" >>\nstream\n"
+            + trunc_zlib
+            + b"\nendstream\nendobj\n%%EOF\n"
+        )
+        rep_trunc = audit_pdf_bytes_stdlib(trunc_pdf)
+        self.assertEqual(rep_trunc["risk_level"], "low")
+        self.assertEqual(rep_trunc["signals"]["flate_streams_decompressed"], 0)
+        self.assertEqual(rep_trunc["signals"]["uninspected_streams"], 1)
+
+        # /FilterCustom key must NOT match /Filter\b
+        custom_filter_pdf = b"%PDF-1.7\n1 0 obj << /FilterCustom /Foo /Length 12 >>\nstream\nhello world!\nendstream\nendobj\n%%EOF\n"
+        rep_cf = audit_pdf_bytes_stdlib(custom_filter_pdf)
+        self.assertEqual(rep_cf["risk_level"], "clean")
+        self.assertEqual(rep_cf["signals"]["uninspected_streams"], 0)
+
+        # filter_safe_pdfs fails closed on nonexistent root
+        with self.assertRaises(FileNotFoundError):
+            filter_safe_pdfs("/nonexistent/sophon_test_dir_12345")
+
 
 if __name__ == "__main__":
     unittest.main()

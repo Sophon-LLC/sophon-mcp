@@ -2,219 +2,860 @@
 title: Sophon Offline PDF Redaction & Metadata Auditor
 author: Sophon LLC
 author_url: https://github.com/Sophon-LLC/sophon-mcp
-version: 1.0.0
+version: 1.0.8
 license: MIT
-description: Zero-dependency offline PDF static auditor for Open WebUI. Detects fake black-box overlay redactions, residual /Info and XMP metadata, and multiple %%EOF incremental updates before sharing or RAG ingestion.
+description: Zero-dependency offline O(N) PDF static auditor (Python stdlib). Detects fake black-box overlay redactions (unified CTM-aware literal & hex Tj/TJ and stateful graphics fill colors), residual /Info (including PDF 1.5+ /ObjStm & hex UTF-16BE) and XMP metadata, unflattened annotations, /OCProperties, /CropBox+/MediaBox, and multiple %%EOF incremental updates before sharing or RAG ingestion.
 """
 
-import base64
-import json
+from __future__ import annotations
+
+import math
+import os
+import pathlib
 import re
 import zlib
 from typing import Optional
 
 INFO_KEYS = ("Author", "Creator", "Producer", "Title", "Subject", "Keywords", "CreationDate", "ModDate")
+SKIP_DIRS = frozenset({".git", "node_modules", ".venv", "venv", "dist", "build", ".next"})
 MAX_PDF_BYTES = 5 * 1024 * 1024
 MAX_FLATE_STREAMS = 64
 MAX_INFLATED_PER_STREAM = 2 * 1024 * 1024
+MAX_TOTAL_INFLATED = 8 * 1024 * 1024
+MAX_SPANS_TOTAL = 25000
+MAX_RECTS_TOTAL = 10000
+MAX_GRID_INSERTIONS = 100000
+MAX_LARGE_RECTS = 256
+MAX_OVERLAP_CHECKS = 200000
+
+SUBTYPE_RE = re.compile(r"/Subtype[ \t\r\n]{0,16}/(Square|Redact|Highlight|Ink)\b")
+RECT_FIELD_RE = re.compile(
+    r"/Rect[ \t\r\n]{0,16}\[[ \t\r\n]{0,16}([+\-\d.]{1,24})[ \t\r\n]{1,16}([+\-\d.]{1,24})[ \t\r\n]{1,16}([+\-\d.]{1,24})[ \t\r\n]{1,16}([+\-\d.]{1,24})[ \t\r\n]{0,16}\]"
+)
+IC_FIELD_RE = re.compile(
+    r"/(?:IC|C)[ \t\r\n]{0,16}\[[ \t\r\n]{0,16}([+\-\d.]{1,24})(?:[ \t\r\n]{1,16}([+\-\d.]{1,24})[ \t\r\n]{1,16}([+\-\d.]{1,24}))?[ \t\r\n]{0,16}\]"
+)
+LENGTH_RE = re.compile(r"/Length[ \t\r\n]{1,16}(\d{1,12})\b(?![ \t\r\n]{1,16}\d{1,12}[ \t\r\n]{1,16}R)")
+FILTER_KEY_RE = re.compile(r"/Filter\b")
+OTHER_FILTER_RE = re.compile(
+    r"/(ASCII85Decode|ASCIIHexDecode|LZWDecode|RunLengthDecode|CCITTFaxDecode|JBIG2Decode|DCTDecode|JPXDecode|Crypt)\b"
+)
+XMP_RE = re.compile(r"<x:xmpmeta\b|/Subtype[ \t\r\n]{0,16}/XML\b", re.I)
+NUM_TOKEN_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$")
+REDACTED_RE = re.compile(r"^\[?\s*REDACTED\s*\]?$", re.I)
+DARK_RESET_CS = frozenset({"/DeviceGray", "/DeviceRGB", "/DeviceCMYK", "/CalGray", "/CalRGB", "/G", "/RGB", "/CMYK"})
+
+_PDF_WS = frozenset(" \t\r\n\f\x00")
+_PDF_DELIM = _PDF_WS | frozenset("()<>[]{}/%")
+_HEX_CHARS = frozenset("0123456789abcdefABCDEF")
 
 
-DARK_COLOR_RE = (
-    r"(?:0(?:\.0+)?\s+g|0(?:\.0+)?\s+0(?:\.0+)?\s+0(?:\.0+)?\s+rg|"
-    r"0(?:\.0+)?\s+0(?:\.0+)?\s+0(?:\.0+)?\s+1(?:\.0+)?\s+k)"
-)
-RECT_RE = re.compile(
-    r"(?:^|[\s\r\n])"
-    + DARK_COLOR_RE
-    + r"(?:[\s\r\n]+(?:q[\s\r\n]+)?([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+cm)?"
-    + r"[\s\r\n]+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+re\s+(?:f\*?|B\*?)\b",
-    re.MULTILINE,
-)
-POLY_RE = re.compile(
-    r"(?:^|[\s\r\n])"
-    + DARK_COLOR_RE
-    + r"[\s\r\n]+([-\d.]+)\s+([-\d.]+)\s+m\s+([-\d.]+)\s+([-\d.]+)\s+l\s+([-\d.]+)\s+([-\d.]+)\s+l\s+([-\d.]+)\s+([-\d.]+)\s+l\s+h\s+(?:f\*?|B\*?)\b",
-    re.MULTILINE,
-)
-TEXT_OP_RE = re.compile(
-    r"([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+Tm\b|"
-    r"([-\d.]+)\s+([-\d.]+)\s+T[dD]\b|"
-    r"\[((?:[^\]\\]|\\.)*)\]\s*TJ\b|"
-    r"\(((?:[^)\\]|\\.)*)\)\s*Tj\b"
-)
+def _safe_float(val: str) -> Optional[float]:
+    try:
+        f = float(val)
+        return f if math.isfinite(f) else None
+    except ValueError:
+        return None
 
 
-def _decode_pdf_literals(fragment: str) -> str:
-    parts = []
+def _inspect_pdf_streams(raw_bytes: bytes, latin1: str) -> tuple[list[str], str, int, int]:
+    """Single-pass O(N) forward PDF stream scanner with ISO 32000-1 O(1) /Length probe."""
+    decoded_parts: list[str] = []
+    filtered_ranges: list[tuple[int, int]] = []
+    flate_decompressed = 0
+    uninspected_streams = 0
+    total_inflated = 0
+
+    n = len(latin1)
     i = 0
-    n = len(fragment)
+    dict_depth = 0
+    current_dict_start = -1
+    last_dict: Optional[str] = None
+
     while i < n:
-        if fragment[i] == "(":
+        ch = latin1[i]
+        if ch in _PDF_WS:
+            i += 1
+            continue
+        if ch == "%":
+            i += 1
+            while i < n and latin1[i] not in ("\n", "\r"):
+                i += 1
+            continue
+        if ch == "(":
             depth = 1
-            buf = []
             i += 1
             while i < n and depth > 0:
-                ch = fragment[i]
-                if ch == "\\" and i + 1 < n:
-                    nxt = fragment[i + 1]
-                    buf.append({"n": "\n", "r": "\r", "t": "\t"}.get(nxt, nxt))
+                sc = latin1[i]
+                if sc == "\\":
                     i += 2
                     continue
-                if ch == "(":
+                if sc == "(":
                     depth += 1
-                elif ch == ")":
+                elif sc == ")":
                     depth -= 1
-                    if depth == 0:
-                        i += 1
-                        break
-                buf.append(ch)
                 i += 1
-            cleaned = "".join(c for c in "".join(buf) if c in "\n\t" or 32 <= ord(c) <= 126).strip()
-            if cleaned:
-                parts.append(cleaned)
-        else:
+            if dict_depth == 0:
+                last_dict = None
+            continue
+        if ch == "<" and i + 1 < n and latin1[i + 1] == "<":
+            if dict_depth == 0:
+                current_dict_start = i
+                last_dict = None
+            dict_depth += 1
+            i += 2
+            continue
+        if ch == ">" and i + 1 < n and latin1[i + 1] == ">":
+            if dict_depth > 0:
+                dict_depth -= 1
+                if dict_depth == 0 and current_dict_start != -1:
+                    last_dict = latin1[current_dict_start : i + 2]
+                    current_dict_start = -1
+            i += 2
+            continue
+        if ch == "<":
+            close = latin1.find(">", i + 1)
+            i = (close + 1) if close != -1 else n
+            if dict_depth == 0:
+                last_dict = None
+            continue
+        if (
+            dict_depth == 0
+            and latin1.startswith("stream", i)
+            and (i == 0 or latin1[i - 1] in _PDF_DELIM)
+        ):
+            after_kw = i + 6
+            trail_cap = min(n, after_kw + 64)
+            while after_kw < trail_cap and latin1[after_kw] in (" ", "\t"):
+                after_kw += 1
+            data_start = -1
+            if after_kw + 1 < n and latin1[after_kw] == "\r" and latin1[after_kw + 1] == "\n":
+                data_start = after_kw + 2
+            elif after_kw < n and latin1[after_kw] in ("\n", "\r"):
+                data_start = after_kw + 1
+            if data_start != -1:
+                dict_str = last_dict
+                last_dict = None
+                end_idx = -1
+                declared_len = -1
+                if dict_str:
+                    lm = LENGTH_RE.search(dict_str)
+                    if lm:
+                        parsed = int(lm.group(1))
+                        if 0 <= parsed and data_start + parsed <= n:
+                            ws = data_start + parsed
+                            ws_cap = min(n, ws + 32)
+                            while ws < ws_cap and latin1[ws] in _PDF_WS:
+                                ws += 1
+                            if latin1.startswith("endstream", ws):
+                                declared_len = parsed
+                                end_idx = ws
+                if end_idx == -1:
+                    end_idx = latin1.find("endstream", data_start)
+                if end_idx == -1:
+                    if dict_str is None or FILTER_KEY_RE.search(dict_str):
+                        uninspected_streams += 1
+                    break
+                i = end_idx + 9
+
+                if dict_str is None:
+                    uninspected_streams += 1
+                    continue
+                if not FILTER_KEY_RE.search(dict_str):
+                    continue
+                filtered_ranges.append((data_start, end_idx))
+                flate_count = len(re.findall(r"/FlateDecode\b", dict_str))
+                has_other = bool(OTHER_FILTER_RE.search(dict_str))
+                if (
+                    flate_count != 1
+                    or has_other
+                    or flate_decompressed >= MAX_FLATE_STREAMS
+                    or total_inflated >= MAX_TOTAL_INFLATED
+                ):
+                    uninspected_streams += 1
+                    continue
+
+                data_end = (data_start + declared_len) if (declared_len >= 0 and data_start + declared_len <= end_idx) else end_idx
+                if declared_len < 0:
+                    if data_end > data_start and raw_bytes[data_end - 1] == 0x0A:
+                        data_end -= 1
+                    if data_end > data_start and raw_bytes[data_end - 1] == 0x0D:
+                        data_end -= 1
+                if data_end <= data_start:
+                    continue
+
+                chunk = raw_bytes[data_start:data_end]
+                budget = min(MAX_INFLATED_PER_STREAM, MAX_TOTAL_INFLATED - total_inflated)
+                inflated = None
+                for wbits in (zlib.MAX_WBITS, -zlib.MAX_WBITS):
+                    try:
+                        dobj = zlib.decompressobj(wbits)
+                        out = dobj.decompress(chunk, budget + 1)
+                        if len(out) <= budget:
+                            out += dobj.flush(max(1, budget - len(out) + 1))
+                        if dobj.eof and not dobj.unconsumed_tail and len(out) <= budget:
+                            inflated = out
+                            break
+                    except zlib.error:
+                        continue
+                if inflated is not None:
+                    flate_decompressed += 1
+                    total_inflated += len(inflated)
+                    decoded_parts.append(inflated.decode("latin-1", errors="ignore"))
+                else:
+                    uninspected_streams += 1
+                continue
+        if dict_depth == 0:
+            last_dict = None
+        i += 1
+
+    if filtered_ranges:
+        chunks: list[str] = []
+        pos = 0
+        for rs, re_idx in filtered_ranges:
+            if rs > pos:
+                chunks.append(latin1[pos:rs])
+            chunks.append("\n")
+            pos = re_idx
+        if pos < len(latin1):
+            chunks.append(latin1[pos:])
+        stripped_latin1 = "".join(chunks)
+    else:
+        stripped_latin1 = latin1
+
+    return decoded_parts, stripped_latin1, flate_decompressed, uninspected_streams
+
+
+def _decode_hex_token(raw_hex: str) -> str:
+    clean = "".join(c for c in raw_hex if c in _HEX_CHARS)
+    if not clean:
+        return ""
+    if 2 <= len(clean) <= 512 and len(clean) % 2 == 0:
+        try:
+            b = bytes.fromhex(clean)
+            if all(0x20 <= x <= 0x7E for x in b):
+                return b.decode("ascii").strip()
+        except ValueError:
+            pass
+    return "<hex>"
+
+
+def _decode_hex_metadata(raw_hex: str) -> str:
+    clean = "".join(c for c in raw_hex if c in _HEX_CHARS)
+    if not clean:
+        return ""
+    if len(clean) % 2 == 1:
+        clean += "0"
+    try:
+        b = bytes.fromhex(clean)
+    except ValueError:
+        return ""
+    if len(b) >= 2 and b[0] == 0xFE and b[1] == 0xFF:
+        even_end = len(b) - (len(b) % 2)
+        decoded = b[2:even_end].decode("utf-16-be", errors="replace")
+        return "".join(c for c in decoded if ord(c) >= 0x20 and ord(c) != 0x7F).strip()
+    return "".join(c for c in b.decode("latin-1", errors="ignore") if 32 <= ord(c) <= 126).strip()
+
+
+def _scan_literal_string(s: str, start: int, end: int, capture: bool) -> tuple[str, int]:
+    i = start + 1
+    depth = 1
+    buf: list[str] = []
+    while i < end and depth > 0:
+        ch = s[i]
+        if ch == "\\" and i + 1 < end:
+            if capture and len(buf) < 4096:
+                nxt = s[i + 1]
+                buf.append({"n": "\n", "r": "\r", "t": "\t"}.get(nxt, nxt))
+            i += 2
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                i += 1
+                break
+        if capture and len(buf) < 4096:
+            buf.append(ch)
+        i += 1
+    if not capture:
+        return "", i
+    cleaned = "".join(c for c in "".join(buf) if c in "\n\t" or 32 <= ord(c) <= 126).strip()
+    return cleaned, i
+
+
+def _apply_ctm(ctm: tuple[float, float, float, float, float, float], x: float, y: float) -> tuple[float, float]:
+    return (ctm[0] * x + ctm[2] * y + ctm[4], ctm[1] * x + ctm[3] * y + ctm[5])
+
+
+def _concat_ctm(
+    m: tuple[float, float, float, float, float, float] | list[float],
+    c: tuple[float, float, float, float, float, float],
+) -> tuple[float, float, float, float, float, float]:
+    nxt = (
+        m[0] * c[0] + m[1] * c[2],
+        m[0] * c[1] + m[1] * c[3],
+        m[2] * c[0] + m[3] * c[2],
+        m[2] * c[1] + m[3] * c[3],
+        m[4] * c[0] + m[5] * c[2] + c[4],
+        m[4] * c[1] + m[5] * c[3] + c[5],
+    )
+    return nxt if all(math.isfinite(v) for v in nxt) else c
+
+
+def _trailing_nums(op_stack: list[tuple[str, object]], count: int) -> Optional[list[float]]:
+    if len(op_stack) < count:
+        return None
+    out: list[float] = []
+    for item in op_stack[-count:]:
+        if item[0] != "num":
+            return None
+        out.append(float(item[1]))  # type: ignore[arg-type]
+    return out
+
+
+def _all_trailing_nums(op_stack: list[tuple[str, object]]) -> list[float]:
+    out: list[float] = []
+    for item in reversed(op_stack):
+        if item[0] != "num":
+            break
+        out.append(float(item[1]))  # type: ignore[arg-type]
+    out.reverse()
+    return out
+
+
+def _extract_content_spans_and_dark_rects(
+    stream_content: str, state: dict
+) -> tuple[list[tuple[str, float, float]], list[tuple[float, float, float, float]]]:
+    """Unified single-pass O(N) CTM-aware PDF content-stream scanner matching Node."""
+    spans: list[tuple[str, float, float]] = []
+    rects: list[tuple[float, float, float, float]] = []
+    n = len(stream_content)
+    i = 0
+    dict_depth = 0
+    dark_fill = True  # ISO 32000-1 §8.4.1 Table 52 default DeviceGray 0.0 (black)
+    ctm: tuple[float, float, float, float, float, float] = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    gs_stack: list[tuple[bool, tuple[float, float, float, float, float, float], float]] = []
+    in_text = False
+    tm: tuple[float, float, float, float, float, float] = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    tlm: tuple[float, float, float, float, float, float] = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    tl = 0.0
+    op_stack: list[tuple[str, object]] = []
+    pending_paths: list[list[float]] = []  # [count, x1, y1, x2, y2]
+    current_bbox: Optional[list[float]] = None
+
+    def push_op(item: tuple[str, object]) -> None:
+        if len(op_stack) >= 16:
+            op_stack.pop(0)
+        op_stack.append(item)
+
+    def emit_span(text: str) -> None:
+        if not text:
+            return
+        px, py = _apply_ctm(ctm, tm[4], tm[5])
+        if not (math.isfinite(px) and math.isfinite(py)):
+            return
+        if state["total_spans"] >= MAX_SPANS_TOTAL:
+            state["hit_cap"] = True
+            return
+        state["total_spans"] += 1
+        spans.append((text, px, py))
+
+    while i < n:
+        ch = stream_content[i]
+        if ch in _PDF_WS:
             i += 1
-    return "".join(parts)
-
-
-def _extract_positioned_spans(stream_content: str) -> list[tuple[str, float, float]]:
-    spans = []
-    for bm in re.finditer(r"\bBT\b([\s\S]*?)\bET\b", stream_content):
-        tx, ty = 0.0, 0.0
-        for om in TEXT_OP_RE.finditer(bm.group(1)):
-            if om.group(5) is not None:
-                tx, ty = float(om.group(5)), float(om.group(6))
-            elif om.group(7) is not None:
-                tx += float(om.group(7))
-                ty += float(om.group(8))
-            elif om.group(9) is not None:
-                txt = _decode_pdf_literals(om.group(9))
-                if txt:
-                    spans.append((txt, tx, ty))
-            elif om.group(10) is not None:
-                txt = _decode_pdf_literals("(" + om.group(10) + ")")
-                if txt:
-                    spans.append((txt, tx, ty))
-    return spans
-
-
-def _extract_dark_rects(stream_content: str) -> list[tuple[float, float, float, float]]:
-    rects = []
-    for m in RECT_RE.finditer(stream_content):
-        tx = float(m.group(5)) if m.group(5) is not None else 0.0
-        ty = float(m.group(6)) if m.group(6) is not None else 0.0
-        x, y, w, h = float(m.group(7)) + tx, float(m.group(8)) + ty, float(m.group(9)), float(m.group(10))
-        if abs(w) < 4.0 or abs(h) < 4.0:
             continue
-        rects.append((min(x, x + w), min(y, y + h), max(x, x + w), max(y, y + h)))
-    for m in POLY_RE.finditer(stream_content):
-        xs = [float(m.group(1)), float(m.group(3)), float(m.group(5)), float(m.group(7))]
-        ys = [float(m.group(2)), float(m.group(4)), float(m.group(6)), float(m.group(8))]
-        x1, x2, y1, y2 = min(xs), max(xs), min(ys), max(ys)
-        if x2 - x1 < 4.0 or y2 - y1 < 4.0:
+        if ch == "%":
+            i += 1
+            while i < n and stream_content[i] not in ("\n", "\r"):
+                i += 1
             continue
-        rects.append((x1, y1, x2, y2))
-    return rects
+        if ch == "(":
+            txt, i = _scan_literal_string(stream_content, i, n, dict_depth == 0 and in_text)
+            if dict_depth == 0:
+                if in_text:
+                    push_op(("str", txt))
+                else:
+                    op_stack.clear()
+            continue
+        if ch == "<" and i + 1 < n and stream_content[i + 1] == "<":
+            dict_depth += 1
+            op_stack.clear()
+            i += 2
+            continue
+        if ch == ">" and i + 1 < n and stream_content[i + 1] == ">":
+            if dict_depth > 0:
+                dict_depth -= 1
+            op_stack.clear()
+            i += 2
+            continue
+        if ch == "<":
+            close = stream_content.find(">", i + 1)
+            if close == -1:
+                i = n
+                break
+            if dict_depth == 0:
+                if in_text:
+                    push_op(("hex", _decode_hex_token(stream_content[i + 1 : close])))
+                else:
+                    op_stack.clear()
+            i = close + 1
+            continue
+        if dict_depth > 0:
+            i += 1
+            continue
+        if ch == "[":
+            i += 1
+            if in_text:
+                parts: list[str] = []
+                total_len = 0
+                arr_depth = 1
+                while i < n and arr_depth > 0:
+                    ac = stream_content[i]
+                    if ac == "(":
+                        txt, i = _scan_literal_string(stream_content, i, n, True)
+                        if txt and total_len < 4096:
+                            parts.append(txt)
+                            total_len += len(txt)
+                    elif (
+                        (ac == "<" and i + 1 < n and stream_content[i + 1] == "<")
+                        or (ac == ">" and i + 1 < n and stream_content[i + 1] == ">")
+                    ):
+                        i += 2
+                    elif ac == "<":
+                        close = stream_content.find(">", i + 1)
+                        if close == -1:
+                            i = n
+                            break
+                        dec = _decode_hex_token(stream_content[i + 1 : close])
+                        if dec and total_len < 4096:
+                            parts.append(dec)
+                            total_len += len(dec)
+                        i = close + 1
+                    elif ac == "%":
+                        i += 1
+                        while i < n and stream_content[i] not in ("\n", "\r"):
+                            i += 1
+                    elif ac == "[":
+                        arr_depth += 1
+                        i += 1
+                    elif ac == "]":
+                        arr_depth -= 1
+                        i += 1
+                    else:
+                        i += 1
+                push_op(("arr", "".join(parts).strip()))
+            else:
+                arr_depth = 1
+                while i < n and arr_depth > 0:
+                    ac = stream_content[i]
+                    if ac == "(":
+                        _, i = _scan_literal_string(stream_content, i, n, False)
+                    elif (
+                        (ac == "<" and i + 1 < n and stream_content[i + 1] == "<")
+                        or (ac == ">" and i + 1 < n and stream_content[i + 1] == ">")
+                    ):
+                        i += 2
+                    elif ac == "<":
+                        close = stream_content.find(">", i + 1)
+                        i = n if close == -1 else close + 1
+                    elif ac == "%":
+                        i += 1
+                        while i < n and stream_content[i] not in ("\n", "\r"):
+                            i += 1
+                    elif ac == "[":
+                        arr_depth += 1
+                        i += 1
+                    elif ac == "]":
+                        arr_depth -= 1
+                        i += 1
+                    else:
+                        i += 1
+                op_stack.clear()
+            continue
+        if ch == "/":
+            start = i
+            i += 1
+            while i < n and stream_content[i] not in _PDF_DELIM:
+                i += 1
+            push_op(("name", stream_content[start:i]))
+            continue
+        if ch in "]{})>":
+            i += 1
+            op_stack.clear()
+            continue
+
+        start = i
+        while i < n and stream_content[i] not in _PDF_DELIM:
+            i += 1
+        tok = stream_content[start:i]
+
+        if len(tok) <= 64 and NUM_TOKEN_RE.match(tok):
+            fv = _safe_float(tok)
+            if fv is not None:
+                push_op(("num", fv))
+            continue
+
+        if tok in ("stream", "endstream", "endobj"):
+            dark_fill = True
+            ctm = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+            gs_stack.clear()
+            in_text = False
+            tm = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+            tlm = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+            tl = 0.0
+            op_stack.clear()
+            pending_paths.clear()
+            current_bbox = None
+        elif tok == "BT":
+            in_text = True
+            tm = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+            tlm = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+            op_stack.clear()
+        elif tok == "ET":
+            in_text = False
+            op_stack.clear()
+        elif in_text and tok == "Tm":
+            vals = _trailing_nums(op_stack, 6)
+            if vals is not None:
+                tm = (vals[0], vals[1], vals[2], vals[3], vals[4], vals[5])
+                tlm = tm
+            op_stack.clear()
+        elif in_text and tok in ("Td", "TD"):
+            vals = _trailing_nums(op_stack, 2)
+            if vals is not None:
+                if tok == "TD":
+                    tl = -vals[1]
+                tlm = _concat_ctm((1.0, 0.0, 0.0, 1.0, vals[0], vals[1]), tlm)
+                tm = tlm
+            op_stack.clear()
+        elif tok == "TL":
+            vals = _trailing_nums(op_stack, 1)
+            if vals is not None:
+                tl = vals[0]
+            op_stack.clear()
+        elif in_text and tok == "T*":
+            tlm = _concat_ctm((1.0, 0.0, 0.0, 1.0, 0.0, -tl), tlm)
+            tm = tlm
+            op_stack.clear()
+        elif in_text and tok == "Tj":
+            if op_stack and op_stack[-1][0] in ("str", "hex") and op_stack[-1][1]:
+                emit_span(str(op_stack[-1][1]))
+            op_stack.clear()
+        elif in_text and tok in ("'", '"'):
+            tlm = _concat_ctm((1.0, 0.0, 0.0, 1.0, 0.0, -tl), tlm)
+            tm = tlm
+            if op_stack and op_stack[-1][0] in ("str", "hex") and op_stack[-1][1]:
+                emit_span(str(op_stack[-1][1]))
+            op_stack.clear()
+        elif in_text and tok == "TJ":
+            if op_stack and op_stack[-1][0] == "arr" and op_stack[-1][1]:
+                emit_span(str(op_stack[-1][1]))
+            op_stack.clear()
+        elif tok == "q":
+            if len(gs_stack) < 64:
+                gs_stack.append((dark_fill, ctm, tl))
+            else:
+                state["hit_cap"] = True
+            op_stack.clear()
+        elif tok == "Q":
+            if gs_stack:
+                dark_fill, ctm, tl = gs_stack.pop()
+            op_stack.clear()
+        elif tok == "cm":
+            vals = _trailing_nums(op_stack, 6)
+            if vals is not None:
+                ctm = _concat_ctm(vals, ctm)
+            op_stack.clear()
+        elif tok == "cs":
+            if op_stack and op_stack[-1][0] == "name":
+                cs_name = str(op_stack[-1][1])
+                if cs_name in DARK_RESET_CS:
+                    dark_fill = True
+                elif cs_name == "/Pattern":
+                    dark_fill = False
+            op_stack.clear()
+        elif tok == "g":
+            vals = _trailing_nums(op_stack, 1)
+            if vals is not None:
+                dark_fill = 0.0 <= vals[0] <= 0.15
+            op_stack.clear()
+        elif tok == "rg":
+            vals = _trailing_nums(op_stack, 3)
+            if vals is not None:
+                dark_fill = (0.0 <= vals[0] <= 0.15) and (0.0 <= vals[1] <= 0.15) and (0.0 <= vals[2] <= 0.15)
+            op_stack.clear()
+        elif tok == "k":
+            vals = _trailing_nums(op_stack, 4)
+            if vals is not None:
+                dark_fill = vals[3] >= 0.85 or (vals[0] >= 0.7 and vals[1] >= 0.7 and vals[2] >= 0.7)
+            op_stack.clear()
+        elif tok in ("sc", "scn"):
+            if op_stack and op_stack[-1][0] == "name":
+                dark_fill = False
+            else:
+                vals = _all_trailing_nums(op_stack)
+                if len(vals) == 1:
+                    dark_fill = 0.0 <= vals[0] <= 0.15
+                elif len(vals) == 3:
+                    dark_fill = (0.0 <= vals[0] <= 0.15) and (0.0 <= vals[1] <= 0.15) and (0.0 <= vals[2] <= 0.15)
+                elif len(vals) >= 4:
+                    c, m, y, k = vals[-4], vals[-3], vals[-2], vals[-1]
+                    dark_fill = k >= 0.85 or (c >= 0.7 and m >= 0.7 and y >= 0.7)
+                else:
+                    dark_fill = False
+            op_stack.clear()
+        elif tok == "re":
+            vals = _trailing_nums(op_stack, 4)
+            if vals is not None:
+                if len(pending_paths) < 256:
+                    rx, ry, rw, rh = vals
+                    pts = [
+                        _apply_ctm(ctm, rx, ry),
+                        _apply_ctm(ctm, rx + rw, ry),
+                        _apply_ctm(ctm, rx, ry + rh),
+                        _apply_ctm(ctm, rx + rw, ry + rh),
+                    ]
+                    xs = [p[0] for p in pts]
+                    ys = [p[1] for p in pts]
+                    if all(math.isfinite(v) for v in xs) and all(math.isfinite(v) for v in ys):
+                        pending_paths.append([4.0, min(xs), min(ys), max(xs), max(ys)])
+                else:
+                    state["hit_cap"] = True
+            current_bbox = None
+            op_stack.clear()
+        elif tok == "m":
+            vals = _trailing_nums(op_stack, 2)
+            if vals is not None:
+                if len(pending_paths) < 256:
+                    px, py = _apply_ctm(ctm, vals[0], vals[1])
+                    if math.isfinite(px) and math.isfinite(py):
+                        current_bbox = [1.0, px, py, px, py]
+                        pending_paths.append(current_bbox)
+                    else:
+                        current_bbox = None
+                else:
+                    current_bbox = None
+                    state["hit_cap"] = True
+            op_stack.clear()
+        elif tok in ("l", "c", "v", "y"):
+            vals = _trailing_nums(op_stack, 2)
+            if current_bbox is not None and vals is not None:
+                px, py = _apply_ctm(ctm, vals[0], vals[1])
+                if math.isfinite(px) and math.isfinite(py):
+                    current_bbox[0] += 1.0
+                    if px < current_bbox[1]:
+                        current_bbox[1] = px
+                    if py < current_bbox[2]:
+                        current_bbox[2] = py
+                    if px > current_bbox[3]:
+                        current_bbox[3] = px
+                    if py > current_bbox[4]:
+                        current_bbox[4] = py
+            op_stack.clear()
+        elif tok == "h":
+            current_bbox = None
+            op_stack.clear()
+        elif tok in ("f", "F", "f*", "B", "B*", "b", "b*"):
+            if dark_fill and pending_paths:
+                for box in pending_paths:
+                    if box[0] < 3.0 or (box[3] - box[1]) < 4.0 or (box[4] - box[2]) < 4.0:
+                        continue
+                    if state["total_rects"] >= MAX_RECTS_TOTAL:
+                        state["hit_cap"] = True
+                        break
+                    state["total_rects"] += 1
+                    rects.append((box[1], box[2], box[3], box[4]))
+            pending_paths.clear()
+            current_bbox = None
+            op_stack.clear()
+        elif tok in ("S", "s", "n"):
+            pending_paths.clear()
+            current_bbox = None
+            op_stack.clear()
+        else:
+            op_stack.clear()
+    return spans, rects
 
 
-def _extract_dark_annot_rects(latin1: str) -> list[tuple[float, float, float, float]]:
-    rects = []
-    for m in re.finditer(r"<<[\s\S]{0,600}?/Subtype\s*/(Square|Redact|Highlight|Ink)[\s\S]{0,600}?>>", latin1):
-        d, subtype = m.group(0), m.group(1)
-        rm = re.search(r"/Rect\s*\[\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*\]", d)
+def _extract_dark_annot_rects(text: str, state: dict) -> list[tuple[float, float, float, float]]:
+    rects: list[tuple[float, float, float, float]] = []
+    n = len(text)
+    for m in SUBTYPE_RE.finditer(text):
+        subtype = m.group(1)
+        win_start = max(0, m.start() - 600)
+        dict_start = text.rfind("<<", win_start, m.start())
+        if dict_start == -1:
+            continue
+        dict_end = text.find(">>", m.end(), min(n, m.end() + 600))
+        if dict_end == -1:
+            continue
+        d = text[dict_start : dict_end + 2]
+        rm = RECT_FIELD_RE.search(d)
         if not rm:
             continue
-        ic = re.search(r"/(?:IC|C)\s*\[\s*([-\d.]+)(?:\s+([-\d.]+)\s+([-\d.]+))?\s*\]", d)
-        is_dark = subtype == "Redact" or (
-            ic is not None
-            and float(ic.group(1)) <= 0.15
-            and (ic.group(2) is None or (float(ic.group(2)) <= 0.15 and float(ic.group(3)) <= 0.15))
-        )
+        coords = [_safe_float(rm.group(k)) for k in (1, 2, 3, 4)]
+        if any(v is None for v in coords):
+            continue
+        ic = IC_FIELD_RE.search(d)
+        is_dark = subtype == "Redact"
+        if not is_dark and ic is not None:
+            c1 = _safe_float(ic.group(1))
+            c2 = _safe_float(ic.group(2)) if ic.group(2) is not None else None
+            c3 = _safe_float(ic.group(3)) if ic.group(3) is not None else None
+            if c1 is not None and c1 <= 0.15 and (ic.group(2) is None or (c2 is not None and c3 is not None and c2 <= 0.15 and c3 <= 0.15)):
+                is_dark = True
         if not is_dark:
             continue
-        x1, x2 = sorted((float(rm.group(1)), float(rm.group(3))))
-        y1, y2 = sorted((float(rm.group(2)), float(rm.group(4))))
+        x1, x2 = sorted((coords[0], coords[2]))  # type: ignore[arg-type]
+        y1, y2 = sorted((coords[1], coords[3]))  # type: ignore[arg-type]
         if x2 - x1 < 4.0 or y2 - y1 < 4.0:
             continue
+        if state["total_rects"] >= MAX_RECTS_TOTAL:
+            state["hit_cap"] = True
+            break
+        state["total_rects"] += 1
         rects.append((x1, y1, x2, y2))
     return rects
 
 
 def _overlaps(sp: tuple[str, float, float], rc: tuple[float, float, float, float]) -> bool:
-    txt, x, y = sp
-    if re.match(r"^\[?\s*REDACTED\s*\]?$", txt.strip(), re.I):
-        return False
+    _, x, y = sp
     x1, y1, x2, y2 = rc
     return (x1 - 8.0) <= x <= (x2 + 4.0) and (y1 - 8.0) <= y <= (y2 + 8.0)
 
 
+def _has_any_overlap(
+    spans: list[tuple[str, float, float]],
+    rects: list[tuple[float, float, float, float]],
+    state: dict,
+) -> bool:
+    if not spans or not rects:
+        return False
+    cell = 64.0
+    grid: dict[tuple[int, int], list[tuple[float, float, float, float]]] = {}
+    large_rects: list[tuple[float, float, float, float]] = []
+    insertions = 0
+
+    for rc in rects:
+        x1, y1, x2, y2 = rc
+        gx1, gx2 = math.floor((x1 - 8.0) / cell), math.floor((x2 + 4.0) / cell)
+        gy1, gy2 = math.floor((y1 - 8.0) / cell), math.floor((y2 + 8.0) / cell)
+        cell_count = (gx2 - gx1 + 1) * (gy2 - gy1 + 1)
+        if cell_count > 32:
+            if len(large_rects) < MAX_LARGE_RECTS:
+                large_rects.append(rc)
+            else:
+                state["hit_cap"] = True
+            continue
+        if insertions + cell_count > MAX_GRID_INSERTIONS:
+            state["hit_cap"] = True
+            break
+        for gx in range(gx1, gx2 + 1):
+            for gy in range(gy1, gy2 + 1):
+                grid.setdefault((gx, gy), []).append(rc)
+                insertions += 1
+
+    checks = 0
+    for sp in spans:
+        if REDACTED_RE.match(sp[0].strip()):
+            continue
+        arr = grid.get((math.floor(sp[1] / cell), math.floor(sp[2] / cell)))
+        if arr:
+            for rc in arr:
+                checks += 1
+                if _overlaps(sp, rc):
+                    return True
+                if checks >= MAX_OVERLAP_CHECKS:
+                    state["hit_cap"] = True
+                    return False
+        for rc in large_rects:
+            checks += 1
+            if _overlaps(sp, rc):
+                return True
+            if checks >= MAX_OVERLAP_CHECKS:
+                state["hit_cap"] = True
+                return False
+    return False
+
+
 def audit_pdf_bytes_stdlib(pdf_bytes: bytes, canary: Optional[str] = None) -> dict:
-    """Pure Python stdlib read-only static PDF redaction & metadata audit."""
+    """Pure Python stdlib O(N) read-only static PDF redaction & metadata audit."""
     if not isinstance(pdf_bytes, (bytes, bytearray)) or len(pdf_bytes) == 0:
-        return {"valid_pdf_header": False, "risk_level": "error", "findings": ["Empty PDF input."]}
+        return {"valid_pdf_header": False, "risk_level": "invalid", "findings": ["Empty PDF input."]}
     if len(pdf_bytes) > MAX_PDF_BYTES:
-        return {"valid_pdf_header": False, "risk_level": "error", "findings": [f"PDF exceeds {MAX_PDF_BYTES} byte cap."]}
-    if not bytes(pdf_bytes[:5]).startswith(b"%PDF-"):
-        return {"valid_pdf_header": False, "risk_level": "error", "findings": ["Missing %PDF- header."]}
+        return {"valid_pdf_header": False, "risk_level": "invalid", "findings": [f"PDF exceeds {MAX_PDF_BYTES} byte cap."]}
+    raw = bytes(pdf_bytes)
+    if not re.search(rb"%PDF-\d+\.\d+", raw[:1024]):
+        return {"valid_pdf_header": False, "risk_level": "invalid", "findings": ["Missing %PDF-x.y header within first 1024 bytes."]}
 
-    latin1 = bytes(pdf_bytes).decode("latin-1", errors="ignore")
-    corpora = [latin1]
-    flate_decompressed = 0
-    uninspected_streams = 0
+    latin1 = raw.decode("latin-1", errors="ignore")
+    decoded_parts, stripped_latin1, flate_decompressed, uninspected_streams = _inspect_pdf_streams(raw, latin1)
+    corpora = [latin1, *decoded_parts]
+    stream_corpora = [stripped_latin1, *decoded_parts]
+    scan_state = {"hit_cap": False, "total_spans": 0, "total_rects": 0}
 
-    for m in re.finditer(r"(<<[\s\S]{0,1024}?>>)\s*stream\r?\n([\s\S]*?)\r?\n?endstream", latin1):
-        dict_str, raw_stream = m.group(1), m.group(2)
-        if "/FlateDecode" in dict_str and flate_decompressed < MAX_FLATE_STREAMS:
-            if re.search(r"/Filter\s*\[", dict_str) and dict_str.count("/") > 2:
-                uninspected_streams += 1
-                continue
-            try:
-                raw_bytes = raw_stream.encode("latin-1", errors="ignore")
-                dobj = zlib.decompressobj()
-                inflated = dobj.decompress(raw_bytes, MAX_INFLATED_PER_STREAM + 1)
-                if len(inflated) <= MAX_INFLATED_PER_STREAM:
-                    corpora.append(inflated.decode("latin-1", errors="ignore"))
-                    flate_decompressed += 1
-                else:
-                    uninspected_streams += 1
-            except zlib.error:
-                uninspected_streams += 1
-        elif "/Filter" in dict_str:
-            uninspected_streams += 1
-
-    eof_count = len(re.findall(r"%%EOF", latin1))
+    eof_count = latin1.count("%%EOF")
     has_incremental = eof_count > 1
     is_encrypted = bool(re.search(r"/Encrypt\b", latin1))
-    has_xmp = ("<x:xmpmeta" in latin1) or ("/Subtype /XML" in latin1)
-    has_acroform = bool(re.search(r"/AcroForm\b", latin1))
-    annot_contents = [m.group(1).strip() for m in re.finditer(r"/Contents\s*\(([^)\r\n]{1,240})\)", latin1) if m.group(1).strip()]
-    annotation_contents_count = len(annot_contents)
-    has_annotations = bool(re.search(r"/Annots\b", latin1)) or annotation_contents_count > 0
+    has_xmp = any(bool(XMP_RE.search(c)) for c in corpora)
+    has_acroform = any(bool(re.search(r"/AcroForm\b", c)) for c in corpora)
+    has_optional_content = any(bool(re.search(r"/OCProperties\b", c)) for c in corpora)
+    has_cropbox = any(bool(re.search(r"/CropBox\b", c)) for c in corpora)
+    has_mediabox = any(bool(re.search(r"/MediaBox\b", c)) for c in corpora)
 
-    info_metadata = {}
+    info_metadata: dict[str, str] = {}
     for key in INFO_KEYS:
-        km = re.search(rf"/{key}\s*\(([^)\r\n]{{1,200}})\)", latin1)
-        if km and km.group(1).strip():
-            info_metadata[key] = km.group(1).strip()
+        lit_re = re.compile(rf"/{key}[ \t\r\n]{{0,16}}\(([^)\r\n]{{1,200}})\)")
+        hex_re = re.compile(rf"/{key}[ \t\r\n]{{0,16}}<([0-9A-Fa-f \t\r\n]{{2,400}})>")
+        for c in corpora:
+            km = lit_re.search(c)
+            if km and km.group(1).strip():
+                info_metadata[key] = km.group(1).strip()
+                break
+            hm = hex_re.search(c)
+            if hm:
+                dec = _decode_hex_metadata(hm.group(1))
+                if dec:
+                    info_metadata[key] = dec
+                    break
 
-    all_spans = []
-    all_rects = _extract_dark_annot_rects(latin1)
+    all_spans: list[tuple[str, float, float]] = []
+    all_rects: list[tuple[float, float, float, float]] = []
     overlay_risk = False
-    for c in corpora:
-        spans = _extract_positioned_spans(c)
-        rects = _extract_dark_rects(c)
+    for c in stream_corpora:
+        spans, rects = _extract_content_spans_and_dark_rects(c, scan_state)
+        annot_rects = _extract_dark_annot_rects(c, scan_state)
         all_spans.extend(spans)
         all_rects.extend(rects)
-        if not overlay_risk and spans and rects:
-            overlay_risk = any(_overlaps(sp, rc) for sp in spans for rc in rects)
+        all_rects.extend(annot_rects)
+        if not overlay_risk and spans and (rects or annot_rects):
+            overlay_risk = _has_any_overlap(spans, rects + annot_rects, scan_state)
     if not overlay_risk and all_spans and all_rects:
-        overlay_risk = any(_overlaps(sp, rc) for sp in all_spans for rc in all_rects)
+        overlay_risk = _has_any_overlap(all_spans, all_rects, scan_state)
+    if scan_state["hit_cap"]:
+        uninspected_streams += 1
+
+    annot_contents: list[str] = []
+    for c in corpora:
+        for am in re.finditer(r"/Contents[ \t\r\n]{0,16}\(([^)\r\n]{1,240})\)", c):
+            val = am.group(1).strip()
+            if val:
+                annot_contents.append(val)
+        for hm in re.finditer(r"/Contents[ \t\r\n]{0,16}<([0-9A-Fa-f \t\r\n]{2,480})>", c):
+            dec = _decode_hex_metadata(hm.group(1))
+            if dec:
+                annot_contents.append(dec)
+    annotation_contents_count = len(annot_contents)
+    has_annotations = any(bool(re.search(r"/Annots\b", c)) for c in corpora) or annotation_contents_count > 0
 
     canary_found = None
     if canary and canary.strip():
         canary_found = any(canary in c for c in corpora)
 
-    findings = []
+    findings: list[str] = []
     if canary_found:
         findings.append("CRITICAL: Supplied redacted canary string is still present in raw or FlateDecode streams.")
     if overlay_risk:
@@ -231,21 +872,25 @@ def audit_pdf_bytes_stdlib(pdf_bytes: bytes, canary: Optional[str] = None) -> di
         findings.append("MEDIUM: Unflattened /AcroForm interactive fields detected.")
     if annotation_contents_count > 0:
         findings.append(f"MEDIUM: Unflattened PDF annotation /Contents strings detected ({annotation_contents_count}).")
+    if has_optional_content:
+        findings.append("LOW: Optional Content Groups (/OCProperties) detected — hidden layers may contain unrendered text.")
     if uninspected_streams > 0:
-        findings.append(f"INFO: {uninspected_streams} stream(s) could not be statically inflated — verify with qpdf/pdftotext.")
+        findings.append(f"INFO: {uninspected_streams} stream(s) could not be statically decoded or exceeded safety caps — verify with qpdf/pdftotext.")
+    if has_cropbox and has_mediabox:
+        findings.append("INFO: Both /MediaBox and /CropBox present — verify sensitive text outside /CropBox margins was purged.")
 
     if canary_found or overlay_risk:
         risk_level = "high"
     elif is_encrypted or info_metadata or has_xmp or has_incremental or has_acroform or annotation_contents_count > 0:
         risk_level = "medium"
-    elif uninspected_streams > 0:
+    elif has_optional_content or uninspected_streams > 0 or (has_cropbox and has_mediabox):
         risk_level = "low"
     else:
         risk_level = "clean"
 
     return {
         "valid_pdf_header": True,
-        "bytes": len(pdf_bytes),
+        "bytes": len(raw),
         "risk_level": risk_level,
         "signals": {
             "eof_markers": eof_count,
@@ -258,14 +903,34 @@ def audit_pdf_bytes_stdlib(pdf_bytes: bytes, canary: Optional[str] = None) -> di
             "has_acroform": has_acroform,
             "has_annotations": has_annotations,
             "annotation_contents_count": annotation_contents_count,
+            "has_optional_content_layers": has_optional_content,
+            "has_cropbox_and_mediabox": has_cropbox and has_mediabox,
             "possible_overlay_redaction_risk": overlay_risk,
             "canary_found_in_bytes": canary_found,
         },
         "findings": findings,
-        "scope_note": "Read-only offline static audit (Python stdlib, geometric text/box overlap across grayscale/RGB/CMYK, ignoring <4pt rules). Does not perform OCR or modify PDFs. Full MCP server, CLI & GitHub Action: https://github.com/Sophon-LLC/sophon-mcp",
+        "scope_note": "Read-only offline O(N) static audit (Python stdlib, unified CTM-aware literal & hex text/box overlap across stateful grayscale/RGB/CMYK fills, compressed /ObjStm & hex UTF-16BE /Info/annotation metadata, /OCProperties, /CropBox+/MediaBox, ignoring <4pt rules). Does not perform OCR or modify PDFs. Full MCP server, CLI & GitHub Action: https://github.com/Sophon-LLC/sophon-mcp",
     }
 
-SEVERITY_RANK = {"clean": 0, "low": 1, "medium": 2, "high": 3, "error": 4}
+
+SEVERITY_RANK = {"clean": 0, "low": 1, "medium": 2, "high": 3, "invalid": 4, "error": 4}
+
+
+def walk_pdf_dir(root: pathlib.Path) -> list[pathlib.Path]:
+    """Fail-closed case-insensitive recursive PDF collector (never swallows PermissionError, skips symlinks & SKIP_DIRS)."""
+    collected: list[pathlib.Path] = []
+    with os.scandir(root) as it:
+        entries = list(it)
+    for entry in entries:
+        if entry.is_symlink():
+            continue
+        if entry.is_dir(follow_symlinks=False):
+            if entry.name in SKIP_DIRS:
+                continue
+            collected.extend(walk_pdf_dir(pathlib.Path(entry.path)))
+        elif entry.is_file(follow_symlinks=False) and entry.name.lower().endswith(".pdf"):
+            collected.append(pathlib.Path(entry.path))
+    return sorted(collected)
 
 
 class PdfRedactionLeakError(RuntimeError):
@@ -279,34 +944,48 @@ class PdfRedactionLeakError(RuntimeError):
 
 
 def audit_pdf_file(path, canary: Optional[str] = None) -> dict:
-    import pathlib
     p = pathlib.Path(path)
-    return audit_pdf_bytes_stdlib(p.read_bytes(), canary=canary)
+    try:
+        st = p.stat()
+        if st.st_size == 0:
+            return {"valid_pdf_header": False, "risk_level": "invalid", "findings": ["Empty 0-byte PDF file."]}
+        if st.st_size > MAX_PDF_BYTES:
+            return {"valid_pdf_header": False, "risk_level": "invalid", "findings": [f"PDF exceeds {MAX_PDF_BYTES} byte cap ({st.st_size} bytes)."]}
+        data = p.read_bytes()
+    except OSError as exc:
+        return {"valid_pdf_header": False, "risk_level": "invalid", "findings": [f"Unreadable file: {exc.strerror or exc}"]}
+    return audit_pdf_bytes_stdlib(data, canary=canary)
 
 
 def assert_pdf_safe_for_rag(path, fail_on: str = "high", canary: Optional[str] = None) -> dict:
     if fail_on not in ("low", "medium", "high"):
         raise ValueError(f"fail_on must be 'low', 'medium', or 'high' (got {fail_on!r})")
     report = audit_pdf_file(path, canary=canary)
-    if SEVERITY_RANK.get(report.get("risk_level", "error"), 4) >= SEVERITY_RANK[fail_on]:
+    if SEVERITY_RANK.get(report.get("risk_level", "invalid"), 4) >= SEVERITY_RANK[fail_on]:
         raise PdfRedactionLeakError(str(path), report)
     return report
 
 
 def filter_safe_pdfs(paths, fail_on: str = "high", canary: Optional[str] = None):
-    import pathlib
+    if fail_on not in ("low", "medium", "high"):
+        raise ValueError(f"fail_on must be 'low', 'medium', or 'high' (got {fail_on!r})")
     roots = [pathlib.Path(paths)] if isinstance(paths, (str, pathlib.Path)) else [pathlib.Path(x) for x in paths]
-    pdfs = []
+    pdfs: list[pathlib.Path] = []
     for root in roots:
-        if root.is_file() and root.suffix.lower() == ".pdf":
+        root.stat()  # Fail closed on nonexistent or unreadable root paths
+        if root.is_file():
+            if root.suffix.lower() != ".pdf":
+                raise ValueError(f"Explicit target is not a .pdf file: {root}")
             pdfs.append(root)
         elif root.is_dir():
-            pdfs.extend(sorted(p for p in root.rglob("*.pdf") if p.is_file()))
+            pdfs.extend(walk_pdf_dir(root))
+        else:
+            raise ValueError(f"Unsupported target type: {root}")
     safe, quarantined = [], []
     threshold = SEVERITY_RANK[fail_on]
-    for pdf in pdfs:
+    for pdf in sorted(set(pdfs)):
         rep = audit_pdf_file(pdf, canary=canary)
-        if SEVERITY_RANK.get(rep.get("risk_level", "error"), 4) >= threshold:
+        if SEVERITY_RANK.get(rep.get("risk_level", "invalid"), 4) >= threshold:
             quarantined.append((pdf, rep))
         else:
             safe.append(pdf)

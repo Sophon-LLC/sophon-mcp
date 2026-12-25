@@ -29,4 +29,4 @@ cd examples/remote-mcp-worker
 npx wrangler deploy
 ```
 
-> **Note**: For confidential corporate or legal PDFs that must never leave your machine, use the local stdio MCP server (`npx github:Sophon-LLC/sophon-mcp#v1.0.7`) or local CLI (`sophon-pdf-audit`) instead of a remote HTTP endpoint.
+> **Note**: For confidential corporate or legal PDFs that must never leave your machine, use the local stdio MCP server (`npx github:Sophon-LLC/sophon-mcp#v1.0.8`) or local CLI (`sophon-pdf-audit`) instead of a remote HTTP endpoint.

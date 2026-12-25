@@ -3,7 +3,7 @@
   "name": "io.github.Sophon-LLC/sophon-mcp",
   "title": "Sophon MCP",
   "description": "Offline PDF redaction/metadata auditor (MCP+CLI+SARIF) + 16 voice benchmarks & 25 PDF fixtures.",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "repository": {
     "url": "https://github.com/Sophon-LLC/sophon-mcp",
     "source": "github"
@@ -12,11 +12,11 @@
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/Sophon-LLC/sophon-mcp/releases/download/v1.0.7/sophon-mcp.mcpb",
-      "fileSha256": "89843fb72e2648b4bf1fd6373a14aeca752d153de9899a1acf769927e6669d04",
+      "identifier": "https://github.com/Sophon-LLC/sophon-mcp/releases/download/v1.0.8/sophon-mcp.mcpb",
       "transport": {
         "type": "stdio"
-      }
+      },
+      "fileSha256": "c0b76b14d2d37cef81e44a9231c57208b89c29de78172e1bd52a0a326e798ff0"
     }
   ]
 }

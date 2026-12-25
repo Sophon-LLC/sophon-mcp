@@ -7,7 +7,7 @@ When teams index PDFs into **Docling**, **RAGFlow**, **Dify**, **Open WebUI**, *
 Run before your ingestion script (`--fail-on high` exits `1` on black-box overlay risk; `--fail-on medium` also flags residual `/Info`/XMP metadata and incremental `%%EOF` revisions):
 
 ```bash
-npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.0.7 sophon-pdf-audit --fail-on high --json ./incoming-pdfs/
+npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.0.8 sophon-pdf-audit --fail-on high --json ./incoming-pdfs/
 ```
 
 In Python (before calling `Docling`, `Unstructured`, `PyMuPDF`, or `LlamaIndex`):
@@ -16,7 +16,7 @@ In Python (before calling `Docling`, `Unstructured`, `PyMuPDF`, or `LlamaIndex`)
 import json, subprocess, sys
 
 res = subprocess.run(
-    ["npx", "--yes", "--package=github:Sophon-LLC/sophon-mcp#v1.0.7", "sophon-pdf-audit", "--fail-on", "high", "--json", "./incoming-pdfs"],
+    ["npx", "--yes", "--package=github:Sophon-LLC/sophon-mcp#v1.0.8", "sophon-pdf-audit", "--fail-on", "high", "--json", "./incoming-pdfs"],
     capture_output=True, text=True,
 )
 report = json.loads(res.stdout)
@@ -38,7 +38,7 @@ safe_pdfs, quarantined = filter_safe_pdfs('./incoming-pdfs', fail_on='high')
 
 ## Option B — Agentic MCP Preflight
 
-Connect `npx -y github:Sophon-LLC/sophon-mcp#v1.0.7` to any MCP-compatible host (Claude Code, Codex, OpenClaw, Cursor, Windsurf, Dify/Open WebUI MCP bridge) and instruct the agent to call `audit_pdf_bytes_locally` before summarizing or indexing sensitive PDFs.
+Connect `npx -y github:Sophon-LLC/sophon-mcp#v1.0.8` to any MCP-compatible host (Claude Code, Codex, OpenClaw, Cursor, Windsurf, Dify/Open WebUI MCP bridge) and instruct the agent to call `audit_pdf_bytes_locally` before summarizing or indexing sensitive PDFs.
 
 ## Scope & Limitations
 
