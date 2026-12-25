@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sophon-pdf-audit"
-version = "1.4.0"
+version = "1.5.0"
 description = "Zero-dependency offline PDF redaction leak auditor, OOXML (.docx/.xlsx/.pptx) security/leak auditor, Progressive OOXML Context (L0-L2), L3 Semantic OOXML Diff, and Deterministic OOXML Quality & Formula-Graph Verifier CLI + RAG guard."
 readme = "README.md"
 license = { text = "MIT" }

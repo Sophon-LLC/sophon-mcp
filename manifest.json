@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "sophon-mcp",
   "display_name": "Sophon MCP",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Zero-dependency read-only MIT MCP server (MCP 2025-06-18) for local PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security auditing, Progressive OOXML Context (L0-L2), L3 Semantic Diffing, OOXML Quality & Excel Formula-Graph Verification, invisible Unicode scanning, and 17 open voice-agent benchmarks + 25 PDF/OOXML fidelity fixtures.",
   "author": {
     "name": "Sophon LLC",
@@ -60,6 +60,10 @@
     {
       "name": "list_pdf_ooxml_fixtures",
       "description": "Filter the 25 deterministic MIT/CC0 PDF redaction and OOXML (DOCX/XLSX/PPTX) fidelity benchmark fixtures."
+    },
+    {
+      "name": "open_cue_office_inspector",
+      "description": "Open the interactive Cue Office Inspector SEP-1865 MCP App view for OOXML/PDF security auditing, Excel formula-graph quality checks, L0-L2 progressive context, and L3 semantic diffs."
     }
   ],
   "keywords": [

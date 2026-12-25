@@ -5,11 +5,33 @@ import { extractOoxmlContext } from '../../../src/ooxml-context.mjs';
 import { diffOoxmlBuffers } from '../../../src/ooxml-diff.mjs';
 import { verifyOoxmlBuffer } from '../../../src/ooxml-verify.mjs';
 import { scanUnicodeText } from '../../../src/unicode-scan.mjs';
+import { INSPECTOR_APP_HTML, INSPECTOR_APP_MIME, INSPECTOR_APP_URI } from '../../../src/ui/inspector-app-html.mjs';
 import { BENCHMARKS, FIXTURES } from './catalog-data.mjs';
 
 export const SERVER_INFO = {
   name: 'sophon-mcp',
-  version: '1.4.0',
+  version: '1.5.0',
+};
+
+const UI_INLINE_META = {
+  ui: { resourceUri: INSPECTOR_APP_URI },
+  'ui/resourceUri': INSPECTOR_APP_URI,
+};
+
+const UI_PANE_META = {
+  ui: { resourceUri: INSPECTOR_APP_URI },
+  'ui/resourceUri': INSPECTOR_APP_URI,
+  'com.google.antigravity/ui': {
+    entrypoints: [
+      { type: 'aux_pane', title: 'Cue Office Inspector' },
+      { type: 'global', title: 'Cue Office Inspector' },
+    ],
+  },
+};
+
+const UI_RESOURCE_META = {
+  ui: { prefersBorder: false },
+  'com.google.antigravity/ui': { scrollable: true },
 };
 
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26'];
@@ -113,6 +135,7 @@ export const TOOLS = [
       idempotentHint: true,
       openWorldHint: false,
     },
+    _meta: UI_INLINE_META,
     inputSchema: {
       type: 'object',
       properties: {
@@ -135,6 +158,7 @@ export const TOOLS = [
       idempotentHint: true,
       openWorldHint: false,
     },
+    _meta: UI_INLINE_META,
     inputSchema: {
       type: 'object',
       properties: {
@@ -157,6 +181,7 @@ export const TOOLS = [
       idempotentHint: true,
       openWorldHint: false,
     },
+    _meta: UI_INLINE_META,
     inputSchema: {
       type: 'object',
       properties: {
@@ -183,6 +208,7 @@ export const TOOLS = [
       idempotentHint: true,
       openWorldHint: false,
     },
+    _meta: UI_INLINE_META,
     inputSchema: {
       type: 'object',
       properties: {
@@ -208,6 +234,7 @@ export const TOOLS = [
       idempotentHint: true,
       openWorldHint: false,
     },
+    _meta: UI_INLINE_META,
     inputSchema: {
       type: 'object',
       properties: {
@@ -234,6 +261,7 @@ export const TOOLS = [
       idempotentHint: true,
       openWorldHint: false,
     },
+    _meta: UI_INLINE_META,
     inputSchema: {
       type: 'object',
       properties: {
@@ -241,6 +269,25 @@ export const TOOLS = [
         include_cleaned: { type: 'boolean', description: 'Include cleaned_text with invisible controls removed.' },
       },
       required: ['text'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'open_cue_office_inspector',
+    title: 'Cue Office Inspector',
+    description:
+      'Open the interactive Cue Office Inspector MCP App view (zero arguments required) for stateless OOXML/PDF security auditing, Excel formula-graph quality verification, L0-L2 progressive context, and L3 semantic revision diffs.',
+    annotations: {
+      title: 'Cue Office Inspector',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    _meta: UI_PANE_META,
+    inputSchema: {
+      type: 'object',
+      properties: {},
       additionalProperties: false,
     },
   },
@@ -267,6 +314,15 @@ export const RESOURCES = [
     title: 'Outbound Office & PDF Security Audit Playbook',
     description: 'Deterministic workflow for auditing PDF, DOCX, XLSX, PPTX, and untrusted text.',
     mimeType: 'text/markdown',
+  },
+  {
+    uri: INSPECTOR_APP_URI,
+    name: 'cue-office-inspector-app',
+    title: 'Cue Office Interactive Inspector (SEP-1865 MCP App)',
+    description:
+      'Self-contained zero-external-request HTML view for interactive OOXML/PDF security audits, Excel formula-graph quality checks, L0-L2 progressive context, and L3 semantic diffs.',
+    mimeType: INSPECTOR_APP_MIME,
+    _meta: UI_RESOURCE_META,
   },
 ];
 
@@ -538,6 +594,18 @@ function handleToolCall(name, args = {}) {
     return okTool(scanUnicodeText(args.text, { include_cleaned: Boolean(args.include_cleaned) }));
   }
 
+  if (name === 'open_cue_office_inspector') {
+    return okTool({
+      view: 'cue_office_inspector_home',
+      version: SERVER_INFO.version,
+      transport: 'streamable-http',
+      resource_uri: INSPECTOR_APP_URI,
+      web_checker_url: 'https://cueoffice.ai/tools/ooxml-security-checker',
+      docs_url: 'https://cueoffice.ai/docs/mcp',
+      tools: TOOLS.map((t) => ({ name: t.name, title: t.title })),
+    });
+  }
+
   return errTool(`Unknown tool: ${name}`);
 }
 
@@ -574,6 +642,18 @@ function handleResourceRead(uri) {
   }
   if (uri === 'sophon://guides/outbound-document-audit') {
     return { contents: [{ uri, mimeType: 'text/markdown', text: OUTBOUND_AUDIT_GUIDE_MD }] };
+  }
+  if (uri === INSPECTOR_APP_URI) {
+    return {
+      contents: [
+        {
+          uri: INSPECTOR_APP_URI,
+          mimeType: INSPECTOR_APP_MIME,
+          text: INSPECTOR_APP_HTML,
+          _meta: UI_RESOURCE_META,
+        },
+      ],
+    };
   }
   return null;
 }
@@ -849,9 +929,15 @@ export default {
           description: t.description,
           inputSchema: t.inputSchema,
           annotations: t.annotations,
+          ...(t._meta ? { _meta: t._meta } : {}),
         })),
         resources: RESOURCES,
         prompts: PROMPTS,
+        mcpApps: {
+          protocol: 'sep-1865',
+          resourceUri: INSPECTOR_APP_URI,
+          mimeType: INSPECTOR_APP_MIME,
+        },
         repository: 'https://github.com/Sophon-LLC/sophon-mcp',
       });
     }
@@ -873,6 +959,23 @@ export default {
         },
         tools: TOOLS.map((t) => ({ name: t.name, title: t.title, description: t.description })),
       });
+    }
+
+    if (request.method === 'GET' && pathname === '/mcp') {
+      return new Response(
+        JSON.stringify({
+          error: 'Method Not Allowed',
+          hint: 'Use POST /mcp with JSON-RPC 2.0 (Streamable HTTP) or GET /.well-known/mcp/server-card.json for discovery.',
+        }),
+        {
+          status: 405,
+          headers: {
+            'content-type': 'application/json; charset=utf-8',
+            allow: 'POST, OPTIONS',
+            ...corsHeaders(),
+          },
+        }
+      );
     }
 
     if (request.method === 'POST' && pathname === '/mcp') {

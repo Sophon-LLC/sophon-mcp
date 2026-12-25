@@ -2,6 +2,7 @@
 import http from 'node:http';
 import readline from 'node:readline';
 import { handleJsonRpc, PROTOCOL_VERSION, PROMPTS, RESOURCES, SERVER_INFO, TOOLS } from './server.mjs';
+import { INSPECTOR_APP_MIME, INSPECTOR_APP_URI } from './ui/inspector-app-html.mjs';
 
 const args = process.argv.slice(2);
 const useHttp = args.includes('--http');
@@ -134,7 +135,7 @@ if (useHttp) {
             title: 'Sophon MCP',
             version: SERVER_INFO.version,
             description:
-              'Zero-dependency MIT MCP server for local PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security auditing, L0-L2 progressive context & L3 semantic diffing, invisible Unicode scanning, and 17 voice-agent benchmarks.',
+              'Zero-dependency MIT MCP server for local PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security auditing, L0-L2 progressive context, L3 semantic diffing, deterministic OOXML quality & formula-graph verification, invisible Unicode scanning, SEP-1865 MCP App UI, and 17 voice-agent benchmarks.',
             documentationUrl: 'https://cueoffice.ai/docs/mcp',
           },
           transport: { type: 'streamable-http', endpoint: `${origin}/mcp` },
@@ -146,6 +147,11 @@ if (useHttp) {
           tools: TOOLS,
           resources: RESOURCES,
           prompts: PROMPTS,
+          mcpApps: {
+            protocol: 'sep-1865',
+            resourceUri: INSPECTOR_APP_URI,
+            mimeType: INSPECTOR_APP_MIME,
+          },
           repository: 'https://github.com/Sophon-LLC/sophon-mcp',
         })
       );

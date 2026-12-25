@@ -60,21 +60,21 @@ function makeTinyDocx(bodyXml) {
   return Buffer.concat([...localParts, cdBuf, eocd]);
 }
 
-test('GET /health and /.well-known/mcp* return stateless discovery metadata for v1.4.0', async () => {
+test('GET /health and /.well-known/mcp* return stateless discovery metadata for v1.5.0', async () => {
   const healthRes = await worker.fetch(new Request('https://mcp.example.com/health'));
   assert.equal(healthRes.status, 200);
   const health = await healthRes.json();
   assert.equal(health.ok, true);
   assert.equal(health.stateless, true);
-  assert.equal(health.tools.length, 9);
-  assert.equal(health.resources.length, 3);
+  assert.equal(health.tools.length, 10);
+  assert.equal(health.resources.length, 4);
   assert.equal(health.prompts.length, 5);
 
   const wellKnownRes = await worker.fetch(new Request('https://mcp.example.com/.well-known/mcp.json'));
   assert.equal(wellKnownRes.status, 200);
   const wk = await wellKnownRes.json();
   assert.equal(wk.name, 'io.github.Sophon-LLC/sophon-mcp');
-  assert.equal(wk.version, '1.4.0');
+  assert.equal(wk.version, '1.5.0');
   assert.equal(wk.endpoint, 'https://mcp.example.com/mcp');
   assert.equal(wk.serverCard, 'https://mcp.example.com/.well-known/mcp/server-card.json');
 
@@ -83,13 +83,18 @@ test('GET /health and /.well-known/mcp* return stateless discovery metadata for 
   const card = await cardRes.json();
   assert.equal(card.version, '1.0');
   assert.equal(card.protocolVersion, '2025-06-18');
-  assert.equal(card.serverInfo.version, '1.4.0');
+  assert.equal(card.serverInfo.version, '1.5.0');
   assert.equal(card.transport.type, 'streamable-http');
   assert.equal(card.transport.endpoint, 'https://mcp.example.com/mcp');
-  assert.equal(card.tools.length, 9);
-  assert.equal(card.resources.length, 3);
+  assert.equal(card.tools.length, 10);
+  assert.equal(card.resources.length, 4);
   assert.equal(card.prompts.length, 5);
+  assert.equal(card.mcpApps.resourceUri, 'ui://cue-office/inspector.html');
   assert.ok(card.tools.every((t) => typeof t.title === 'string' && typeof t.inputSchema === 'object'));
+
+  const getMcpRes = await worker.fetch(new Request('https://mcp.example.com/mcp', { method: 'GET' }));
+  assert.equal(getMcpRes.status, 405);
+  assert.equal(getMcpRes.headers.get('allow'), 'POST, OPTIONS');
 });
 
 test('OPTIONS /mcp returns CORS preflight 204', async () => {
@@ -140,7 +145,41 @@ test('POST /mcp negotiates protocolVersion and serves tools, resources, and prom
       })
     )
     .then((r) => r.json());
-  assert.equal(listJson.result.tools.length, 9);
+  assert.equal(listJson.result.tools.length, 10);
+
+  const appRead = await worker
+    .fetch(
+      new Request('https://mcp.example.com/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 20,
+          method: 'resources/read',
+          params: { uri: 'ui://cue-office/inspector.html' },
+        }),
+      })
+    )
+    .then((r) => r.json());
+  assert.equal(appRead.result.contents[0].mimeType, 'text/html;profile=mcp-app');
+  assert.ok(appRead.result.contents[0].text.includes('<!DOCTYPE html>'));
+  assert.ok(!appRead.result.contents[0].text.includes('innerHTML'));
+
+  const openUi = await worker
+    .fetch(
+      new Request('https://mcp.example.com/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 22,
+          method: 'tools/call',
+          params: { name: 'open_cue_office_inspector', arguments: {} },
+        }),
+      })
+    )
+    .then((r) => r.json());
+  assert.equal(openUi.result.structuredContent.view, 'cue_office_inspector_home');
 
   const resRead = await worker
     .fetch(

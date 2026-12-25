@@ -6,7 +6,7 @@ Zero-dependency, MIT-licensed **Model Context Protocol (MCP)** server supporting
 
 Built by [Sophon LLC](https://sophoninc.com/) ([Cue by Sophon](https://heycue.io/) · [Cue Office](https://cueoffice.ai/) · [PDF AI](https://sophoninc.com/pdf-ai)) so developers and AI assistants (Claude Code, Codex, Cursor, ChatGPT Apps / Business custom connectors, and MCP clients) can locally audit PDF redaction leaks & metadata hygiene and query open voice-agent & document fidelity benchmarks with **zero external uploads**.
 
-## Tools (9 Strictly Read-Only Tools + 3 Resources + 5 Prompts · MCP `2025-06-18`)
+## Tools (10 Strictly Read-Only Tools + 4 Resources incl. SEP-1865 MCP App + 5 Prompts · MCP `2025-06-18`)
 
 All tools declare explicit MCP safety annotations (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`). Protocol negotiation supports both `2025-06-18` and `2025-03-26`.
 
@@ -21,8 +21,9 @@ All tools declare explicit MCP safety annotations (`readOnlyHint: true`, `destru
 | `search_voice_agent_benchmarks` | Search and filter all 17 source-audited voice-agent, ASR, diarization, full-duplex, and spoken tool-use benchmarks ([Zenodo DOI `10.5281/zenodo.25570051`](https://doi.org/10.5281/zenodo.25570051)). |
 | `get_voice_benchmark_by_id` | Retrieve the full 9-axis rubric, license, and audit record for one voice-agent benchmark. |
 | `list_pdf_ooxml_fixtures` | Filter the 25 deterministic open-source PDF redaction & OOXML (`DOCX`/`XLSX`/`PPTX`) fidelity benchmark fixtures. |
+| `open_cue_office_inspector` | Zero-argument entrypoint that opens the interactive **Cue Office Inspector** SEP-1865 MCP App (`ui://cue-office/inspector.html`, MIME `text/html;profile=mcp-app`) in Antigravity's side pane (`aux_pane`), left sidebar (`global`), Claude, and MCP Apps-compatible hosts. |
 
-- **MCP Resources (`resources/list`, `resources/read`)**: `sophon://catalog/voice-agent-benchmarks`, `sophon://catalog/pdf-ooxml-fixtures`, `sophon://guides/outbound-document-audit`.
+- **MCP Resources (`resources/list`, `resources/read`)**: `sophon://catalog/voice-agent-benchmarks`, `sophon://catalog/pdf-ooxml-fixtures`, `sophon://guides/outbound-document-audit`, and **`ui://cue-office/inspector.html`** (self-contained, zero-external-request SEP-1865 MCP App UI).
 - **MCP Prompts (`prompts/list`, `prompts/get`)**: `audit-outbound-office-file`, `read-office-document-safely`, `diff-office-revisions-safely`, `verify-office-deliverable-before-delivery`, `compare-voice-agent-benchmarks`.
 
 ## Quick Start
@@ -36,7 +37,7 @@ npm test
 node src/index.mjs
 ```
 
-Example MCP client config (tag-pinned `v1.4.0` tarball via `npx`, zero clone required):
+Example MCP client config (tag-pinned `v1.5.0` tarball via `npx`, zero clone required):
 
 ```json
 {
@@ -45,7 +46,7 @@ Example MCP client config (tag-pinned `v1.4.0` tarball via `npx`, zero clone req
       "command": "npx",
       "args": [
         "-y",
-        "https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.4.0.tar.gz"
+        "https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.5.0.tar.gz"
       ],
       "env": {
         "SOPHON_MCP_ALLOWED_ROOTS": "/path/to/your/workspace"
@@ -55,7 +56,13 @@ Example MCP client config (tag-pinned `v1.4.0` tarball via `npx`, zero clone req
 }
 ```
 
-### 2. Streamable HTTP Mode (ChatGPT Business / Claude Custom Connectors / Remote MCP)
+### 2. Hosted Stateless Streamable HTTP Endpoint & Self-Hosted Mode (ChatGPT Apps / Claude Connectors / Antigravity)
+
+- **Hosted Production Endpoint (Sophon LLC, Cloudflare Workers, zero persistence):** `https://mcp.cueoffice.ai/mcp`
+- **SEP-1649 Server Card:** `https://mcp.cueoffice.ai/.well-known/mcp/server-card.json`
+- **Antigravity Native Plugin (with SEP-1865 MCP App UI):** https://github.com/Sophon-LLC/cue-office-antigravity
+
+Or run locally in Streamable HTTP mode:
 
 ```bash
 node src/index.mjs --http --port 3333

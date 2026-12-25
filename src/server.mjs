@@ -8,13 +8,35 @@ import { extractOoxmlContext } from './ooxml-context.mjs';
 import { diffOoxmlBuffers } from './ooxml-diff.mjs';
 import { verifyOoxmlBuffer } from './ooxml-verify.mjs';
 import { scanUnicodeText } from './unicode-scan.mjs';
+import { INSPECTOR_APP_HTML, INSPECTOR_APP_MIME, INSPECTOR_APP_URI } from './ui/inspector-app-html.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.resolve(__dirname, '../data');
 
 export const SERVER_INFO = {
   name: 'sophon-mcp',
-  version: '1.4.0',
+  version: '1.5.0',
+};
+
+const UI_INLINE_META = {
+  ui: { resourceUri: INSPECTOR_APP_URI },
+  'ui/resourceUri': INSPECTOR_APP_URI,
+};
+
+const UI_PANE_META = {
+  ui: { resourceUri: INSPECTOR_APP_URI },
+  'ui/resourceUri': INSPECTOR_APP_URI,
+  'com.google.antigravity/ui': {
+    entrypoints: [
+      { type: 'aux_pane', title: 'Cue Office Inspector' },
+      { type: 'global', title: 'Cue Office Inspector' },
+    ],
+  },
+};
+
+const UI_RESOURCE_META = {
+  ui: { prefersBorder: false },
+  'com.google.antigravity/ui': { scrollable: true },
 };
 
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26'];
@@ -182,6 +204,7 @@ export const TOOLS = [
       idempotentHint: true,
       openWorldHint: false,
     },
+    _meta: UI_INLINE_META,
     inputSchema: {
       type: 'object',
       properties: {
@@ -213,6 +236,7 @@ export const TOOLS = [
       idempotentHint: true,
       openWorldHint: false,
     },
+    _meta: UI_INLINE_META,
     inputSchema: {
       type: 'object',
       properties: {
@@ -244,6 +268,7 @@ export const TOOLS = [
       idempotentHint: true,
       openWorldHint: false,
     },
+    _meta: UI_INLINE_META,
     inputSchema: {
       type: 'object',
       properties: {
@@ -295,6 +320,7 @@ export const TOOLS = [
       idempotentHint: true,
       openWorldHint: false,
     },
+    _meta: UI_INLINE_META,
     inputSchema: {
       type: 'object',
       properties: {
@@ -344,6 +370,7 @@ export const TOOLS = [
       idempotentHint: true,
       openWorldHint: false,
     },
+    _meta: UI_INLINE_META,
     inputSchema: {
       type: 'object',
       properties: {
@@ -397,6 +424,7 @@ export const TOOLS = [
       idempotentHint: true,
       openWorldHint: false,
     },
+    _meta: UI_INLINE_META,
     inputSchema: {
       type: 'object',
       properties: {
@@ -413,6 +441,25 @@ export const TOOLS = [
           description: 'When true, include cleaned_text with all detected invisible controls removed.',
         },
       },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'open_cue_office_inspector',
+    title: 'Cue Office Inspector',
+    description:
+      'Open the interactive Cue Office Inspector MCP App view (zero arguments required) to launch local OOXML/PDF security audits, Excel formula-graph quality gates, L0-L2 progressive context slices, and L3 semantic revision diffs.',
+    annotations: {
+      title: 'Cue Office Inspector',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    _meta: UI_PANE_META,
+    inputSchema: {
+      type: 'object',
+      properties: {},
       additionalProperties: false,
     },
   },
@@ -439,6 +486,15 @@ export const RESOURCES = [
     title: 'Outbound Office & PDF Security Audit Playbook',
     description: 'Concise deterministic workflow for auditing PDF, DOCX, XLSX, PPTX, and untrusted text before external sharing or RAG ingestion.',
     mimeType: 'text/markdown',
+  },
+  {
+    uri: INSPECTOR_APP_URI,
+    name: 'cue-office-inspector-app',
+    title: 'Cue Office Interactive Inspector (SEP-1865 MCP App)',
+    description:
+      'Self-contained zero-external-request HTML view for interactive OOXML/PDF security audits, Excel formula-graph quality checks, L0-L2 progressive context, and L3 semantic diffs.',
+    mimeType: INSPECTOR_APP_MIME,
+    _meta: UI_RESOURCE_META,
   },
 ];
 
@@ -912,6 +968,18 @@ export function handleToolCall(name, args = {}, context = { transport: 'stdio' }
     return okTool(scanUnicodeText(text, { include_cleaned: Boolean(args.include_cleaned) }));
   }
 
+  if (name === 'open_cue_office_inspector') {
+    return okTool({
+      view: 'cue_office_inspector_home',
+      version: SERVER_INFO.version,
+      transport: context.transport || 'stdio',
+      resource_uri: INSPECTOR_APP_URI,
+      web_checker_url: 'https://cueoffice.ai/tools/ooxml-security-checker',
+      docs_url: 'https://cueoffice.ai/docs/mcp',
+      tools: TOOLS.map((t) => ({ name: t.name, title: t.title })),
+    });
+  }
+
   return errTool(`Unknown tool: ${name}`);
 }
 
@@ -961,6 +1029,18 @@ export function handleResourceRead(uri) {
           uri,
           mimeType: 'text/markdown',
           text: OUTBOUND_AUDIT_GUIDE_MD,
+        },
+      ],
+    };
+  }
+  if (uri === INSPECTOR_APP_URI) {
+    return {
+      contents: [
+        {
+          uri: INSPECTOR_APP_URI,
+          mimeType: INSPECTOR_APP_MIME,
+          text: INSPECTOR_APP_HTML,
+          _meta: UI_RESOURCE_META,
         },
       ],
     };
