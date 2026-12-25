@@ -263,54 +263,215 @@ function findTokenWithWordBounds(str, token, fromIndex) {
   return -1;
 }
 
-const MAX_BT_BLOCK_LEN = 65536;
-const MAX_SPANS_PER_CORPUS = 10000;
-const MAX_RECTS_PER_CORPUS = 5000;
+const MAX_SPANS_PER_CORPUS = 25000;
+const MAX_RECTS_PER_CORPUS = 10000;
 const NUM = '(?<![-\\d.])-?\\d{1,12}(?:\\.\\d{1,12})?';
 const WS = '[ \\t\\r\\n]{1,32}';
 
-function extractPositionedTextSpans(streamContent) {
+function isHexChar(ch) {
+  return (
+    (ch >= '0' && ch <= '9') ||
+    (ch >= 'a' && ch <= 'f') ||
+    (ch >= 'A' && ch <= 'F')
+  );
+}
+
+function decodeHexStringToken(rawHex) {
+  let clean = '';
+  for (let i = 0; i < rawHex.length; i += 1) {
+    if (isHexChar(rawHex[i])) clean += rawHex[i];
+  }
+  if (!clean) return '';
+  // Try printable ASCII decode when even-length single-byte hex; otherwise return non-empty marker
+  if (clean.length >= 2 && clean.length % 2 === 0 && clean.length <= 512) {
+    let ascii = '';
+    let allPrintable = true;
+    for (let i = 0; i < clean.length; i += 2) {
+      const code = parseInt(clean.slice(i, i + 2), 16);
+      if (code >= 0x20 && code <= 0x7e) {
+        ascii += String.fromCharCode(code);
+      } else {
+        allPrintable = false;
+        break;
+      }
+    }
+    if (allPrintable && ascii.trim()) return ascii.trim();
+  }
+  return '<hex>';
+}
+
+function scanPdfLiteralString(str, startIdx, endIdx) {
+  let i = startIdx + 1; // skip '('
+  let depth = 1;
+  let buf = '';
+  while (i < endIdx && depth > 0) {
+    const ch = str[i];
+    if (ch === '\\' && i + 1 < endIdx) {
+      const nxt = str[i + 1];
+      if (nxt === 'n') buf += '\n';
+      else if (nxt === 'r') buf += '\r';
+      else if (nxt === 't') buf += '\t';
+      else buf += nxt;
+      i += 2;
+      continue;
+    }
+    if (ch === '(') depth += 1;
+    else if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) {
+        i += 1;
+        break;
+      }
+    }
+    if (buf.length < 4096) buf += ch;
+    i += 1;
+  }
+  const cleaned = buf.replace(/[^\x20-\x7e\n\t]/g, '').trim();
+  return { text: cleaned, next: i };
+}
+
+function extractPositionedTextSpans(streamContent, state) {
   const spans = [];
   let cursor = 0;
-  const opRe = new RegExp(
-    `(${NUM})${WS}(${NUM})${WS}(${NUM})${WS}(${NUM})${WS}(${NUM})${WS}(${NUM})${WS}Tm\\b|` +
-      `(${NUM})${WS}(${NUM})${WS}T[dD]\\b|` +
-      `\\[((?:[^\\[\\]\\\\]|\\\\.){0,4096})\\]${WS}?TJ\\b|` +
-      `\\(((?:[^()\\\\]|\\\\.){0,4096})\\)${WS}?Tj\\b`,
-    'g',
-  );
-  while (cursor < streamContent.length && spans.length < MAX_SPANS_PER_CORPUS) {
+  while (cursor < streamContent.length) {
     const btPos = findTokenWithWordBounds(streamContent, 'BT', cursor);
     if (btPos === -1) break;
     const etPos = findTokenWithWordBounds(streamContent, 'ET', btPos + 2);
     if (etPos === -1) break;
     cursor = etPos + 2;
-    if (etPos - (btPos + 2) > MAX_BT_BLOCK_LEN) continue;
-    const blk = streamContent.slice(btPos + 2, etPos);
+
+    let i = btPos + 2;
     let tx = 0;
     let ty = 0;
-    opRe.lastIndex = 0;
-    let om;
-    while ((om = opRe.exec(blk)) !== null && spans.length < MAX_SPANS_PER_CORPUS) {
-      if (om[5] !== undefined) {
-        tx = Number(om[5]);
-        ty = Number(om[6]);
-      } else if (om[7] !== undefined) {
-        tx += Number(om[7]);
-        ty += Number(om[8]);
-      } else if (om[9] !== undefined) {
-        const joined = decodePdfLiteralStrings(om[9]).join('');
-        if (joined) spans.push({ text: joined, x: tx, y: ty });
-      } else if (om[10] !== undefined) {
-        const dec = decodePdfLiteralStrings(`(${om[10]})`).join('');
-        if (dec) spans.push({ text: dec, x: tx, y: ty });
+    const stack = [];
+    const pushOp = (item) => {
+      if (stack.length >= 16) stack.shift();
+      stack.push(item);
+    };
+
+    while (i < etPos) {
+      const ch = streamContent[i];
+      if (isPdfWhitespace(ch)) {
+        i += 1;
+        continue;
+      }
+      if (ch === '%') {
+        i += 1;
+        while (i < etPos && streamContent[i] !== '\n' && streamContent[i] !== '\r') i += 1;
+        continue;
+      }
+      if (ch === '(') {
+        const res = scanPdfLiteralString(streamContent, i, etPos);
+        pushOp({ type: 'str', text: res.text });
+        i = res.next;
+        continue;
+      }
+      if (ch === '<') {
+        if (i + 1 < etPos && streamContent[i + 1] === '<') {
+          i += 2;
+          continue;
+        }
+        const close = streamContent.indexOf('>', i + 1);
+        if (close === -1 || close >= etPos) {
+          i = etPos;
+          break;
+        }
+        const rawHex = streamContent.slice(i + 1, close);
+        pushOp({ type: 'hex', text: decodeHexStringToken(rawHex) });
+        i = close + 1;
+        continue;
+      }
+      if (ch === '>' && i + 1 < etPos && streamContent[i + 1] === '>') {
+        i += 2;
+        continue;
+      }
+      if (ch === '[') {
+        i += 1;
+        let parts = '';
+        while (i < etPos && streamContent[i] !== ']') {
+          const ac = streamContent[i];
+          if (ac === '(') {
+            const res = scanPdfLiteralString(streamContent, i, etPos);
+            if (res.text && parts.length < 4096) parts += res.text;
+            i = res.next;
+          } else if (ac === '<' && (i + 1 >= etPos || streamContent[i + 1] !== '<')) {
+            const close = streamContent.indexOf('>', i + 1);
+            if (close === -1 || close >= etPos) {
+              i = etPos;
+              break;
+            }
+            const dec = decodeHexStringToken(streamContent.slice(i + 1, close));
+            if (dec && parts.length < 4096) parts += dec;
+            i = close + 1;
+          } else if (ac === '%') {
+            i += 1;
+            while (i < etPos && streamContent[i] !== '\n' && streamContent[i] !== '\r') i += 1;
+          } else {
+            i += 1;
+          }
+        }
+        if (i < etPos && streamContent[i] === ']') i += 1;
+        pushOp({ type: 'arr', text: parts.trim() });
+        continue;
+      }
+      if (ch === '/' || ch === ']' || ch === '{' || ch === '}' || ch === ')' || ch === '>') {
+        i += 1;
+        if (ch === '/') {
+          while (i < etPos && !isPdfDelimiter(streamContent[i])) i += 1;
+        }
+        continue;
+      }
+
+      const start = i;
+      while (i < etPos && !isPdfDelimiter(streamContent[i])) i += 1;
+      const tok = streamContent.slice(start, i);
+      if (tok === 'Tm' && stack.length >= 6) {
+        const a = stack[stack.length - 2];
+        const b = stack[stack.length - 1];
+        if (a.type === 'num' && b.type === 'num') {
+          tx = a.val;
+          ty = b.val;
+        }
+        stack.length = 0;
+      } else if ((tok === 'Td' || tok === 'TD') && stack.length >= 2) {
+        const a = stack[stack.length - 2];
+        const b = stack[stack.length - 1];
+        if (a.type === 'num' && b.type === 'num') {
+          tx += a.val;
+          ty += b.val;
+        }
+        stack.length = 0;
+      } else if (tok === 'Tj' || tok === "'" || tok === '"') {
+        const top = stack[stack.length - 1];
+        if (top && (top.type === 'str' || top.type === 'hex') && top.text) {
+          if (spans.length >= MAX_SPANS_PER_CORPUS) {
+            state.hitCap = true;
+            return spans;
+          }
+          spans.push({ text: top.text, x: tx, y: ty });
+        }
+        stack.length = 0;
+      } else if (tok === 'TJ') {
+        const top = stack[stack.length - 1];
+        if (top && top.type === 'arr' && top.text) {
+          if (spans.length >= MAX_SPANS_PER_CORPUS) {
+            state.hitCap = true;
+            return spans;
+          }
+          spans.push({ text: top.text, x: tx, y: ty });
+        }
+        stack.length = 0;
+      } else if (tok.length <= 24 && /^-?(?:\d+(?:\.\d*)?|\.\d+)$/.test(tok)) {
+        pushOp({ type: 'num', val: Number(tok) });
+      } else {
+        stack.length = 0;
       }
     }
   }
   return spans;
 }
 
-function extractDarkRectangles(streamContent) {
+function extractDarkRectangles(streamContent, state) {
   const rects = [];
   // Strict leading boundary so white fill `1.0 g` never matches grayscale black `0 g`.
   // Supports grayscale (0 g), RGB (0 0 0 rg), and CMYK (0 0 0 1 k) dark fills with bounded quantifiers.
@@ -324,15 +485,19 @@ function extractDarkRectangles(streamContent) {
     'gm',
   );
   let m;
-  while ((m = reRect.exec(streamContent)) !== null && rects.length < MAX_RECTS_PER_CORPUS) {
+  while ((m = reRect.exec(streamContent)) !== null) {
     const tx = m[5] !== undefined ? Number(m[5]) : 0;
     const ty = m[6] !== undefined ? Number(m[6]) : 0;
     const x = Number(m[7]) + tx;
     const y = Number(m[8]) + ty;
     const w = Number(m[9]);
     const h = Number(m[10]);
-    // Ignore thin horizontal/vertical table rules (< 4pt in either dimension)
+    // Ignore thin horizontal/vertical table rules (< 4pt in either dimension) before cap check
     if (Math.abs(w) < 4 || Math.abs(h) < 4) continue;
+    if (rects.length >= MAX_RECTS_PER_CORPUS) {
+      state.hitCap = true;
+      break;
+    }
     rects.push({
       x1: Math.min(x, x + w),
       y1: Math.min(y, y + h),
@@ -345,7 +510,7 @@ function extractDarkRectangles(streamContent) {
       `${WS}(${NUM})${WS}(${NUM})${WS}m${WS}(${NUM})${WS}(${NUM})${WS}l${WS}(${NUM})${WS}(${NUM})${WS}l${WS}(${NUM})${WS}(${NUM})${WS}l${WS}h${WS}(?:f\\*?|B\\*?)\\b`,
     'gm',
   );
-  while ((m = rePoly.exec(streamContent)) !== null && rects.length < MAX_RECTS_PER_CORPUS) {
+  while ((m = rePoly.exec(streamContent)) !== null) {
     const xs = [Number(m[1]), Number(m[3]), Number(m[5]), Number(m[7])];
     const ys = [Number(m[2]), Number(m[4]), Number(m[6]), Number(m[8])];
     const x1 = Math.min(...xs);
@@ -353,26 +518,30 @@ function extractDarkRectangles(streamContent) {
     const y1 = Math.min(...ys);
     const y2 = Math.max(...ys);
     if (x2 - x1 < 4 || y2 - y1 < 4) continue;
+    if (rects.length >= MAX_RECTS_PER_CORPUS) {
+      state.hitCap = true;
+      break;
+    }
     rects.push({ x1, y1, x2, y2 });
   }
   return rects;
 }
 
-function extractDarkAnnotationRects(latin1) {
+function extractDarkAnnotationRects(text, state) {
   const rects = [];
   const subtypeRe = /\/Subtype[ \t\r\n]{0,16}\/(Square|Redact|Highlight|Ink)\b/g;
   let m;
-  while ((m = subtypeRe.exec(latin1)) !== null && rects.length < MAX_RECTS_PER_CORPUS) {
+  while ((m = subtypeRe.exec(text)) !== null) {
     const subtype = m[1];
     const winStart = Math.max(0, m.index - 600);
-    const relStart = latin1.slice(winStart, m.index).lastIndexOf('<<');
+    const relStart = text.slice(winStart, m.index).lastIndexOf('<<');
     if (relStart === -1) continue;
     const dictStart = winStart + relStart;
     const afterSubtype = m.index + m[0].length;
-    const relEnd = latin1.slice(afterSubtype, Math.min(latin1.length, afterSubtype + 600)).indexOf('>>');
+    const relEnd = text.slice(afterSubtype, Math.min(text.length, afterSubtype + 600)).indexOf('>>');
     if (relEnd === -1) continue;
     const dictEnd = afterSubtype + relEnd;
-    const dict = latin1.slice(dictStart, dictEnd + 2);
+    const dict = text.slice(dictStart, dictEnd + 2);
     const rm = dict.match(
       /\/Rect[ \t\r\n]{0,16}\[[ \t\r\n]{0,16}([-\d.]{1,24})[ \t\r\n]{1,16}([-\d.]{1,24})[ \t\r\n]{1,16}([-\d.]{1,24})[ \t\r\n]{1,16}([-\d.]{1,24})[ \t\r\n]{0,16}\]/,
     );
@@ -389,9 +558,42 @@ function extractDarkAnnotationRects(latin1) {
     const x2 = Math.max(Number(rm[1]), Number(rm[3]));
     const y2 = Math.max(Number(rm[2]), Number(rm[4]));
     if (x2 - x1 < 4 || y2 - y1 < 4) continue;
+    if (rects.length >= MAX_RECTS_PER_CORPUS) {
+      state.hitCap = true;
+      break;
+    }
     rects.push({ x1, y1, x2, y2 });
   }
   return rects;
+}
+
+function hasAnySpanRectOverlap(spans, rects) {
+  if (spans.length === 0 || rects.length === 0) return false;
+  const BUCKET = 64;
+  const grid = new Map();
+  for (const rc of rects) {
+    const b1 = Math.floor((rc.y1 - 8) / BUCKET);
+    const b2 = Math.floor((rc.y2 + 8) / BUCKET);
+    const span = Math.min(b2 - b1, 16);
+    for (let k = 0; k <= span; k += 1) {
+      const key = b1 + k;
+      let arr = grid.get(key);
+      if (!arr) {
+        arr = [];
+        grid.set(key, arr);
+      }
+      arr.push(rc);
+    }
+  }
+  for (const sp of spans) {
+    if (isRedactionPlaceholder(sp.text)) continue;
+    const arr = grid.get(Math.floor(sp.y / BUCKET));
+    if (!arr) continue;
+    for (const rc of arr) {
+      if (spanOverlapsRect(sp, rc)) return true;
+    }
+  }
+  return false;
 }
 
 function spanOverlapsRect(sp, rc) {
@@ -440,44 +642,56 @@ export function auditPdfBuffer(buf, opts = {}) {
   const hasCropBox = /\/CropBox\b/.test(latin1);
   const hasMediaBox = /\/MediaBox\b/.test(latin1);
 
-  const { decodedParts, flateDecompressed, uninspectedStreams } = inspectPdfStreams(buf, latin1);
+  const { decodedParts, flateDecompressed, uninspectedStreams: rawUninspected } = inspectPdfStreams(buf, latin1);
+  let uninspectedStreams = rawUninspected;
   const corpora = [latin1, ...decodedParts];
+  const scanState = { hitCap: false };
 
+  // Check /Info metadata across both raw PDF bytes and decompressed streams (e.g. PDF 1.5+ /ObjStm)
   const infoMetadata = {};
   for (const key of INFO_KEYS) {
-    const m = latin1.match(new RegExp(`\\/${key}\\s*\\(([^)\\r\\n]{1,200})\\)`));
-    if (m && m[1].trim()) {
-      infoMetadata[key] = m[1].trim();
+    const keyRe = new RegExp(`\\/${key}[ \\t\\r\\n]{0,16}\\(([^)\\r\\n]{1,200})\\)`);
+    for (const txt of corpora) {
+      const m = txt.match(keyRe);
+      if (m && m[1].trim()) {
+        infoMetadata[key] = m[1].trim();
+        break;
+      }
     }
   }
 
-  // Geometric overlap check: detect live text spans positioned underneath dark filled
-  // rectangles (grayscale 0 g, RGB 0 0 0 rg, CMYK 0 0 0 1 k, ignoring <4pt table rules)
-  // or dark /Square|/Redact PDF annotations.
+  // Geometric overlap check: detect live text spans (literal and hex-encoded strings)
+  // positioned underneath dark filled rectangles (grayscale 0 g, RGB 0 0 0 rg, CMYK 0 0 0 1 k,
+  // ignoring <4pt table rules) or dark /Square|/Redact PDF annotations across raw & decompressed streams.
   const allSpans = [];
-  const allDarkRects = extractDarkAnnotationRects(latin1);
+  const allDarkRects = [];
   let possibleOverlayRedactionRisk = false;
   for (const txt of corpora) {
-    const spans = extractPositionedTextSpans(txt);
-    const rects = extractDarkRectangles(txt);
+    const spans = extractPositionedTextSpans(txt, scanState);
+    const rects = extractDarkRectangles(txt, scanState);
+    const annotRects = extractDarkAnnotationRects(txt, scanState);
     for (const sp of spans) allSpans.push(sp);
     for (const rc of rects) allDarkRects.push(rc);
-    if (!possibleOverlayRedactionRisk && spans.length > 0 && rects.length > 0) {
-      possibleOverlayRedactionRisk = spans.some(
-        (sp) => !isRedactionPlaceholder(sp.text) && rects.some((rc) => spanOverlapsRect(sp, rc)),
-      );
+    for (const rc of annotRects) allDarkRects.push(rc);
+    if (!possibleOverlayRedactionRisk && spans.length > 0 && (rects.length > 0 || annotRects.length > 0)) {
+      possibleOverlayRedactionRisk = hasAnySpanRectOverlap(spans, [...rects, ...annotRects]);
     }
   }
   if (!possibleOverlayRedactionRisk && allSpans.length > 0 && allDarkRects.length > 0) {
-    possibleOverlayRedactionRisk = allSpans.some(
-      (sp) => !isRedactionPlaceholder(sp.text) && allDarkRects.some((rc) => spanOverlapsRect(sp, rc)),
-    );
+    possibleOverlayRedactionRisk = hasAnySpanRectOverlap(allSpans, allDarkRects);
+  }
+  if (scanState.hitCap) {
+    uninspectedStreams += 1;
   }
 
-  // Extract unflattened annotation /Contents (...) strings
-  const annotContents = Array.from(latin1.matchAll(/\/Contents\s*\(([^)\r\n]{1,240})\)/g))
-    .map((m) => m[1].trim())
-    .filter(Boolean);
+  // Extract unflattened annotation /Contents (...) strings across raw & decompressed streams
+  const annotContents = [];
+  for (const txt of corpora) {
+    for (const m of txt.matchAll(/\/Contents[ \t\r\n]{0,16}\(([^)\r\n]{1,240})\)/g)) {
+      const val = m[1].trim();
+      if (val) annotContents.push(val);
+    }
+  }
   const annotationContentsCount = annotContents.length;
 
   let canaryFound = null;
@@ -537,7 +751,7 @@ export function auditPdfBuffer(buf, opts = {}) {
   }
 
   const scopeNote =
-    'Static audit inspects raw PDF bytes and standard /FlateDecode streams via built-in node:zlib, checking geometric overlap between positioned text spans and dark rectangles/annotations (grayscale, RGB, CMYK; ignoring <4pt rules). Encrypted streams, non-FlateDecode/multi-filter streams, and rasterized image text are not decoded; a clean static result does not alone guarantee safe redaction.';
+    'Static audit inspects raw PDF bytes and single-stage /FlateDecode streams (including PDF 1.5+ compressed /ObjStm metadata and annotations) via built-in node:zlib, checking geometric overlap between literal or hex-encoded text spans (capped at 25,000/corpus) and dark rectangles/annotations (grayscale, RGB, CMYK; ignoring <4pt rules; capped at 10,000/corpus). Exceeding static caps, encrypted streams, non-FlateDecode/multi-filter streams, and rasterized image text are flagged as uninspected rather than silently passed clean.';
 
   return {
     valid_pdf_header: true,
