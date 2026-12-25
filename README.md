@@ -1,4 +1,6 @@
 # Sophon MCP (`sophon-mcp`)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-sophon-llc-sophon-mcp-d1662171/badge.svg)](https://www.tensorblock.co/mcp/servers/github-sophon-llc-sophon-mcp-d1662171)
+
 
 Zero-dependency, MIT-licensed **Model Context Protocol (MCP)** server supporting **stdio**, **MCPB desktop bundle (`.mcpb`)**, and **Streamable HTTP** transports — published on the **[Official MCP Registry (`io.github.Sophon-LLC/sophon-mcp`)](https://registry.modelcontextprotocol.io/v0/servers?search=sophon-mcp)**.
 
