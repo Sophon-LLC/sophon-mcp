@@ -1,5 +1,5 @@
 /**
- * Zero-dependency L3 Structural & Semantic OOXML (.docx / .xlsx / .pptx) Diff Engine (v1.3.0)
+ * Zero-dependency L3 Structural & Semantic OOXML (.docx / .xlsx / .pptx) Diff Engine (v1.4.0)
  *
  * Compares two versions of an Office document offline (before vs after) with:
  *   - DOCX: RSID/XML-noise-free paragraph LCS diff (added/removed/modified), table cell diffs,

@@ -2,8 +2,8 @@
   "manifest_version": "0.3",
   "name": "sophon-mcp",
   "display_name": "Sophon MCP",
-  "version": "1.3.0",
-  "description": "Zero-dependency read-only MIT MCP server (MCP 2025-06-18) for local PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security auditing, Progressive OOXML Context (L0-L2) & L3 Semantic Diffing, invisible Unicode scanning, and 17 open voice-agent benchmarks + 25 PDF/OOXML fidelity fixtures.",
+  "version": "1.4.0",
+  "description": "Zero-dependency read-only MIT MCP server (MCP 2025-06-18) for local PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security auditing, Progressive OOXML Context (L0-L2), L3 Semantic Diffing, OOXML Quality & Excel Formula-Graph Verification, invisible Unicode scanning, and 17 open voice-agent benchmarks + 25 PDF/OOXML fidelity fixtures.",
   "author": {
     "name": "Sophon LLC",
     "url": "https://sophoninc.com/"
@@ -40,6 +40,10 @@
     {
       "name": "diff_ooxml_documents",
       "description": "Compare two DOCX/XLSX/PPTX revisions semantically offline (L3 diff) without RSID/XML noise — detecting paragraph/table/comment edits, Excel formula changes and hardcoded-formula overrides, PowerPoint slide/notes diffs, and inline security_delta risk escalations."
+    },
+    {
+      "name": "verify_ooxml_quality",
+      "description": "Deterministically verify an authored or edited DOCX/XLSX/PPTX deliverable offline before delivery — detecting Excel circular formula references, missing cached formula values (<v>), dangling sheet refs, hardcoded formula plugs/pattern breaks, DOCX unresolved placeholders and broken internal bookmark links, and PPTX missing titles, empty slides, and text density overflow."
     },
     {
       "name": "scan_invisible_unicode",

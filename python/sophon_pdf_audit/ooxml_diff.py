@@ -1,4 +1,4 @@
-"""Zero-dependency L3 Structural & Semantic OOXML (.docx / .xlsx / .pptx) Diff Engine (v1.3.0).
+"""Zero-dependency L3 Structural & Semantic OOXML (.docx / .xlsx / .pptx) Diff Engine (v1.4.0).
 
 Pure Python 3.9+ stdlib mirror of src/ooxml-diff.mjs & bin/ooxml-diff.mjs with exact deep-equality
 parity: DOCX paragraph LCS / table / comment diff, XLSX sheet / cell / formula / hardcoded-override

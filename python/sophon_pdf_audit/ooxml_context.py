@@ -1,4 +1,4 @@
-"""Zero-dependency Python stdlib Progressive OOXML (.docx/.xlsx/.pptx) Context Extractor (v1.3.0).
+"""Zero-dependency Python stdlib Progressive OOXML (.docx/.xlsx/.pptx) Context Extractor (v1.4.0).
 
 Mirrors Sophon-LLC/sophon-mcp src/ooxml-context.mjs (L0 Manifest / L1 Structural Outline /
 L2 Targeted Anchor Slice) with strict linear O(N) XML scanning, streaming-capped ZIP/ZIP64
@@ -83,6 +83,43 @@ def _clamp_max_tokens(level: str, raw: int | None) -> int:
     except (TypeError, ValueError):
         return fallback
     return min(max(n, MIN_MAX_TOKENS), MAX_MAX_TOKENS)
+
+
+_XML_ENTITY_RE = re.compile(r"&(#x[0-9a-fA-F]{1,6}|#[0-9]{1,7}|amp|lt|gt|quot|apos);")
+_JS_WS_RE = re.compile(r"[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+")
+
+
+def decode_xml_entities(text: str) -> str:
+    if not text or "&" not in text:
+        return text or ""
+
+    def _repl(m: re.Match[str]) -> str:
+        ent = m.group(1)
+        if ent == "amp":
+            return "&"
+        if ent == "lt":
+            return "<"
+        if ent == "gt":
+            return ">"
+        if ent == "quot":
+            return '"'
+        if ent == "apos":
+            return "'"
+        try:
+            cp = int(ent[2:], 16) if ent.startswith("#x") else int(ent[1:], 10)
+        except ValueError:
+            return m.group(0)
+        if cp < 0 or cp > 0x10FFFF or (0xD800 <= cp <= 0xDFFF):
+            return m.group(0)
+        return chr(cp)
+
+    return _XML_ENTITY_RE.sub(_repl, text)
+
+
+def _js_word_count(text: str) -> int:
+    if not text:
+        return 0
+    return sum(1 for tok in _JS_WS_RE.split(text) if tok)
 
 
 def _sanitize_text(text: str, strip_invisible: bool) -> str:
@@ -652,9 +689,9 @@ def _parse_docx(part_map: dict[str, str], strip_invisible: bool, include_hidden:
         if st["in_t"]:
             if (st["del_depth"] > 0 or st["run_hidden"]) and not include_hidden:
                 return
-            st["p_chunks"].append(html.unescape(raw))
+            st["p_chunks"].append(decode_xml_entities(raw))
         elif st["in_del_text"] and include_hidden:
-            st["p_chunks"].append(f"[DEL: {html.unescape(raw)}]")
+            st["p_chunks"].append(f"[DEL: {decode_xml_entities(raw)}]")
 
     def on_close(local: str) -> None:
         if local == "t":
@@ -759,9 +796,9 @@ def _parse_docx(part_map: dict[str, str], strip_invisible: bool, include_hidden:
             if cst["in_t"]:
                 if (cst["del_depth"] > 0 or cst["run_hidden"]) and not include_hidden:
                     return
-                cst["cur"]["chunks"].append(html.unescape(raw))
+                cst["cur"]["chunks"].append(decode_xml_entities(raw))
             elif cst["in_del_t"] and include_hidden:
-                cst["cur"]["chunks"].append(f"[DEL: {html.unescape(raw)}]")
+                cst["cur"]["chunks"].append(f"[DEL: {decode_xml_entities(raw)}]")
 
         def c_close(local: str) -> None:
             if local == "t":
@@ -830,7 +867,7 @@ def _parse_docx(part_map: dict[str, str], strip_invisible: bool, include_hidden:
         sections.append(cur_sec)
 
     full_tokens = sum(s["est_tokens"] for s in sections)
-    word_count = sum(len(p["text"].split()) for p in paragraphs if p["text"])
+    word_count = sum(_js_word_count(p["text"]) for p in paragraphs if p["text"])
     return {
         "blocks": blocks,
         "paragraphs": paragraphs,
@@ -858,7 +895,7 @@ def _parse_shared_strings(part_map: dict[str, str], strip_invisible: bool) -> li
 
     def on_text(raw: str) -> None:
         if st["in_si"] and st["in_t"]:
-            st["chunks"].append(html.unescape(raw))
+            st["chunks"].append(decode_xml_entities(raw))
 
     def on_close(local: str) -> None:
         if local == "t":
@@ -947,11 +984,11 @@ def _parse_xlsx(part_map: dict[str, str], strip_invisible: bool) -> dict[str, An
             if cc is None:
                 return
             if st["in_v"]:
-                cc["v"].append(html.unescape(raw))
+                cc["v"].append(decode_xml_entities(raw))
             elif st["in_f"]:
-                cc["f"].append(html.unescape(raw))
+                cc["f"].append(decode_xml_entities(raw))
             elif st["in_is"] and st["in_is_t"]:
-                cc["is"].append(html.unescape(raw))
+                cc["is"].append(decode_xml_entities(raw))
 
         def ws_close(local: str) -> None:
             if local == "v":
@@ -1089,7 +1126,7 @@ def _parse_pptx_slide(xml: str, strip_invisible: bool) -> dict[str, Any]:
 
     def on_text(raw: str) -> None:
         if st["in_p"] and st["in_t"]:
-            st["p_chunks"].append(html.unescape(raw))
+            st["p_chunks"].append(decode_xml_entities(raw))
 
     def on_close(local: str) -> None:
         if local == "t":
@@ -1141,7 +1178,7 @@ def _parse_pptx_notes(xml: str, strip_invisible: bool) -> str:
 
     def on_text(raw: str) -> None:
         if in_t[0]:
-            chunks.append(html.unescape(raw))
+            chunks.append(decode_xml_entities(raw))
 
     def on_close(local: str) -> None:
         if local == "t":

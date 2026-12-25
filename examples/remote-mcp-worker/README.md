@@ -7,7 +7,7 @@ Deploy `Sophon-LLC/sophon-mcp` as a zero-persistence, stateless **Streamable HTT
 - **Zero persistence**: No KV, R2, D1, or disk writes; base64 PDF/OOXML bytes are inspected in transient Worker memory only (`<= 5 MiB` decoded single file, `<= 3 MiB` per diff input, `<= 10 MiB` stream-bounded request body).
 - **No filesystem access**: `file_path`, `before_file_path`, and `after_file_path` are strictly disabled over HTTP (`isError: true`); only base64/text payloads are accepted.
 - **Zero third-party runtime dependencies**: Reuses `src/pdf-audit.mjs` directly with Cloudflare's built-in `nodejs_compat` (`node:zlib` + `node:buffer`).
-- **Observability enabled**: `wrangler.jsonc` ships with structured JSON logs and traces enabled (`compatibility_date: 2026-12-24`).
+- **Observability enabled**: `wrangler.jsonc` ships with structured JSON logs and traces enabled (`compatibility_date: 2026-12-25`).
 
 ## Endpoints
 
@@ -30,4 +30,4 @@ cd examples/remote-mcp-worker
 npx wrangler deploy
 ```
 
-> **Note**: For confidential corporate or legal documents that must never leave your machine, use the local stdio MCP server (`npx github:Sophon-LLC/sophon-mcp#v1.3.0`) or local CLIs (`sophon-pdf-audit`, `sophon-ooxml-audit`, `sophon-ooxml-context`, `sophon-ooxml-diff`) instead of a remote HTTP endpoint.
+> **Note**: For confidential corporate or legal documents that must never leave your machine, use the local stdio MCP server (`npx github:Sophon-LLC/sophon-mcp#v1.4.0`) or local CLIs (`sophon-pdf-audit`, `sophon-ooxml-audit`, `sophon-ooxml-context`, `sophon-ooxml-diff`, `sophon-ooxml-verify`) instead of a remote HTTP endpoint.

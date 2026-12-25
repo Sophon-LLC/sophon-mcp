@@ -23,7 +23,7 @@ import zipfile
 import zlib
 from typing import Any
 
-OOXML_ENGINE_VERSION = "1.3.0"
+OOXML_ENGINE_VERSION = "1.4.0"
 MAX_OOXML_BYTES = 10 * 1024 * 1024
 MAX_ZIP_ENTRIES = 2000
 MAX_ENTRY_UNCOMPRESSED = 4 * 1024 * 1024
@@ -454,7 +454,7 @@ def audit_ooxml_bytes(data: bytes, canary: str | None = None) -> dict[str, Any]:
             "format": "unknown",
             "bytes": len(data),
             "risk_level": "invalid",
-            "findings": ["Missing or corrupt ZIP archive (not a valid OOXML package)."],
+            "findings": ["Missing or corrupt ZIP End of Central Directory (not a valid OOXML ZIP package)."],
             "signals": {"is_invalid_or_unreadable": True},
             "remediation": ["Provide a valid ZIP-based .docx, .xlsx, or .pptx package."],
         }

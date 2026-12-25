@@ -382,6 +382,16 @@ function main() {
     fs.writeFileSync(opts.sarifFile, JSON.stringify(buildSarifLog(results), null, 2) + '\n', 'utf8');
   }
 
+  if (process.env.GITHUB_OUTPUT) {
+    const outLines = [
+      `checked-count=${results.length}`,
+      `failed-count=${failedCount}`,
+      `highest-risk=${highestRisk}`,
+    ];
+    if (opts.sarifFile) outLines.push(`sarif-file=${opts.sarifFile}`);
+    fs.appendFileSync(process.env.GITHUB_OUTPUT, outLines.join('\n') + '\n', 'utf8');
+  }
+
   if (opts.json) {
     console.log(JSON.stringify(payload, null, 2));
   } else if (results.length === 0) {

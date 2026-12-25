@@ -1,6 +1,8 @@
-# MCP Tool, Resource & Prompt Reference (`v1.1.0` · MCP `2025-06-18`)
+# MCP Tool, Resource & Prompt Reference (`v1.4.0` · MCP `2025-06-18`)
 
 Every tool exposed by **Sophon MCP** declares explicit read-only MCP safety annotations (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`). Protocol negotiation supports both `2025-06-18` and `2025-03-26`.
+
+In `stdio` mode, all local `file_path` reads canonicalize symlinks via `fs.realpathSync`, enforce format extensions, reject sensitive system/credential paths (`~/.ssh`, `~/.aws`, `~/.gnupg`, `.env*`, `*.pem`/`*.key`), and honor optional workspace confinement via `SOPHON_MCP_ALLOWED_ROOTS`. Over Streamable HTTP, `file_path` is strictly disabled.
 
 ## 1. `audit_pdf_bytes_locally`
 
@@ -12,31 +14,46 @@ Inspects a PDF locally in memory (zero network upload, 5 MiB safety cap) across 
 
 ## 2. `audit_ooxml_locally`
 
-Inspects a `.docx`, `.xlsx`, `.pptx`, `.docm`, `.xlsm`, or `.pptm` package locally in memory (zero network upload, built-in `node:zlib`, 10 MiB stdio / 5 MiB HTTP cap, 4 MiB/entry & 20 MiB total XML inflation caps). Detects VBA/XLM/ActiveX macros, Word split-run/CDATA DDE & `INCLUDETEXT` fields, Excel DDE & `WEBSERVICE`/`FILTERXML`/`RTD` formulas, external relationship beacons/remote templates/UNC targets, XML `<!DOCTYPE`/`<!ENTITY` XXE, Zip-Slip & duplicate ZIP shadowing, unaccepted tracked deletions (`<w:del>`/`<w:delText>`), vanished text (`<w:vanish>`), `veryHidden`/hidden sheets, hidden slides, speaker notes, comments, embedded files, metadata/`customXml`, dangling internal rels, cached Excel formula errors, and embedded invisible Unicode Tag/Bidi prompt injections.
+Inspects a `.docx`, `.xlsx`, `.pptx`, `.docm`, `.xlsm`, or `.pptm` package locally in memory (zero network upload, built-in `node:zlib`, 10 MiB stdio / 5 MiB HTTP cap, 4 MiB/entry & 20 MiB total XML inflation caps). Detects VBA/XLM/ActiveX macros, Word split-run/CDATA DDE & `INCLUDETEXT` fields, Excel DDE & `WEBSERVICE`/`FILTERXML`/`RTD` formulas, external relationship beacons/remote templates/UNC targets (redacted in SARIF/findings), XML `<!DOCTYPE`/`<!ENTITY` XXE, Zip-Slip & duplicate ZIP shadowing, unaccepted tracked deletions (`<w:del>`/`<w:delText>`), vanished text (`<w:vanish>`), `veryHidden`/hidden sheets, hidden slides, speaker notes, comments, embedded files, metadata/`customXml`, dangling internal rels, cached Excel formula errors, and embedded invisible Unicode Tag/Bidi prompt injections (including sheet names, comment attributes, `<dimension ref>`, non-standard `<c r>`, and `<v>`).
 
 - **`ooxml_base64`** *(string, optional)* — Base64-encoded OOXML archive (`stdio` + Streamable HTTP).
 - **`file_path`** *(string, optional)* — Local OOXML path (`stdio` only; strictly disabled over HTTP).
 - **`canary`** *(string, optional)* — Redacted string to verify does not remain inside XML parts or properties.
 
-## 3. `scan_invisible_unicode`
+## 3. `inspect_ooxml_context`
+
+Extracts token-budgeted Progressive OOXML Context (`L0` Manifest + inline security preflight, `L1` Structural Outline / Sheet Schema / Slide Outline, `L2` Targeted Anchor Slice: `sec:N`, `tbl:N`, `para:A-B`, `comments`, `sheet:Name[!A1:F30|!1-25]`, `slide:N[-M]`, `notes:N`, `all`). Fails closed on Zip-Slip / duplicate ZIP shadowing, enforces `include_hidden: false` strictly across explicit hidden anchors and Word comments, strips invisible Unicode controls by default, and enforces strict Unicode-codepoint `max_tokens` budgets.
+
+- **`ooxml_base64`** / **`file_path`** — Input OOXML archive.
+- **`level`** *(enum `L0|L1|L2`, default `L0`)*, **`anchor`**, **`max_tokens`** (`100..16000`), **`include_hidden`** *(default `false`)*, **`strip_invisible_unicode`** *(default `true`)*.
+
+## 4. `diff_ooxml_documents`
+
+Compares two revisions of a `.docx`, `.xlsx`, or `.pptx` offline (`L3` Structural & Semantic Diff) without RSID/XML formatting noise: DOCX paragraph LCS + table + comment diffs, XLSX sheet/cell/formula diffs with explicit **`formula_hardcoded_override`** & formula-error regression detection, PPTX slide/visibility/notes diffs, and inline `security_delta` (`risk_escalated`, `new_risks`).
+
+- **`before_base64`** & **`after_base64`** (max 3 MiB each over HTTP) or **`before_file_path`** & **`after_file_path`** (`stdio` only).
+- **`max_tokens`** (`100..16000`, default `2000`), **`include_hidden`** *(default `false`)*, **`strip_invisible_unicode`** *(default `true`)*.
+
+## 5. `verify_ooxml_quality`
+
+Runs deterministic offline quality and financial-model formula-graph invariants (`SOPHON-VERIFY-001`–`010`) across `.xlsx` (shared-formula expansion, iterative DFS circular reference cycle detection, missing `<v>` formula caches & `fullCalcOnLoad` check, dangling worksheet references, vertical & horizontal R1C1 hardcoded-plug overrides and formula pattern breaks, cached errors with precedents, volatile functions), `.docx` (unresolved template placeholders, broken internal bookmark hyperlinks, heading skips, ragged/empty tables), and `.pptx` (unresolved placeholders incl. PowerPoint defaults, missing titles, empty slides, word/bullet density overflow).
+
+- **`ooxml_base64`** / **`file_path`** — Input OOXML archive.
+- **`max_tokens`** (`100..16000`, default `2000`), **`max_words_per_slide`** (`30..1000`, default `120`), **`max_bullets_per_slide`** (`3..50`, default `8`), **`include_hidden`** *(default `false`)*, **`strip_invisible_unicode`** *(default `true`)*.
+
+## 6. `scan_invisible_unicode`
 
 Scans UTF-8 text or a local UTF-8 file (max 2 MiB) offline for zero-width formatters (`U+200B..U+200F`, `U+FEFF`), Bidi Trojan Source overrides (`U+202A..U+202E`, `U+2066..U+2069`), and hidden Unicode Tag payloads (`U+E0000..U+E007F`) with automatic ASCII Tag payload decoding.
 
-- **`text`** *(string, optional)* — UTF-8 string (`stdio` + Streamable HTTP).
-- **`file_path`** *(string, optional)* — Local UTF-8 file path (`stdio` only; strictly disabled over HTTP).
-- **`include_cleaned`** *(boolean, optional)* — When `true`, returns `cleaned_text` with invisible controls removed.
-
-## 4. `search_voice_agent_benchmarks`
+## 7. `search_voice_agent_benchmarks`
 
 Searches and filters the 17 source-audited public voice-agent, ASR, diarization, full-duplex, and spoken tool-use benchmarks archived under [Zenodo DOI `10.5281/zenodo.25570051`](https://doi.org/10.5281/zenodo.25570051).
 
-- Filters: `query`, `tool_use`, `multi_turn`, `real_time`, `meeting_or_long_form`, `limit` (`1–50`).
-
-## 5. `get_voice_benchmark_by_id`
+## 8. `get_voice_benchmark_by_id`
 
 Returns the complete 9-axis rubric, license, and source-audited links for one voice-agent benchmark by ID (e.g. `voiceagentbench`, `aicc-bench`).
 
-## 6. `list_pdf_ooxml_fixtures`
+## 9. `list_pdf_ooxml_fixtures`
 
 Lists and filters the 25 deterministic MIT/CC0 benchmark fixtures covering PDF redaction text leaks, `/Info` + XMP metadata hygiene, and local `DOCX`/`XLSX`/`PPTX` fidelity from [Sophon-LLC/office-pdf-local-fidelity-benchmark](https://github.com/Sophon-LLC/office-pdf-local-fidelity-benchmark).
 
@@ -44,9 +61,12 @@ Lists and filters the 25 deterministic MIT/CC0 benchmark fixtures covering PDF r
 
 - `sophon://catalog/voice-agent-benchmarks` (`application/json`) — Full 17-benchmark voice-agent dataset.
 - `sophon://catalog/pdf-ooxml-fixtures` (`application/json`) — Full 25-fixture PDF & OOXML catalog.
-- `sophon://guides/outbound-document-audit` (`text/markdown`) — Concise agent playbook for pre-share / pre-RAG auditing.
+- `sophon://guides/outbound-document-audit` (`text/markdown`) — Concise agent playbook for pre-share / pre-RAG auditing & verification.
 
 ## MCP Prompts (`prompts/list`, `prompts/get`)
 
 - `audit-outbound-office-file` (`file_path`, optional `canary`) — Guides an agent through auditing a local PDF/DOCX/XLSX/PPTX document.
+- `read-office-document-safely` (`file_path`, optional `question`) — Guides progressive L0 -> L1 -> L2 reading with untrusted-data isolation.
+- `diff-office-revisions-safely` (`before_file_path`, `after_file_path`, optional `focus`) — Guides L3 revision diffing & security-delta triage.
+- `verify-office-deliverable-before-delivery` (`file_path`, optional `profile`) — Guides deterministic formula-graph & deliverable quality gating before sharing.
 - `compare-voice-agent-benchmarks` (optional `focus`) — Guides structured comparison across the 17 benchmarks.

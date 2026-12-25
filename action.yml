@@ -1,20 +1,24 @@
-name: 'Sophon PDF Redaction & Metadata Audit'
-description: 'Zero-dependency offline audit for PDF black-box redaction leaks, residual metadata, and incremental-save history in pull requests.'
+name: 'Sophon PDF & OOXML Security / Quality Gate'
+description: 'Zero-dependency offline audit & quality gate for PDF black-box redaction leaks, OOXML (.docx/.xlsx/.pptx) security/outbound leaks, and Excel formula-graph / deliverable invariants in pull requests.'
 author: 'Sophon LLC'
 branding:
   icon: 'shield'
   color: 'blue'
 inputs:
+  mode:
+    description: 'Audit mode: pdf (default, PDF redaction & metadata), ooxml (DOCX/XLSX/PPTX security & leaks), or verify (OOXML quality & Excel formula-graph gate)'
+    required: false
+    default: 'pdf'
   paths:
-    description: 'Space-separated PDF files or directories to audit'
+    description: 'Space-separated files or directories to audit'
     required: false
     default: '.'
   fail-on:
-    description: 'Fail the check when risk level reaches or exceeds: high, medium, low, or none'
+    description: 'Fail threshold: high|medium|low|none (pdf/ooxml modes) or error|warning|none (verify mode; default high for pdf/ooxml, error for verify)'
     required: false
-    default: 'high'
+    default: ''
   canary:
-    description: 'Optional canary string to verify was fully purged from PDF streams'
+    description: 'Optional canary string to verify was fully purged (pdf/ooxml modes)'
     required: false
     default: ''
   sarif-file:
@@ -22,7 +26,7 @@ inputs:
     required: false
     default: ''
   allow-empty:
-    description: 'Permit directories containing 0 PDF files without failing closed (set false to fail when no PDFs match)'
+    description: 'Permit directories containing 0 matching files without failing closed (set false to fail when no files match)'
     required: false
     default: 'true'
   node-version:
@@ -31,13 +35,13 @@ inputs:
     default: '22'
 outputs:
   checked-count:
-    description: 'Number of PDF files audited'
+    description: 'Number of documents audited'
     value: ${{ steps.audit.outputs.checked-count }}
   failed-count:
-    description: 'Number of PDF files exceeding the configured fail-on threshold'
+    description: 'Number of documents exceeding the configured fail-on threshold'
     value: ${{ steps.audit.outputs.failed-count }}
   highest-risk:
-    description: 'Highest detected risk level (clean, low, medium, high)'
+    description: 'Highest detected risk level or quality status (clean/low/medium/high or pass/warning/fail)'
     value: ${{ steps.audit.outputs.highest-risk }}
   sarif-file:
     description: 'Path to generated SARIF 2.1.0 report if sarif-file input was provided'
@@ -49,10 +53,11 @@ runs:
       uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: ${{ inputs.node-version }}
-    - name: Audit PDFs locally
+    - name: Run Sophon offline audit
       id: audit
       shell: bash
       env:
+        INPUT_MODE: ${{ inputs.mode }}
         INPUT_PATHS: ${{ inputs.paths }}
         INPUT_FAIL_ON: ${{ inputs.fail-on }}
         INPUT_CANARY: ${{ inputs.canary }}
@@ -60,11 +65,40 @@ runs:
         INPUT_ALLOW_EMPTY: ${{ inputs.allow-empty }}
       run: |
         set -euo pipefail
-        args=(--fail-on "$INPUT_FAIL_ON")
-        if [ -n "$INPUT_CANARY" ]; then
+        mode="${INPUT_MODE:-pdf}"
+        case "$mode" in
+          pdf)
+            cli_script="$GITHUB_ACTION_PATH/bin/audit-pdfs.mjs"
+            default_fail="high"
+            empty_risk="clean"
+            ;;
+          ooxml)
+            cli_script="$GITHUB_ACTION_PATH/bin/audit-ooxml.mjs"
+            default_fail="high"
+            empty_risk="clean"
+            ;;
+          verify)
+            cli_script="$GITHUB_ACTION_PATH/bin/ooxml-verify.mjs"
+            default_fail="error"
+            empty_risk="pass"
+            ;;
+          *)
+            echo "sophon-action: unsupported mode '$mode' (expected pdf, ooxml, or verify)." >&2
+            exit 2
+            ;;
+        esac
+        fail_on="${INPUT_FAIL_ON:-$default_fail}"
+        args=(--fail-on "$fail_on")
+        if [ -n "$INPUT_CANARY" ] && [ "$mode" != "verify" ]; then
           args+=("--canary=$INPUT_CANARY")
         fi
         if [ -n "$INPUT_SARIF_FILE" ]; then
+          case "$INPUT_SARIF_FILE" in
+            *$'\n'*|*$'\r'*)
+              echo "sophon-action ($mode): sarif-file must not contain CR/LF newline characters." >&2
+              exit 2
+              ;;
+          esac
           args+=("--sarif=$INPUT_SARIF_FILE")
         fi
         if [ "$INPUT_ALLOW_EMPTY" = "true" ]; then
@@ -83,13 +117,21 @@ runs:
         done <<< "$INPUT_PATHS"
         if [ "${#target_paths[@]}" -eq 0 ]; then
           if [ "$INPUT_ALLOW_EMPTY" = "true" ]; then
-            if [ -n "${GITHUB_OUTPUT:-}" ]; then
-              printf 'checked-count=0\nfailed-count=0\nhighest-risk=clean\n' >> "$GITHUB_OUTPUT"
+            if [ -n "$INPUT_SARIF_FILE" ]; then
+              printf '{"$schema":"https://json.schemastore.org/sarif-2.1.0.json","version":"2.1.0","runs":[{"tool":{"driver":{"name":"sophon-%s","informationUri":"https://github.com/Sophon-LLC/sophon-mcp","rules":[]}},"results":[]}]}\n' "$mode" > "$INPUT_SARIF_FILE"
             fi
-            echo "sophon-pdf-audit: 0 target paths provided (allow-empty=true)."
+            if [ -n "${GITHUB_OUTPUT:-}" ]; then
+              {
+                printf 'checked-count=0\nfailed-count=0\nhighest-risk=%s\n' "$empty_risk"
+                if [ -n "$INPUT_SARIF_FILE" ]; then
+                  printf 'sarif-file=%s\n' "$INPUT_SARIF_FILE"
+                fi
+              } >> "$GITHUB_OUTPUT"
+            fi
+            echo "sophon-action ($mode): 0 target paths provided (allow-empty=true)."
             exit 0
           fi
-          echo "sophon-pdf-audit: inputs.paths is empty and allow-empty is false." >&2
+          echo "sophon-action ($mode): inputs.paths is empty and allow-empty is false." >&2
           exit 2
         fi
-        node "$GITHUB_ACTION_PATH/bin/audit-pdfs.mjs" "${args[@]}" -- "${target_paths[@]}"
+        node "$cli_script" "${args[@]}" -- "${target_paths[@]}"

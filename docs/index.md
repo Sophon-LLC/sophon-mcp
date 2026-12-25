@@ -1,8 +1,8 @@
 # Sophon MCP (`io.github.Sophon-LLC/sophon-mcp`)
 
-**Sophon MCP** is a zero-dependency, MIT-licensed **Model Context Protocol (MCP `2025-06-18`)** server (`Node.js >= 20`) published on the [Official Model Context Protocol Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Sophon-LLC%2Fsophon-mcp/versions/latest) (`v1.3.0`).
+**Sophon MCP** is a zero-dependency, MIT-licensed **Model Context Protocol (MCP `2025-06-18`)** server (`Node.js >= 20`) published on the [Official Model Context Protocol Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Sophon-LLC%2Fsophon-mcp/versions/latest) (`v1.4.0`).
 
-It supports **stdio**, **MCPB desktop bundles (`.mcpb`)**, and **Streamable HTTP** (`--http --port 3333`) with 8 read-only tools, 3 MCP Resources, and 4 MCP Prompts so AI coding agents and desktop assistants can audit PDF redaction/metadata leaks, audit OOXML (`.docx`/`.xlsx`/`.pptx`) security, extract progressive `L0`–`L2` OOXML context, diff OOXML revisions semantically (`L3`), and scan invisible Unicode prompt injections locally with zero file uploads.
+It supports **stdio**, **MCPB desktop bundles (`.mcpb`)**, and **Streamable HTTP** (`--http --port 3333`) with 9 read-only tools, 3 MCP Resources, and 5 MCP Prompts so AI coding agents and desktop assistants can audit PDF redaction/metadata leaks, audit OOXML (`.docx`/`.xlsx`/`.pptx`) security, extract progressive `L0`–`L2` OOXML context, diff OOXML revisions semantically (`L3`), run deterministic OOXML quality & Excel formula-graph verification, and scan invisible Unicode prompt injections locally with zero file uploads.
 
 ## Installation & Quick Start
 
@@ -15,7 +15,7 @@ It supports **stdio**, **MCPB desktop bundles (`.mcpb`)**, and **Streamable HTTP
       "command": "npx",
       "args": [
         "-y",
-        "github:Sophon-LLC/sophon-mcp#v1.3.0"
+        "github:Sophon-LLC/sophon-mcp#v1.4.0"
       ]
     }
   }
@@ -24,9 +24,9 @@ It supports **stdio**, **MCPB desktop bundles (`.mcpb`)**, and **Streamable HTTP
 
 ### 2. Official `.mcpb` Desktop Bundle
 
-Download the SHA-256 verified desktop bundle from [GitHub Releases (`v1.3.0`)](https://github.com/Sophon-LLC/sophon-mcp/releases/tag/v1.3.0):
+Download the SHA-256 verified desktop bundle from [GitHub Releases (`v1.4.0`)](https://github.com/Sophon-LLC/sophon-mcp/releases/tag/v1.4.0):
 
-- `https://github.com/Sophon-LLC/sophon-mcp/releases/download/v1.3.0/sophon-mcp.mcpb`
+- `https://github.com/Sophon-LLC/sophon-mcp/releases/download/v1.4.0/sophon-mcp.mcpb`
 
 ### 3. Stateless Streamable HTTP Server
 
@@ -48,18 +48,18 @@ Built and maintained by [Sophon LLC](https://sophoninc.com/) ([Verification Port
 - **[Cue Office](https://cueoffice.ai/)** — Local desktop Word, Excel, PowerPoint, and PDF productivity suite ([Terms](https://cueoffice.ai/terms) · [G2](https://www.g2.com/products/cue-office/reviews) · [Capterra](https://www.capterra.com/p/10285602/Cue-Office/) · [GetApp](https://www.getapp.com/all-software/a/cue-office/) · [Software Advice](https://www.softwareadvice.com/product/792924-Cue-Office/)).
 - **[PDF AI: Podcast, Notes & Visual Digest](https://sophoninc.com/pdf-ai)** — Turns PDFs, notes, and slides into two-host AI audio podcasts, mind maps, and interactive Q&A on iOS and Android.
 - **Companion Open Documentation & Skill Hubs**:
-  - [Multi-Harness MIT Agent Skills & Plugin Marketplace (`Sophon-LLC/agent-plugins`, 8 Skills)](https://github.com/Sophon-LLC/agent-plugins) · [Cue Office Agent & Developer Docs (CLI / MCP / Skills)](https://cueoffice.ai/docs)
+  - [Multi-Harness MIT Agent Skills & Plugin Marketplace (`Sophon-LLC/agent-plugins`, 9 Skills)](https://github.com/Sophon-LLC/agent-plugins) · [Cue Office Agent & Developer Docs (CLI / MCP / Skills)](https://cueoffice.ai/docs)
   - [Zero-Upload Browser PDF Redaction Checker (Live, 15 locales)](https://cueoffice.ai/tools/pdf-redaction-checker) · [Office & PDF Local Fidelity Benchmark Docs](https://office-pdf-local-fidelity-benchmark.readthedocs.io/en/latest/)
   - [Voice-Agent Benchmark Landscape Docs](https://voice-agent-benchmark-landscape.readthedocs.io/en/latest/) · [Zenodo DOI `10.5281/zenodo.25570051`](https://doi.org/10.5281/zenodo.25570051)
   - [`pdf-redaction-audit` Agent Skill in `sickn33/agentic-awesome-skills` (54k★)](https://github.com/sickn33/agentic-awesome-skills/blob/main/skills/pdf-redaction-audit/SKILL.md)
 
 ## Ecosystem Integrations (CLI, GitHub Action + SARIF 2.1.0, pre-commit, n8n, Open WebUI & RAG)
 
-- **Standalone CLIs (`--json`, `--sarif`, `--summary-file`):** `npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.3.0 sophon-pdf-audit --fail-on high --sarif audit.sarif ./docs/`, `sophon-ooxml-audit`, `sophon-ooxml-context`, and `sophon-ooxml-diff`
-- **Zero-Dependency Python Stdlib CLIs (`python/`):** Pure Python 3.9+ package (`sophon-pdf-audit`, `sophon-ooxml-audit`, `sophon-ooxml-context`, `sophon-ooxml-diff`) with single-pass `O(N)` PDF & OOXML auditing, L0–L3 progressive context & diffing, fail-closed exit codes `0/1/2`, and PyPI OIDC Trusted Publishing workflow (`.github/workflows/publish-pypi.yml`)
+- **Standalone CLIs (`--json`, `--sarif`, `--summary-file`):** `npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.4.0 sophon-pdf-audit --fail-on high --sarif audit.sarif ./docs/`, `sophon-ooxml-audit`, `sophon-ooxml-context`, `sophon-ooxml-diff`, and `sophon-ooxml-verify`
+- **Zero-Dependency Python Stdlib CLIs (`python/`):** Pure Python 3.9+ package (`sophon-pdf-audit`, `sophon-ooxml-audit`, `sophon-ooxml-context`, `sophon-ooxml-diff`, `sophon-ooxml-verify`) with single-pass `O(N)` PDF & OOXML auditing, L0–L3 progressive context & diffing, deterministic formula-graph & deliverable verification, fail-closed exit codes `0/1/2`, and PyPI OIDC Trusted Publishing workflow (`.github/workflows/publish-pypi.yml`)
 - **Stateless Remote MCP (Cloudflare Workers):** [`examples/remote-mcp-worker/`](https://github.com/Sophon-LLC/sophon-mcp/tree/main/examples/remote-mcp-worker) (`POST /mcp`, `GET /health`, `GET /.well-known/mcp.json`, zero persistence, `file_path` disabled over HTTP)
-- **Composite GitHub Action (`action.yml`) + GitHub Code Scanning:** `uses: Sophon-LLC/sophon-mcp@main` with `sarif-file: 'sophon-pdf-audit.sarif'` + `github/codeql-action/upload-sarif@v3` (zero external dependencies, standard OASIS SARIF 2.1.0 rules `SOPHON-PDF-001`–`006`, Markdown table in `$GITHUB_STEP_SUMMARY`)
-- **`pre-commit` Hook (`.pre-commit-hooks.yaml`):** `id: sophon-pdf-redaction-audit` (`types: [pdf]`)
+- **Composite Multi-Mode GitHub Action (`action.yml`) + GitHub Code Scanning:** `uses: Sophon-LLC/sophon-mcp@main` with `mode: 'pdf' | 'ooxml' | 'verify'` and `sarif-file` + `github/codeql-action/upload-sarif@v3` (zero external dependencies, standard OASIS SARIF 2.1.0 rules `SOPHON-PDF-001`–`006`, `SOPHON-OOXML-001`–`006`, `SOPHON-VERIFY-001`–`010`, Markdown table in `$GITHUB_STEP_SUMMARY`)
+- **`pre-commit` Hooks (`.pre-commit-hooks.yaml`):** `sophon-pdf-redaction-audit`, `sophon-ooxml-leak-audit`, and `sophon-ooxml-quality-gate`
 - **Pure-Python RAG Pre-Ingestion Gate:** [`examples/integrations/rag_pdf_redaction_guard.py`](https://github.com/Sophon-LLC/sophon-mcp/blob/main/examples/integrations/rag_pdf_redaction_guard.py) & [`rag-pre-ingestion-gate.md`](https://github.com/Sophon-LLC/sophon-mcp/blob/main/examples/integrations/rag-pre-ingestion-gate.md) (Docling, RAGFlow, Dify, Open WebUI, LlamaIndex, LangChain)
 - **Self-Hosted `n8n` Workflow & Open WebUI Native Tool:** [`n8n-pdf-redaction-gate-workflow.json`](https://github.com/Sophon-LLC/sophon-mcp/blob/main/examples/integrations/n8n-pdf-redaction-gate-workflow.json) (built-in nodes, HTTP 200/422 gate) & [`open-webui-pdf-redaction-audit-tool.py`](https://github.com/Sophon-LLC/sophon-mcp/blob/main/examples/integrations/open-webui-pdf-redaction-audit-tool.py) (stdlib-only Python)
 - **Detector + Remediator Loop:** [`examples/integrations/remediation-loop-qpdf-mat2.md`](https://github.com/Sophon-LLC/sophon-mcp/blob/main/examples/integrations/remediation-loop-qpdf-mat2.md) (`qpdf`, `mat2`, `Dangerzone`, `Stirling-PDF`)

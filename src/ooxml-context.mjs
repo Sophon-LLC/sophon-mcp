@@ -1,5 +1,5 @@
 /**
- * Zero-dependency Progressive OOXML (.docx / .xlsx / .pptx) Context Extractor (v1.3.0)
+ * Zero-dependency Progressive OOXML (.docx / .xlsx / .pptx) Context Extractor (v1.4.0)
  *
  * Implements token-budgeted progressive document context for external AI agents:
  *   - L0 Manifest (<= 400 tokens default): format, SHA-256 ETag, full-doc token estimate,
@@ -1971,6 +1971,7 @@ export {
   clampMaxTokens,
   truncateTextByTokens,
   buildPartMap,
+  parseRelsMap,
   parseDocx,
   parseXlsx,
   parsePptx,

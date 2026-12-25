@@ -10,4 +10,11 @@
   description: Offline zero-dependency check for macros, DDE/external formulas, external beacons, XXE, Zip-Slip, tracked deletions, vanished text, veryHidden sheets, and invisible Unicode prompt injections.
   entry: sophon-ooxml-audit --fail-on high
   language: node
-  files: \.(docx|xlsx|pptx|docm|xlsm|pptm)$
+  files: (?i)\.(docx|xlsx|pptx|docm|xlsm|pptm)$
+
+- id: sophon-ooxml-quality-gate
+  name: Sophon OOXML Quality & Formula-Graph Gate
+  description: Offline zero-dependency check for Excel circular references, missing formula caches, R1C1 hardcoded-plug overrides, dangling sheet refs, cached errors, DOCX placeholders/broken bookmarks, and PPTX placeholders/density.
+  entry: sophon-ooxml-verify --fail-on error
+  language: node
+  files: (?i)\.(docx|xlsx|pptx|docm|xlsm|pptm)$
