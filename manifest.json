@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "sophon-mcp",
   "display_name": "Sophon MCP",
-  "version": "1.0.9",
+  "version": "1.0.10",
   "description": "Zero-dependency read-only MIT MCP server for local PDF redaction/metadata leak auditing and querying 17 open voice-agent benchmarks + 25 PDF/OOXML fidelity fixtures.",
   "author": {
     "name": "Sophon LLC",

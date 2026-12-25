@@ -1,6 +1,6 @@
 # Sophon MCP (`io.github.Sophon-LLC/sophon-mcp`)
 
-**Sophon MCP** is a zero-dependency, MIT-licensed **Model Context Protocol (MCP)** server (`Node.js >= 20`) published on the [Official Model Context Protocol Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Sophon-LLC%2Fsophon-mcp/versions/latest) (`v1.0.9`).
+**Sophon MCP** is a zero-dependency, MIT-licensed **Model Context Protocol (MCP)** server (`Node.js >= 20`) published on the [Official Model Context Protocol Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Sophon-LLC%2Fsophon-mcp/versions/latest) (`v1.0.10`).
 
 It supports **stdio**, **MCPB desktop bundles (`.mcpb`)**, and **Streamable HTTP** (`--http --port 3333`) so AI coding agents and desktop assistants can audit PDF redaction & metadata leaks locally with zero file uploads and query open voice-agent and document-fidelity benchmarks.
 
@@ -15,7 +15,7 @@ It supports **stdio**, **MCPB desktop bundles (`.mcpb`)**, and **Streamable HTTP
       "command": "npx",
       "args": [
         "-y",
-        "github:Sophon-LLC/sophon-mcp#v1.0.9"
+        "github:Sophon-LLC/sophon-mcp#v1.0.10"
       ]
     }
   }
@@ -24,9 +24,9 @@ It supports **stdio**, **MCPB desktop bundles (`.mcpb`)**, and **Streamable HTTP
 
 ### 2. Official `.mcpb` Desktop Bundle
 
-Download the SHA-256 verified desktop bundle from [GitHub Releases (`v1.0.9`)](https://github.com/Sophon-LLC/sophon-mcp/releases/tag/v1.0.9):
+Download the SHA-256 verified desktop bundle from [GitHub Releases (`v1.0.10`)](https://github.com/Sophon-LLC/sophon-mcp/releases/tag/v1.0.10):
 
-- `https://github.com/Sophon-LLC/sophon-mcp/releases/download/v1.0.9/sophon-mcp.mcpb`
+- `https://github.com/Sophon-LLC/sophon-mcp/releases/download/v1.0.10/sophon-mcp.mcpb`
 
 ### 3. Stateless Streamable HTTP Server
 
@@ -55,7 +55,7 @@ Built and maintained by [Sophon LLC](https://sophoninc.com/) ([Verification Port
 
 ## Ecosystem Integrations (CLI, GitHub Action + SARIF 2.1.0, pre-commit, n8n, Open WebUI & RAG)
 
-- **Standalone CLI (`--json`, `--sarif`, `--summary-file`):** `npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.0.9 sophon-pdf-audit --fail-on high --sarif audit.sarif ./docs/`
+- **Standalone CLI (`--json`, `--sarif`, `--summary-file`):** `npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.0.10 sophon-pdf-audit --fail-on high --sarif audit.sarif ./docs/`
 - **Zero-Dependency Python Stdlib CLI (`python/`):** Pure Python 3.9+ package (`sophon-pdf-audit`) with single-pass `O(N)` PDF auditing, compressed `/ObjStm` & hex UTF-16BE `/Info` detection, fail-closed exit codes `0/1/2`, and PyPI OIDC Trusted Publishing workflow (`.github/workflows/publish-pypi.yml`)
 - **Stateless Remote MCP (Cloudflare Workers):** [`examples/remote-mcp-worker/`](https://github.com/Sophon-LLC/sophon-mcp/tree/main/examples/remote-mcp-worker) (`POST /mcp`, `GET /health`, `GET /.well-known/mcp.json`, zero persistence, `file_path` disabled over HTTP)
 - **Composite GitHub Action (`action.yml`) + GitHub Code Scanning:** `uses: Sophon-LLC/sophon-mcp@main` with `sarif-file: 'sophon-pdf-audit.sarif'` + `github/codeql-action/upload-sarif@v3` (zero external dependencies, standard OASIS SARIF 2.1.0 rules `SOPHON-PDF-001`–`006`, Markdown table in `$GITHUB_STEP_SUMMARY`)

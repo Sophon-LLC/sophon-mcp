@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "sophon-mcp",
-  "version": "1.0.9",
+  "version": "1.0.10",
   "description": "Read-only, zero-dependency Node.js MCP server and Agent Skill for offline PDF black-box redaction leak & metadata auditing, OOXML fidelity fixture lookups, and open voice-agent benchmarks.",
   "author": {
     "name": "Sophon LLC",

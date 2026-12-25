@@ -379,6 +379,80 @@ class TestSophonPdfAuditPython(unittest.TestCase):
         self.assertEqual(rep_dos["risk_level"], "clean")
         self.assertLess(elapsed_ms, 1000.0, f"Python unclosed /Author < flood too slow: {elapsed_ms:.1f}ms")
 
+    def test_v1010_literal_evasion_big_ap_rotated_polygon_and_nested_annot_dos(self):
+        import importlib.util as _ilu
+        import time as _time
+
+        spec = _ilu.spec_from_file_location(
+            "open_webui_tool_v1010",
+            str(pathlib.Path(__file__).resolve().parents[2] / "examples" / "integrations" / "open-webui-pdf-redaction-audit-tool.py"),
+        )
+        ow = _ilu.module_from_spec(spec)
+        spec.loader.exec_module(ow)
+
+        base_text = b"BT /F1 12 Tf 100 700 Td (SECRET-V1010) Tj ET\n"
+        wrap = lambda extra: b"%PDF-1.5\n1 0 obj << /Length " + str(len(base_text)).encode() + b" >>\nstream\n" + base_text + b"endstream\nendobj\n" + extra + b"\n%%EOF\n"
+
+        big_ap = b"/AP << /N << /IC [1 1 1] /Pad (" + (b"x" * 3000) + b") >> >>"
+        cases = [
+            ("literal-lt-lt-evasion", wrap(b"2 0 obj << /IC [0 0 0] /Rect [70 690 300 720] /Contents (Note << secret /IC [1 1 1]) /Subtype /Square >> endobj"), "high", True),
+            ("spoofed-subtype-in-literal", wrap(b"2 0 obj << /Type /Annot /Subtype /Text /Contents (See << /Subtype /Square /Rect [70 690 300 720] /IC [0 0 0] >>) >> endobj"), "medium", False),
+            ("big-3kb-inline-ap", wrap(b"2 0 obj << /Type /Annot " + big_ap + b" /Subtype /Square /Rect [70 690 300 720] /IC [0 0 0] >> endobj"), "high", True),
+            ("rotated-45-poly-1pt-thin", b"%PDF-1.5\n1 0 obj << /Length 145 >>\nstream\nBT /F1 12 Tf 135 135 Td (NEAR-DIAG-POLY) Tj ET\nq 0.7071 0.7071 -0.7071 0.7071 100 100 cm 0 g 0 0 m 100 0 l 100 1 l 0 1 l h f Q\nendstream\nendobj\n%%EOF\n", "clean", False),
+            ("rotated-45-poly-100x20-box", b"%PDF-1.5\n1 0 obj << /Length 148 >>\nstream\nBT /F1 12 Tf 135 140 Td (UNDER-DIAG-POLY) Tj ET\nq 0.7071 0.7071 -0.7071 0.7071 100 100 cm 0 g 0 0 m 100 0 l 100 20 l 0 20 l h f Q\nendstream\nendobj\n%%EOF\n", "high", True),
+        ]
+        for label, pdf_bytes, exp_risk, exp_overlay in cases:
+            for eng, fn in (("core", audit_pdf_bytes_stdlib), ("open-webui", ow.audit_pdf_bytes_stdlib)):
+                rep = fn(pdf_bytes)
+                self.assertEqual(rep["risk_level"], exp_risk, f"{eng} failed risk on {label}")
+                self.assertEqual(rep["signals"]["possible_overlay_redaction_risk"], exp_overlay, f"{eng} failed overlay on {label}")
+
+        nested_flood = b"%PDF-1.5\n" + (b"<< /Subtype /Square " * 50000) + b"\n%%EOF\n"
+        t0 = _time.perf_counter()
+        rep_flood = audit_pdf_bytes_stdlib(nested_flood)
+        elapsed_ms = (_time.perf_counter() - t0) * 1000.0
+        self.assertLess(elapsed_ms, 1500.0, f"Python nested << /Subtype flood too slow: {elapsed_ms:.1f}ms")
+        self.assertGreaterEqual(rep_flood["signals"]["uninspected_streams"], 1)
+
+        # Unclosed `(` / `<` before dark annotation or /FlateDecode stream MUST NOT fail open
+        import zlib as _zlib
+        unclosed_annot = wrap(b"5 0 obj (unclosed literal\nendobj\n6 0 obj << /Type /Annot /Subtype /Square /Rect [70 690 300 720] /IC [0 0 0] >> endobj")
+        flate_ov = _zlib.compress(b"BT /F1 12 Tf 100 700 Td (FLATE-AFTER-UNCLOSED) Tj ET\n0 0 0 rg 70 690 230 30 re f\n")
+        unclosed_flate_paren = (
+            b"%PDF-1.5\n1 0 obj (unclosed\nendobj\n2 0 obj << /Filter /FlateDecode /Length "
+            + str(len(flate_ov)).encode()
+            + b" >>\nstream\n"
+            + flate_ov
+            + b"\nendstream\nendobj\n%%EOF\n"
+        )
+        unclosed_flate_angle = (
+            b"%PDF-1.5\n1 0 obj <unclosed\nendobj\n2 0 obj << /Filter /FlateDecode /Length "
+            + str(len(flate_ov)).encode()
+            + b" >>\nstream\n"
+            + flate_ov
+            + b"\nendstream\nendobj\n%%EOF\n"
+        )
+        solo_unclosed = b"%PDF-1.5\n1 0 obj (unclosed\nendobj\n%%EOF\n"
+        for eng, fn in (("core", audit_pdf_bytes_stdlib), ("open-webui", ow.audit_pdf_bytes_stdlib)):
+            r1 = fn(unclosed_annot)
+            self.assertEqual(r1["risk_level"], "high", eng)
+            self.assertTrue(r1["signals"]["possible_overlay_redaction_risk"], eng)
+            self.assertGreaterEqual(r1["signals"]["uninspected_streams"], 1, eng)
+            for payload in (unclosed_flate_paren, unclosed_flate_angle):
+                rf = fn(payload)
+                self.assertEqual(rf["risk_level"], "high", eng)
+                self.assertEqual(rf["signals"]["flate_streams_decompressed"], 1, eng)
+            rs = fn(solo_unclosed)
+            self.assertEqual(rs["risk_level"], "low", eng)
+            self.assertGreaterEqual(rs["signals"]["uninspected_streams"], 1, eng)
+
+        paren_flood = b"%PDF-1.5\n" + (b"( " * 2_200_000) + b"\n%%EOF\n"
+        t1 = _time.perf_counter()
+        rep_pf = audit_pdf_bytes_stdlib(paren_flood)
+        self.assertLess((_time.perf_counter() - t1) * 1000.0, 1500.0)
+        self.assertEqual(rep_pf["risk_level"], "low")
+        self.assertGreaterEqual(rep_pf["signals"]["uninspected_streams"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

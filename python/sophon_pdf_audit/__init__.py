@@ -9,7 +9,7 @@ from .core import (
     filter_safe_pdfs,
 )
 
-__version__ = "1.0.9"
+__version__ = "1.0.10"
 __all__ = [
     "__version__",
     "PdfRedactionLeakError",

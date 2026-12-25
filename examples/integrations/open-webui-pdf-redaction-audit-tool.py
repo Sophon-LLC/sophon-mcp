@@ -2,7 +2,7 @@
 title: Sophon Offline PDF Redaction & Metadata Auditor
 author: Sophon LLC
 author_url: https://github.com/Sophon-LLC/sophon-mcp
-version: 1.0.9
+version: 1.0.10
 license: MIT
 description: Zero-dependency offline O(N) PDF static auditor (Python stdlib). Detects fake black-box overlay redactions (unified CTM-aware literal & hex Tj/TJ and stateful graphics fill colors), residual /Info (including PDF 1.5+ /ObjStm & hex UTF-16BE) and XMP metadata, unflattened annotations, /OCProperties, /CropBox+/MediaBox, and multiple %%EOF incremental updates before sharing or RAG ingestion.
 """
@@ -56,13 +56,15 @@ def _safe_float(val: str) -> Optional[float]:
         return None
 
 
-def _inspect_pdf_streams(raw_bytes: bytes, latin1: str) -> tuple[list[str], str, int, int]:
+def _inspect_pdf_streams(raw_bytes: bytes, latin1: str) -> tuple[list[str], str, str, int, int]:
     """Single-pass O(N) forward PDF stream scanner with ISO 32000-1 O(1) /Length probe."""
     decoded_parts: list[str] = []
     filtered_ranges: list[tuple[int, int]] = []
+    all_stream_ranges: list[tuple[int, int]] = []
     flate_decompressed = 0
     uninspected_streams = 0
     total_inflated = 0
+    malformed_paren_resyncs = 0
 
     n = len(latin1)
     i = 0
@@ -81,9 +83,11 @@ def _inspect_pdf_streams(raw_bytes: bytes, latin1: str) -> tuple[list[str], str,
                 i += 1
             continue
         if ch == "(":
+            open_pos = i
+            scan_limit = min(n, open_pos + 65536)
             depth = 1
             i += 1
-            while i < n and depth > 0:
+            while i < scan_limit and depth > 0:
                 sc = latin1[i]
                 if sc == "\\":
                     i += 2
@@ -93,6 +97,13 @@ def _inspect_pdf_streams(raw_bytes: bytes, latin1: str) -> tuple[list[str], str,
                 elif sc == ")":
                     depth -= 1
                 i += 1
+            if depth > 0:
+                uninspected_streams += 1
+                if malformed_paren_resyncs < 8:
+                    malformed_paren_resyncs += 1
+                    i = open_pos + 1
+                else:
+                    i = scan_limit
             if dict_depth == 0:
                 last_dict = None
             continue
@@ -112,8 +123,7 @@ def _inspect_pdf_streams(raw_bytes: bytes, latin1: str) -> tuple[list[str], str,
             i += 2
             continue
         if ch == "<":
-            close = latin1.find(">", i + 1)
-            i = (close + 1) if close != -1 else n
+            i = _skip_hex_string_if_valid(latin1, i, n)
             if dict_depth == 0:
                 last_dict = None
             continue
@@ -155,6 +165,7 @@ def _inspect_pdf_streams(raw_bytes: bytes, latin1: str) -> tuple[list[str], str,
                         uninspected_streams += 1
                     break
                 i = end_idx + 9
+                all_stream_ranges.append((data_start, end_idx))
 
                 if dict_str is None:
                     uninspected_streams += 1
@@ -207,21 +218,24 @@ def _inspect_pdf_streams(raw_bytes: bytes, latin1: str) -> tuple[list[str], str,
             last_dict = None
         i += 1
 
-    if filtered_ranges:
+    def _strip_ranges(ranges: list[tuple[int, int]]) -> str:
+        if not ranges:
+            return latin1
         chunks: list[str] = []
         pos = 0
-        for rs, re_idx in filtered_ranges:
+        for rs, re_idx in ranges:
             if rs > pos:
                 chunks.append(latin1[pos:rs])
             chunks.append("\n")
             pos = re_idx
         if pos < len(latin1):
             chunks.append(latin1[pos:])
-        stripped_latin1 = "".join(chunks)
-    else:
-        stripped_latin1 = latin1
+        return "".join(chunks)
 
-    return decoded_parts, stripped_latin1, flate_decompressed, uninspected_streams
+    stripped_latin1 = _strip_ranges(filtered_ranges)
+    non_stream_latin1 = _strip_ranges(all_stream_ranges)
+
+    return decoded_parts, stripped_latin1, non_stream_latin1, flate_decompressed, uninspected_streams
 
 
 def _decode_hex_token(raw_hex: str) -> str:
@@ -670,7 +684,7 @@ def _extract_content_spans_and_dark_rects(
                 if len(pending_paths) < 256:
                     px, py = _apply_ctm(ctm, vals[0], vals[1])
                     if math.isfinite(px) and math.isfinite(py):
-                        current_bbox = [1.0, px, py, px, py]
+                        current_bbox = [1.0, px, py, px, py, [(px, py)], False, False]
                         pending_paths.append(current_bbox)
                     else:
                         current_bbox = None
@@ -692,6 +706,13 @@ def _extract_content_spans_and_dark_rects(
                         current_bbox[3] = px
                     if py > current_bbox[4]:
                         current_bbox[4] = py
+                    if tok == "l":
+                        if len(current_bbox[5]) < 256:
+                            current_bbox[5].append((px, py))
+                        else:
+                            current_bbox[7] = True
+                    else:
+                        current_bbox[6] = True
             op_stack.clear()
         elif tok == "h":
             current_bbox = None
@@ -700,6 +721,8 @@ def _extract_content_spans_and_dark_rects(
             if dark_fill and pending_paths:
                 for box in pending_paths:
                     if box[0] < 3.0 or (box[3] - box[1]) < 4.0 or (box[4] - box[2]) < 4.0:
+                        continue
+                    if len(box) >= 8 and (not box[6]) and (not box[7]) and _polygon_min_thickness(box[5]) < 3.99:
                         continue
                     if state["total_rects"] >= MAX_RECTS_TOTAL:
                         state["hit_cap"] = True
@@ -718,47 +741,78 @@ def _extract_content_spans_and_dark_rects(
     return spans, rects
 
 
-def _extract_balanced_dict_around(text: str, anchor_idx: int, anchor_len: int, max_span: int = 1200) -> Optional[str]:
-    min_start = max(0, anchor_idx - max_span)
-    max_end = min(len(text), anchor_idx + anchor_len + max_span)
-    depth = 0
-    dict_start = -1
-    i = anchor_idx - 1
-    while i >= min_start:
-        if i > min_start and text[i] == ">" and text[i - 1] == ">":
-            depth += 1
-            i -= 2
-            continue
-        if i > min_start and text[i] == "<" and text[i - 1] == "<":
-            if depth == 0:
-                dict_start = i - 1
-                break
-            depth -= 1
-            i -= 2
-            continue
-        i -= 1
-    if dict_start == -1:
-        return None
+def _polygon_min_thickness(pts: list[tuple[float, float]]) -> float:
+    n = len(pts)
+    if n < 3:
+        return 0.0
+    twice_area = 0.0
+    perimeter = 0.0
+    for i in range(n):
+        x1, y1 = pts[i]
+        x2, y2 = pts[(i + 1) % n]
+        twice_area += x1 * y2 - x2 * y1
+        perimeter += math.hypot(x2 - x1, y2 - y1)
+    area = abs(twice_area) * 0.5
+    if perimeter <= 0.0 or area <= 0.0:
+        return 0.0
+    h = perimeter * 0.5
+    disc = h * h - 4.0 * area
+    return (h - math.sqrt(disc)) * 0.5 if disc > 0.0 else h * 0.5
 
-    fwd_depth = 0
-    i = dict_start
-    while i < max_end:
-        ch = text[i]
+
+def _skip_hex_string_if_valid(text: str, idx: int, limit: int) -> int:
+    j = idx + 1
+    while j < limit:
+        ch = text[j]
+        if ch in _HEX_CHARS or ch in _PDF_WS:
+            j += 1
+            continue
+        if ch == ">":
+            return j + 1
+        return idx + 1
+    return idx + 1
+
+
+def _strip_nested_dicts_and_literals(d: str) -> str:
+    out: list[str] = []
+    end = len(d) - 2
+    i = 2
+    depth = 0
+    while i < end:
+        ch = d[i]
+        if ch == "%":
+            i += 1
+            while i < end and d[i] not in ("\n", "\r"):
+                i += 1
+            if depth == 0:
+                out.append(" ")
+            continue
         if ch == "(":
-            _, i = _scan_literal_string(text, i, max_end, False)
+            _, i = _scan_literal_string(d, i, end, False)
+            if depth == 0:
+                out.append(" ")
             continue
-        if ch == "<" and i + 1 < max_end and text[i + 1] == "<":
-            fwd_depth += 1
+        if ch == "<":
+            if i + 1 < end and d[i + 1] == "<":
+                depth += 1
+                i += 2
+                if depth == 1:
+                    out.append(" ")
+                continue
+            next_hex = _skip_hex_string_if_valid(d, i, end)
+            if depth == 0:
+                out.append(d[i:next_hex])
+            i = next_hex
+            continue
+        if ch == ">" and i + 1 < end and d[i + 1] == ">":
+            if depth > 0:
+                depth -= 1
             i += 2
             continue
-        if ch == ">" and i + 1 < max_end and text[i + 1] == ">":
-            fwd_depth -= 1
-            i += 2
-            if fwd_depth == 0:
-                return text[dict_start:i]
-            continue
+        if depth == 0:
+            out.append(ch)
         i += 1
-    return None
+    return "".join(out)
 
 
 def _parse_annot_color(d: str, pattern: re.Pattern[str]) -> Optional[list[float]]:
@@ -788,21 +842,131 @@ def _is_dark_color_array(vals: Optional[list[float]]) -> bool:
     return False
 
 
+def _scan_literal_closed(s: str, start: int, end: int) -> tuple[int, bool]:
+    i = start + 1
+    depth = 1
+    while i < end and depth > 0:
+        ch = s[i]
+        if ch == "\\" and i + 1 < end:
+            i += 2
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i + 1, True
+        i += 1
+    return i, False
+
+
 def _extract_dark_annot_rects(text: str, state: dict) -> list[tuple[float, float, float, float]]:
     rects: list[tuple[float, float, float, float]] = []
+    if SUBTYPE_RE.search(text) is None:
+        return rects
+    max_span = 16384
+    fwd_budget = max(len(text) * 2, 65536)
+    fwd_spent = 0
+    cursor = 0
+    malformed_paren_resyncs = 0
+    open_stack: list[int] = []
+    tried_dict_starts: set[int] = set()
+    n = len(text)
     for m in SUBTYPE_RE.finditer(text):
         subtype = m.group(1)
-        d = _extract_balanced_dict_around(text, m.start(), m.end() - m.start(), 1200)
-        if not d:
+        anchor = m.start()
+        anchor_end = m.end()
+        while cursor < anchor:
+            ch = text[cursor]
+            if ch == "%":
+                cursor += 1
+                while cursor < n and text[cursor] not in ("\n", "\r"):
+                    cursor += 1
+                continue
+            if ch == "(":
+                open_pos = cursor
+                scan_limit = min(n, open_pos + 65536)
+                nxt, closed = _scan_literal_closed(text, open_pos, scan_limit)
+                if closed:
+                    cursor = nxt
+                else:
+                    state["hit_cap"] = True
+                    if malformed_paren_resyncs < 8:
+                        malformed_paren_resyncs += 1
+                        cursor = open_pos + 1
+                    else:
+                        cursor = scan_limit
+                continue
+            if ch == "<":
+                if cursor + 1 < n and text[cursor + 1] == "<":
+                    open_stack.append(cursor)
+                    cursor += 2
+                    continue
+                cursor = _skip_hex_string_if_valid(text, cursor, n)
+                continue
+            if ch == ">" and cursor + 1 < n and text[cursor + 1] == ">":
+                if open_stack:
+                    open_stack.pop()
+                cursor += 2
+                continue
+            cursor += 1
+        if cursor > anchor or not open_stack:
             continue
-        rm = RECT_FIELD_RE.search(d)
+        dict_start = open_stack[-1]
+        if anchor - dict_start > max_span or dict_start in tried_dict_starts:
+            continue
+        tried_dict_starts.add(dict_start)
+
+        limit = min(n, dict_start + max_span)
+        fwd = anchor_end
+        fwd_depth = 1
+        dict_end = -1
+        while fwd < limit:
+            fwd_spent += 1
+            if fwd_spent > fwd_budget:
+                state["hit_cap"] = True
+                return rects
+            ch = text[fwd]
+            if ch == "%":
+                fwd += 1
+                while fwd < limit and text[fwd] not in ("\n", "\r"):
+                    fwd += 1
+                continue
+            if ch == "(":
+                open_pos = fwd
+                nxt, closed = _scan_literal_closed(text, open_pos, limit)
+                if closed:
+                    fwd = nxt
+                else:
+                    state["hit_cap"] = True
+                    fwd = open_pos + 1
+                continue
+            if ch == "<":
+                if fwd + 1 < limit and text[fwd + 1] == "<":
+                    fwd_depth += 1
+                    fwd += 2
+                    continue
+                fwd = _skip_hex_string_if_valid(text, fwd, limit)
+                continue
+            if ch == ">" and fwd + 1 < limit and text[fwd + 1] == ">":
+                fwd_depth -= 1
+                fwd += 2
+                if fwd_depth == 0:
+                    dict_end = fwd
+                    break
+                continue
+            fwd += 1
+        if dict_end == -1:
+            continue
+        top_d = _strip_nested_dicts_and_literals(text[dict_start:dict_end])
+        rm = RECT_FIELD_RE.search(top_d)
         if not rm:
             continue
         coords = [_safe_float(rm.group(k)) for k in (1, 2, 3, 4)]
         if any(v is None for v in coords):
             continue
-        ic_vals = _parse_annot_color(d, IC_FIELD_RE)
-        c_vals = None if ic_vals is not None else _parse_annot_color(d, C_FIELD_RE)
+        ic_vals = _parse_annot_color(top_d, IC_FIELD_RE)
+        c_vals = None if ic_vals is not None else _parse_annot_color(top_d, C_FIELD_RE)
         is_dark = subtype == "Redact" or (_is_dark_color_array(ic_vals) if ic_vals is not None else _is_dark_color_array(c_vals))
         if not is_dark:
             continue
@@ -889,9 +1053,10 @@ def audit_pdf_bytes_stdlib(pdf_bytes: bytes, canary: Optional[str] = None) -> di
         return {"valid_pdf_header": False, "risk_level": "invalid", "findings": ["Missing %PDF-x.y header within first 1024 bytes."]}
 
     latin1 = raw.decode("latin-1", errors="ignore")
-    decoded_parts, stripped_latin1, flate_decompressed, uninspected_streams = _inspect_pdf_streams(raw, latin1)
+    decoded_parts, stripped_latin1, non_stream_latin1, flate_decompressed, uninspected_streams = _inspect_pdf_streams(raw, latin1)
     corpora = [latin1, *decoded_parts]
     stream_corpora = [stripped_latin1, *decoded_parts]
+    annot_corpora = [non_stream_latin1, *decoded_parts]
     scan_state = {"hit_cap": False, "total_spans": 0, "total_rects": 0}
 
     eof_count = latin1.count("%%EOF")
@@ -912,9 +1077,9 @@ def audit_pdf_bytes_stdlib(pdf_bytes: bytes, canary: Optional[str] = None) -> di
     all_spans: list[tuple[str, float, float]] = []
     all_rects: list[tuple[float, float, float, float]] = []
     overlay_risk = False
-    for c in stream_corpora:
-        spans, rects = _extract_content_spans_and_dark_rects(c, scan_state)
-        annot_rects = _extract_dark_annot_rects(c, scan_state)
+    for c_stream, c_annot in zip(stream_corpora, annot_corpora):
+        spans, rects = _extract_content_spans_and_dark_rects(c_stream, scan_state)
+        annot_rects = _extract_dark_annot_rects(c_annot, scan_state)
         all_spans.extend(spans)
         all_rects.extend(rects)
         all_rects.extend(annot_rects)

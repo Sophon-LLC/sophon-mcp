@@ -4,7 +4,7 @@ import { BENCHMARKS, FIXTURES } from './catalog-data.mjs';
 
 export const SERVER_INFO = {
   name: 'sophon-mcp',
-  version: '1.0.9',
+  version: '1.0.10',
 };
 
 export const PROTOCOL_VERSION = '2025-03-26';

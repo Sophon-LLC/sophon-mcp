@@ -10,7 +10,7 @@ Use this skill whenever the user asks to verify whether a redacted PDF is safe t
 
 ## Workflow
 
-1. **Prefer the read-only `sophon-mcp` server or CLI** (`io.github.Sophon-LLC/sophon-mcp` v1.0.9, MIT):
+1. **Prefer the read-only `sophon-mcp` server or CLI** (`io.github.Sophon-LLC/sophon-mcp` v1.0.10, MIT):
    - Call `audit_pdf_bytes_locally` with the local PDF file path (or base64 payload if already in memory), or run `sophon-pdf-audit --fail-on high --sarif audit.sarif <path>` in CI/CD (exit codes: `0` = clean/below threshold, `1` = findings at/above threshold, `2` = invalid option, nonexistent/non-PDF/corrupt/0-byte/`>5 MiB`/unreadable file, or empty dir without `--allow-empty`; emits OASIS SARIF 2.1.0 for GitHub Code Scanning).
    - Optionally call `list_pdf_ooxml_fixtures` to compare against the 25 deterministic synthetic fixtures from `Sophon-LLC/office-pdf-local-fidelity-benchmark`.
 2. **Inspect the audit findings offline (zero uploads)**:

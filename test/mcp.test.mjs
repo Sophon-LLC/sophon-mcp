@@ -389,3 +389,78 @@ test('v1.0.9 PDF audit hardening: /IC vs /C + CMYK + nested /AP annotations, rot
   assert.equal(dosRep.risk_level, 'clean');
   assert.ok(dt < 500, `Unclosed /Author < flood too slow: ${dt.toFixed(1)}ms`);
 });
+
+test('v1.0.10 adversarial hardening: literal << evasion, spoofed /Subtype in literal, 3KB inline /AP, nested /AP /IC override, rotated 45deg m/l/h/f thin rule vs box, and nested << /Subtype DoS', () => {
+  const baseText = 'BT /F1 12 Tf 100 700 Td (SECRET-V1010) Tj ET\n';
+  const wrap = (extra) =>
+    Buffer.from(`%PDF-1.5\n1 0 obj << /Length ${baseText.length} >>\nstream\n${baseText}endstream\nendobj\n${extra}\n%%EOF\n`, 'latin1');
+
+  // 1. /IC [0 0 0] BEFORE /Contents (Note << secret) BEFORE /Subtype /Square -> MUST be caught (no << truncation bypass!)
+  assert.equal(
+    auditPdfBuffer(wrap('2 0 obj << /IC [0 0 0] /Rect [70 690 300 720] /Contents (Note << secret /IC [1 1 1]) /Subtype /Square >> endobj')).risk_level,
+    'high',
+  );
+  // 2. Spoofed /Subtype /Square inside /Contents (...) literal string -> MUST NOT flag overlay risk
+  const spoofRep = auditPdfBuffer(wrap('2 0 obj << /Type /Annot /Subtype /Text /Contents (See << /Subtype /Square /Rect [70 690 300 720] /IC [0 0 0] >>) >> endobj'));
+  assert.equal(spoofRep.signals.possible_overlay_redaction_risk, false);
+  assert.equal(spoofRep.risk_level, 'medium');
+  // 3. Large 3 KB inline /AP << /N << /Pad (...) /IC [1 1 1] >> >> before /Subtype /Square -> MUST be caught
+  const bigAp = `/AP << /N << /IC [1 1 1] /Pad (${'x'.repeat(3000)}) >> >>`;
+  assert.equal(
+    auditPdfBuffer(wrap(`2 0 obj << /Type /Annot ${bigAp} /Subtype /Square /Rect [70 690 300 720] /IC [0 0 0] >> endobj`)).risk_level,
+    'high',
+  );
+  // 4. Rotated 45-degree 1pt thin rule via m/l/h/f polygon -> clean (zero FP); rotated 100x20 m/l/h/f box -> high
+  const rotPolyThin = 'BT /F1 12 Tf 135 135 Td (NEAR-DIAG-POLY) Tj ET\nq 0.7071 0.7071 -0.7071 0.7071 100 100 cm 0 g 0 0 m 100 0 l 100 1 l 0 1 l h f Q\n';
+  assert.equal(
+    auditPdfBuffer(Buffer.from(`%PDF-1.5\n1 0 obj << /Length ${rotPolyThin.length} >>\nstream\n${rotPolyThin}endstream\nendobj\n%%EOF\n`, 'latin1')).risk_level,
+    'clean',
+  );
+  const rotPolyBox = 'BT /F1 12 Tf 135 140 Td (UNDER-DIAG-POLY) Tj ET\nq 0.7071 0.7071 -0.7071 0.7071 100 100 cm 0 g 0 0 m 100 0 l 100 20 l 0 20 l h f Q\n';
+  assert.equal(
+    auditPdfBuffer(Buffer.from(`%PDF-1.5\n1 0 obj << /Length ${rotPolyBox.length} >>\nstream\n${rotPolyBox}endstream\nendobj\n%%EOF\n`, 'latin1')).risk_level,
+    'high',
+  );
+  // 5. O(N) anti-DoS on 50,000 nested unclosed `<< /Subtype /Square ` tokens (~1.0 MB) finishes fast & flags cap safely
+  const nestedFlood = Buffer.from('%PDF-1.5\n' + '<< /Subtype /Square '.repeat(50000) + '\n%%EOF\n', 'latin1');
+  const t1 = performance.now();
+  const floodRep = auditPdfBuffer(nestedFlood);
+  assert.ok(performance.now() - t1 < 500, 'Nested << /Subtype /Square flood too slow');
+  assert.ok(floodRep.signals.uninspected_streams >= 1);
+
+  // 6. Unclosed `(` or `<` before dark annotation or /FlateDecode stream MUST NOT fail open — resyncs & catches leak!
+  const unclosedAnnot = wrap(
+    '5 0 obj (unclosed literal\nendobj\n6 0 obj << /Type /Annot /Subtype /Square /Rect [70 690 300 720] /IC [0 0 0] >> endobj',
+  );
+  const repUnclosedAnnot = auditPdfBuffer(unclosedAnnot);
+  assert.equal(repUnclosedAnnot.risk_level, 'high');
+  assert.equal(repUnclosedAnnot.signals.possible_overlay_redaction_risk, true);
+  assert.ok(repUnclosedAnnot.signals.uninspected_streams >= 1);
+
+  const flateOverlay = zlib.deflateSync(
+    Buffer.from('BT /F1 12 Tf 100 700 Td (FLATE-AFTER-UNCLOSED) Tj ET\n0 0 0 rg 70 690 230 30 re f\n', 'latin1'),
+  );
+  for (const prefix of ['1 0 obj (unclosed\nendobj\n', '1 0 obj <unclosed\nendobj\n']) {
+    const flateBuf = Buffer.concat([
+      Buffer.from(`%PDF-1.5\n${prefix}2 0 obj << /Filter /FlateDecode /Length ${flateOverlay.length} >>\nstream\n`, 'latin1'),
+      flateOverlay,
+      Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+    const repF = auditPdfBuffer(flateBuf);
+    assert.equal(repF.risk_level, 'high');
+    assert.equal(repF.signals.possible_overlay_redaction_risk, true);
+    assert.equal(repF.signals.flate_streams_decompressed, 1);
+  }
+
+  // 7. Standalone unclosed `(` fails safe (low + uninspected >= 1) and 4.4 MB unclosed `(` flood stays linear O(N)
+  const soloUnclosed = auditPdfBuffer(Buffer.from('%PDF-1.5\n1 0 obj (unclosed\nendobj\n%%EOF\n', 'latin1'));
+  assert.equal(soloUnclosed.risk_level, 'low');
+  assert.ok(soloUnclosed.signals.uninspected_streams >= 1);
+
+  const parenFlood = Buffer.from('%PDF-1.5\n' + '( '.repeat(2200000) + '\n%%EOF\n', 'latin1');
+  const t2 = performance.now();
+  const repParenFlood = auditPdfBuffer(parenFlood);
+  assert.ok(performance.now() - t2 < 500, '4.4 MB unclosed ( flood too slow');
+  assert.equal(repParenFlood.risk_level, 'low');
+  assert.ok(repParenFlood.signals.uninspected_streams >= 1);
+});
