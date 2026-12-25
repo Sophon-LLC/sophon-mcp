@@ -240,12 +240,39 @@ function decodePdfLiteralStrings(fragment) {
   return parts;
 }
 
+function isWordChar(code) {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 95
+  );
+}
+
+function findTokenWithWordBounds(str, token, fromIndex) {
+  let idx = fromIndex;
+  while (idx <= str.length - token.length) {
+    const pos = str.indexOf(token, idx);
+    if (pos === -1) return -1;
+    const beforeOk = pos === 0 || !isWordChar(str.charCodeAt(pos - 1));
+    const afterPos = pos + token.length;
+    const afterOk = afterPos >= str.length || !isWordChar(str.charCodeAt(afterPos));
+    if (beforeOk && afterOk) return pos;
+    idx = pos + 1;
+  }
+  return -1;
+}
+
 function extractPositionedTextSpans(streamContent) {
   const spans = [];
-  const btRe = /\bBT\b([\s\S]*?)\bET\b/g;
-  let m;
-  while ((m = btRe.exec(streamContent)) !== null) {
-    const blk = m[1];
+  let cursor = 0;
+  while (cursor < streamContent.length) {
+    const btPos = findTokenWithWordBounds(streamContent, 'BT', cursor);
+    if (btPos === -1) break;
+    const etPos = findTokenWithWordBounds(streamContent, 'ET', btPos + 2);
+    if (etPos === -1) break;
+    const blk = streamContent.slice(btPos + 2, etPos);
+    cursor = etPos + 2;
     let tx = 0;
     let ty = 0;
     const opRe =
@@ -321,11 +348,16 @@ function extractDarkRectangles(streamContent) {
 
 function extractDarkAnnotationRects(latin1) {
   const rects = [];
-  const annotRe = /<<[\s\S]{0,600}?\/Subtype\s*\/(Square|Redact|Highlight|Ink)[\s\S]{0,600}?>>/g;
+  const subtypeRe = /\/Subtype\s*\/(Square|Redact|Highlight|Ink)\b/g;
   let m;
-  while ((m = annotRe.exec(latin1)) !== null) {
-    const dict = m[0];
+  while ((m = subtypeRe.exec(latin1)) !== null) {
     const subtype = m[1];
+    const winStart = Math.max(0, m.index - 600);
+    const dictStart = latin1.lastIndexOf('<<', m.index);
+    if (dictStart === -1 || dictStart < winStart) continue;
+    const dictEnd = latin1.indexOf('>>', m.index + m[0].length);
+    if (dictEnd === -1 || dictEnd - (m.index + m[0].length) > 600) continue;
+    const dict = latin1.slice(dictStart, dictEnd + 2);
     const rm = dict.match(/\/Rect\s*\[\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*\]/);
     if (!rm) continue;
     const ic = dict.match(/\/(?:IC|C)\s*\[\s*([-\d.]+)(?:\s+([-\d.]+)\s+([-\d.]+))?\s*\]/);
