@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import { auditOoxmlBuffer, MAX_OOXML_BYTES } from '../src/ooxml-audit.mjs';
+import { auditOoxmlBuffer, MAX_OOXML_BYTES, redactBeaconTarget } from '../src/ooxml-audit.mjs';
 
 const SEVERITY_RANK = { clean: 0, low: 1, medium: 2, high: 3 };
 const OOXML_EXT_RE = /\.(docx|xlsx|pptx|docm|xlsm|pptm)$/i;
@@ -54,6 +54,24 @@ function displayRelPath(filePath) {
   return rel.split(path.sep).join('/');
 }
 
+function escapeMarkdownCell(str) {
+  return String(str || '')
+    .replace(/[\x00-\x1f\x7f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\[/g, '\\[')
+    .replace(/\]/g, '\\]')
+    .replace(/`/g, '\\`')
+    .replace(/\|/g, '\\|');
+}
+
+function escapeMarkdownCode(str) {
+  return String(str || '').replace(/[\x00-\x1f\x7f`|<>\[\]&]/g, '_');
+}
+
 function safeSarifUri(filePath) {
   return displayRelPath(filePath)
     .split('/')
@@ -78,7 +96,11 @@ function buildSarifLog(results) {
       emit('SOPHON-OOXML-001', 'error', `Active macros, ActiveX, DDE field, or external web formula detected in ${uri}.`);
     }
     if ((sig.external_beacon_targets || []).length > 0) {
-      emit('SOPHON-OOXML-002', 'error', `External relationship beacon/remote-template target (${sig.external_beacon_targets[0]}) in ${uri}.`);
+      emit(
+        'SOPHON-OOXML-002',
+        'error',
+        `External relationship beacon/remote-template target (${redactBeaconTarget(sig.external_beacon_targets[0])}) in ${uri}.`
+      );
     }
     if (sig.has_zip_slip || (sig.duplicate_zip_entries_count || 0) > 0 || sig.has_xml_dtd_or_xxe) {
       emit('SOPHON-OOXML-003', 'error', `Archive/XML security anomaly (Zip-Slip, duplicate ZIP entry, or DTD/XXE) in ${uri}.`);
@@ -347,9 +369,9 @@ function main() {
       lines.push('| File | Format | Risk | Findings |');
       lines.push('| :--- | :---: | :---: | :--- |');
       for (const r of results) {
-        const safeFile = displayRelPath(r.file).replace(/[`|\r\n]/g, '_');
-        const summary = r.findings.length > 0 ? r.findings[0].replace(/[|\r\n]/g, ' ') : 'No static issues detected';
-        lines.push(`| \`${safeFile}\` | \`${r.format || 'unknown'}\` | \`${r.risk_level}\` | ${summary} |`);
+        const safeFile = escapeMarkdownCode(displayRelPath(r.file));
+        const summary = r.findings.length > 0 ? escapeMarkdownCell(r.findings[0]) : 'No static issues detected';
+        lines.push(`| \`${safeFile}\` | \`${escapeMarkdownCode(r.format || 'unknown')}\` | \`${escapeMarkdownCode(r.risk_level)}\` | ${summary} |`);
       }
       lines.push('');
     }

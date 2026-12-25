@@ -72,6 +72,24 @@ function displayRelPath(filePath) {
   return rel.split(path.sep).join('/');
 }
 
+function escapeMarkdownCell(str) {
+  return String(str || '')
+    .replace(/[\x00-\x1f\x7f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\[/g, '\\[')
+    .replace(/\]/g, '\\]')
+    .replace(/`/g, '\\`')
+    .replace(/\|/g, '\\|');
+}
+
+function escapeMarkdownCode(str) {
+  return String(str || '').replace(/[\x00-\x1f\x7f`|<>\[\]&]/g, '_');
+}
+
 function safeSarifUri(filePath) {
   return displayRelPath(filePath)
     .split('/')
@@ -378,9 +396,9 @@ function main() {
       lines.push('| File | Risk | Findings |');
       lines.push('| :--- | :---: | :--- |');
       for (const r of results) {
-        const safeFile = displayRelPath(r.file).replace(/[`|\r\n]/g, '_');
-        const summary = r.findings.length > 0 ? r.findings[0].replace(/[|\r\n]/g, ' ') : 'No static issues detected';
-        lines.push(`| \`${safeFile}\` | \`${r.risk_level}\` | ${summary} |`);
+        const safeFile = escapeMarkdownCode(displayRelPath(r.file));
+        const summary = r.findings.length > 0 ? escapeMarkdownCell(r.findings[0]) : 'No static issues detected';
+        lines.push(`| \`${safeFile}\` | \`${escapeMarkdownCode(r.risk_level)}\` | ${summary} |`);
       }
       lines.push('');
     }

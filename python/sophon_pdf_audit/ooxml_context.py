@@ -1,4 +1,4 @@
-"""Zero-dependency Python stdlib Progressive OOXML (.docx/.xlsx/.pptx) Context Extractor (v1.2.0).
+"""Zero-dependency Python stdlib Progressive OOXML (.docx/.xlsx/.pptx) Context Extractor (v1.3.0).
 
 Mirrors Sophon-LLC/sophon-mcp src/ooxml-context.mjs (L0 Manifest / L1 Structural Outline /
 L2 Targeted Anchor Slice) with strict linear O(N) XML scanning, streaming-capped ZIP/ZIP64
@@ -16,8 +16,10 @@ import json
 import math
 import pathlib
 import re
+import struct
 import sys
 import zipfile
+import zlib
 from typing import Any, Callable
 
 from .ooxml import (
@@ -115,6 +117,167 @@ def _truncate_by_tokens(text: str, max_tokens: int) -> tuple[str, bool]:
         else:
             hi = mid - 1
     return text[:lo] + "…", True
+
+
+def _halve_codepoints(text: Any) -> str:
+    s = str(text if text is not None else "")
+    if len(s) <= 1:
+        return ""
+    return s[: len(s) // 2] + ("…" if len(s) > 2 else "")
+
+
+def _enforce_payload_budget(obj: dict[str, Any], max_tokens: int) -> tuple[bool, int]:
+    est = estimate_tokens(obj)
+    if est <= max_tokens:
+        return False, est
+    guard = 0
+    while est > max_tokens and guard < 240:
+        guard += 1
+        if isinstance(obj.get("formula_errors"), list) and obj["formula_errors"]:
+            obj["formula_errors"].pop()
+        elif isinstance(obj.get("rows"), list) and len(obj["rows"]) > 1:
+            obj["rows"].pop()
+            if isinstance(obj.get("rows_returned"), int):
+                obj["rows_returned"] = len(obj["rows"])
+        elif isinstance(obj.get("rows"), list) and len(obj["rows"]) == 1:
+            r0 = obj["rows"][0]
+            if isinstance(r0, list):
+                if len(r0) > 1:
+                    r0.pop()
+                elif len(r0) == 1 and str(r0[0] if r0[0] is not None else ""):
+                    r0[0] = _halve_codepoints(r0[0])
+                else:
+                    obj["rows"] = []
+                    if isinstance(obj.get("rows_returned"), int):
+                        obj["rows_returned"] = 0
+            elif isinstance(r0, dict) and isinstance(r0.get("cells"), list):
+                if len(r0["cells"]) > 1:
+                    r0["cells"].pop()
+                elif len(r0["cells"]) == 1:
+                    c0 = r0["cells"][0]
+                    if c0.get("formula"):
+                        c0["formula"] = _halve_codepoints(c0["formula"])
+                        if not c0["formula"]:
+                            c0.pop("formula", None)
+                    elif c0.get("value"):
+                        c0["value"] = _halve_codepoints(c0["value"])
+                    else:
+                        obj["rows"] = []
+                        if isinstance(obj.get("rows_returned"), int):
+                            obj["rows_returned"] = 0
+                else:
+                    obj["rows"] = []
+                    if isinstance(obj.get("rows_returned"), int):
+                        obj["rows_returned"] = 0
+            else:
+                obj["rows"] = []
+                if isinstance(obj.get("rows_returned"), int):
+                    obj["rows_returned"] = 0
+        elif isinstance(obj.get("markdown"), str) and obj["markdown"]:
+            obj["markdown"] = _halve_codepoints(obj["markdown"])
+        elif isinstance(obj.get("blocks"), list) and len(obj["blocks"]) > 1:
+            obj["blocks"].pop()
+        elif isinstance(obj.get("blocks"), list) and len(obj["blocks"]) == 1:
+            b0 = obj["blocks"][0]
+            if isinstance(b0.get("text"), str) and b0["text"]:
+                b0["text"] = _halve_codepoints(b0["text"])
+            elif isinstance(b0.get("markdown"), str) and b0["markdown"]:
+                b0["markdown"] = _halve_codepoints(b0["markdown"])
+            else:
+                obj["blocks"] = []
+        elif isinstance(obj.get("comments"), list) and len(obj["comments"]) > 1:
+            obj["comments"].pop()
+        elif isinstance(obj.get("comments"), list) and len(obj["comments"]) == 1:
+            c0 = obj["comments"][0]
+            shrunk = False
+            for k in ("text", "author", "date", "id"):
+                if isinstance(c0.get(k), str) and c0[k]:
+                    c0[k] = _halve_codepoints(c0[k])
+                    shrunk = True
+                    break
+            if not shrunk:
+                obj["comments"] = []
+        elif isinstance(obj.get("notes"), list) and len(obj["notes"]) > 1:
+            obj["notes"].pop()
+        elif isinstance(obj.get("notes"), list) and len(obj["notes"]) == 1:
+            n0 = obj["notes"][0]
+            if isinstance(n0.get("notes"), str) and n0["notes"]:
+                n0["notes"] = _halve_codepoints(n0["notes"])
+            elif isinstance(n0.get("title"), str) and n0["title"]:
+                n0["title"] = _halve_codepoints(n0["title"])
+            else:
+                obj["notes"] = []
+        elif isinstance(obj.get("slides"), list) and len(obj["slides"]) > 1:
+            obj["slides"].pop()
+        elif isinstance(obj.get("slides"), list) and len(obj["slides"]) == 1:
+            s0 = obj["slides"][0]
+            if isinstance(s0.get("tables"), list) and s0["tables"]:
+                s0["tables"].pop()
+            elif isinstance(s0.get("notes"), str) and s0["notes"]:
+                s0["notes"] = _halve_codepoints(s0["notes"])
+            elif isinstance(s0.get("paragraphs"), list) and s0["paragraphs"]:
+                if len(s0["paragraphs"]) > 1:
+                    s0["paragraphs"].pop()
+                elif s0["paragraphs"][0]:
+                    s0["paragraphs"][0] = _halve_codepoints(s0["paragraphs"][0])
+                else:
+                    s0["paragraphs"] = []
+            elif isinstance(s0.get("snippet"), str) and s0["snippet"]:
+                s0["snippet"] = _halve_codepoints(s0["snippet"])
+            elif isinstance(s0.get("title"), str) and s0["title"]:
+                s0["title"] = _halve_codepoints(s0["title"])
+            else:
+                obj["slides"] = []
+        elif isinstance(obj.get("tables"), list) and obj["tables"]:
+            obj["tables"].pop()
+        elif isinstance(obj.get("sections"), list) and len(obj["sections"]) > 1:
+            obj["sections"].pop()
+        elif isinstance(obj.get("sections"), list) and len(obj["sections"]) == 1:
+            s0 = obj["sections"][0]
+            if isinstance(s0.get("title"), str) and s0["title"]:
+                s0["title"] = _halve_codepoints(s0["title"])
+            else:
+                obj["sections"] = []
+        elif isinstance(obj.get("sheets"), list) and len(obj["sheets"]) > 1:
+            obj["sheets"].pop()
+        elif isinstance(obj.get("sheets"), list) and len(obj["sheets"]) == 1:
+            sh0 = obj["sheets"][0]
+            if isinstance(sh0.get("sample_rows"), list) and sh0["sample_rows"]:
+                sh0["sample_rows"] = []
+            elif isinstance(sh0.get("formula_examples"), list) and sh0["formula_examples"]:
+                sh0["formula_examples"] = []
+            elif isinstance(sh0.get("formula_errors"), list) and sh0["formula_errors"]:
+                sh0["formula_errors"] = []
+            elif isinstance(sh0.get("headers"), list) and sh0["headers"]:
+                sh0["headers"].pop()
+            else:
+                shrunk = False
+                for k in ("name", "anchor", "dimension"):
+                    if isinstance(sh0.get(k), str) and sh0[k]:
+                        sh0[k] = _halve_codepoints(sh0[k])
+                        shrunk = True
+                        break
+                if not shrunk:
+                    obj["sheets"] = []
+        elif isinstance(obj.get("recommended_anchors"), list) and obj["recommended_anchors"]:
+            obj["recommended_anchors"].pop()
+        elif obj.get("hidden_warning"):
+            obj.pop("hidden_warning", None)
+        elif obj.get("next_anchor"):
+            obj["next_anchor"] = None
+        else:
+            shrunk_top = False
+            for k in ("next_step_hint", "sheet_name", "anchor", "title", "dimension"):
+                if isinstance(obj.get(k), str) and obj[k]:
+                    obj[k] = _halve_codepoints(obj[k])
+                    shrunk_top = True
+                    break
+            if not shrunk_top:
+                break
+        est = estimate_tokens(obj)
+    if "truncated" in obj:
+        obj["truncated"] = True
+    return True, est
 
 
 def _local_name(raw_name: str) -> str:
@@ -235,9 +398,30 @@ def _read_bounded_xml_parts(data: bytes) -> dict[str, str]:
             if budget <= 0 or info.file_size > budget:
                 continue
             try:
-                with zf.open(info, "r") as stream:
-                    chunk = stream.read(budget + 1)
-                if len(chunk) > budget:
+                off = info.header_offset
+                if off + 30 > len(data) or data[off : off + 4] != b"PK\x03\x04":
+                    continue
+                lname, lextra = struct.unpack_from("<HH", data, off + 26)
+                dstart = off + 30 + lname + lextra
+                dend = dstart + info.compress_size
+                if dstart > len(data) or dend > len(data) or dend < dstart:
+                    continue
+                raw_comp = data[dstart:dend]
+                if info.compress_type == zipfile.ZIP_STORED:
+                    if len(raw_comp) > budget:
+                        continue
+                    chunk = raw_comp
+                elif info.compress_type == zipfile.ZIP_DEFLATED:
+                    decomp = zlib.decompressobj(-zlib.MAX_WBITS)
+                    part = decomp.decompress(raw_comp, budget + 1)
+                    if len(part) > budget or decomp.unconsumed_tail:
+                        continue
+                    rem_allow = budget + 1 - len(part)
+                    tail = decomp.flush(rem_allow)
+                    if len(part) + len(tail) > budget:
+                        continue
+                    chunk = part + tail
+                else:
                     continue
             except Exception:
                 continue
@@ -362,11 +546,22 @@ def _col_letters_to_num(letters: str) -> int:
     return n
 
 
-def _parse_cell_ref(ref: str) -> tuple[int, int] | None:
-    m = re.match(r"^([A-Za-z]{1,3})(\d+)$", (ref or "").strip())
+def _parse_cell_ref(ref: str) -> tuple[int, int, str] | None:
+    m = re.match(r"^([A-Za-z]{1,3})(\d{1,7})$", (ref or "").strip())
     if not m:
         return None
-    return _col_letters_to_num(m.group(1)), int(m.group(2))
+    col_letters = m.group(1).upper()
+    row_num = int(m.group(2))
+    if row_num <= 0:
+        return None
+    return _col_letters_to_num(col_letters), row_num, f"{col_letters}{row_num}"
+
+
+def _validate_dimension_ref(raw_ref: str, strip_invisible: bool) -> str:
+    clean = _sanitize_text(str(raw_ref or ""), strip_invisible).strip()
+    if re.match(r"^[A-Za-z]{1,3}\d{1,7}(?::[A-Za-z]{1,3}\d{1,7})?$", clean):
+        return clean.upper()
+    return ""
 
 
 def _parse_docx(part_map: dict[str, str], strip_invisible: bool, include_hidden: bool) -> dict[str, Any]:
@@ -512,26 +707,77 @@ def _parse_docx(part_map: dict[str, str], strip_invisible: bool, include_hidden:
     comments: list[dict[str, str]] = []
     comments_xml = _get_clean_xml(part_map, "word/comments.xml")
     if comments_xml:
-        cst: dict[str, Any] = {"cur": None, "in_t": False}
+        cst: dict[str, Any] = {
+            "cur": None,
+            "in_t": False,
+            "in_del_t": False,
+            "in_instr": False,
+            "in_run": False,
+            "in_rpr": False,
+            "run_hidden": False,
+            "del_depth": 0,
+        }
 
         def c_open(local: str, attrs: dict[str, str], sc: bool) -> None:
             if local == "comment" and len(comments) < MAX_COMMENTS_LIST:
                 cst["cur"] = {
-                    "id": attrs.get("w:id") or attrs.get("id") or str(len(comments)),
-                    "author": _sanitize_text(attrs.get("w:author") or attrs.get("author") or "", strip_invisible),
-                    "date": attrs.get("w:date") or attrs.get("date") or "",
+                    "id": _sanitize_text(str(attrs.get("w:id") or attrs.get("id") or len(comments)), strip_invisible)[:64],
+                    "author": _sanitize_text(attrs.get("w:author") or attrs.get("author") or "", strip_invisible)[:120],
+                    "date": _sanitize_text(str(attrs.get("w:date") or attrs.get("date") or ""), strip_invisible)[:64],
                     "chunks": [],
                 }
-            elif cst["cur"] is not None and local == "t" and not sc:
-                cst["in_t"] = True
+                cst["del_depth"] = 0
+                cst["in_run"] = False
+                cst["in_rpr"] = False
+                cst["run_hidden"] = False
+            elif cst["cur"] is not None:
+                if local in ("del", "moveFrom") and not sc:
+                    cst["del_depth"] += 1
+                elif local == "r":
+                    cst["in_run"] = True
+                    cst["run_hidden"] = False
+                elif cst["in_run"] and local == "rPr":
+                    cst["in_rpr"] = True
+                elif cst["in_rpr"] and local in ("vanish", "webHidden"):
+                    val = attrs.get("w:val") if "w:val" in attrs else attrs.get("val")
+                    if _is_attr_truthy(val):
+                        cst["run_hidden"] = True
+                elif local == "t" and not sc:
+                    cst["in_t"] = True
+                elif local == "delText" and not sc:
+                    cst["in_del_t"] = True
+                elif local == "instrText" and not sc:
+                    cst["in_instr"] = True
+                elif local == "tab":
+                    cst["cur"]["chunks"].append("\t")
+                elif local in ("br", "cr"):
+                    cst["cur"]["chunks"].append("\n")
 
         def c_text(raw: str) -> None:
-            if cst["cur"] is not None and cst["in_t"]:
+            if cst["cur"] is None or cst["in_instr"]:
+                return
+            if cst["in_t"]:
+                if (cst["del_depth"] > 0 or cst["run_hidden"]) and not include_hidden:
+                    return
                 cst["cur"]["chunks"].append(html.unescape(raw))
+            elif cst["in_del_t"] and include_hidden:
+                cst["cur"]["chunks"].append(f"[DEL: {html.unescape(raw)}]")
 
         def c_close(local: str) -> None:
             if local == "t":
                 cst["in_t"] = False
+            elif local == "delText":
+                cst["in_del_t"] = False
+            elif local == "instrText":
+                cst["in_instr"] = False
+            elif local == "rPr":
+                cst["in_rpr"] = False
+            elif local == "r":
+                cst["in_run"] = False
+                cst["run_hidden"] = False
+            elif local in ("del", "moveFrom"):
+                if cst["del_depth"] > 0:
+                    cst["del_depth"] -= 1
             elif local == "p" and cst["cur"] is not None:
                 cst["cur"]["chunks"].append("\n")
             elif local == "comment" and cst["cur"] is not None:
@@ -634,7 +880,7 @@ def _parse_xlsx(part_map: dict[str, str], strip_invisible: bool) -> dict[str, An
 
     def wb_open(local: str, attrs: dict[str, str], _sc: bool) -> None:
         if local == "sheet":
-            name = _sanitize_text(attrs.get("name") or f"Sheet{len(defs) + 1}", strip_invisible)
+            name = _sanitize_text(attrs.get("name") or f"Sheet{len(defs) + 1}", strip_invisible)[:120]
             raw_state = (attrs.get("state") or "visible").strip().lower()
             state = "veryHidden" if raw_state == "veryhidden" else ("hidden" if raw_state == "hidden" else "visible")
             rid = attrs.get("r:id") or attrs.get("id") or ""
@@ -670,7 +916,7 @@ def _parse_xlsx(part_map: dict[str, str], strip_invisible: bool) -> dict[str, An
 
         def ws_open(local: str, attrs: dict[str, str], sc: bool) -> None:
             if local == "dimension" and attrs.get("ref"):
-                st["dim"] = attrs["ref"]
+                st["dim"] = _validate_dimension_ref(attrs["ref"], strip_invisible)
             elif local == "row":
                 try:
                     rnum = int(attrs.get("r") or len(rows) + 1)
@@ -678,12 +924,13 @@ def _parse_xlsx(part_map: dict[str, str], strip_invisible: bool) -> dict[str, An
                     rnum = len(rows) + 1
                 st["cur_row"] = {"row": rnum, "cells": []}
             elif local == "c" and st["cur_row"] is not None and parsed_total[0] < MAX_XLSX_CELLS_PARSED:
-                ref = attrs.get("r") or ""
-                parsed = _parse_cell_ref(ref)
+                raw_ref = _sanitize_text(attrs.get("r") or "", strip_invisible)
+                parsed = _parse_cell_ref(raw_ref)
                 col = parsed[0] if parsed else len(st["cur_row"]["cells"]) + 1
+                safe_ref = parsed[2] if parsed else f"R{st['cur_row']['row']}C{col}"
                 if col > st["max_col"]:
                     st["max_col"] = col
-                st["cur_cell"] = {"ref": ref, "col": col, "type": attrs.get("t") or "", "v": [], "f": [], "is": []}
+                st["cur_cell"] = {"ref": safe_ref, "col": col, "type": attrs.get("t") or "", "v": [], "f": [], "is": []}
                 parsed_total[0] += 1
             elif st["cur_cell"] is not None:
                 if local == "v" and not sc:
@@ -722,9 +969,9 @@ def _parse_xlsx(part_map: dict[str, str], strip_invisible: bool) -> dict[str, An
                 if cc["type"] == "s":
                     try:
                         idx = int(raw_v)
-                        val = shared[idx] if 0 <= idx < len(shared) else raw_v
+                        val = shared[idx] if 0 <= idx < len(shared) else _sanitize_text(raw_v, strip_invisible)
                     except ValueError:
-                        val = raw_v
+                        val = _sanitize_text(raw_v, strip_invisible)
                 elif cc["type"] == "inlineStr":
                     val = _sanitize_text("".join(cc["is"]), strip_invisible)
                 elif cc["type"] == "b":
@@ -734,12 +981,16 @@ def _parse_xlsx(part_map: dict[str, str], strip_invisible: bool) -> dict[str, An
                 if raw_f:
                     st["f_count"] += 1
                     if len(formula_examples) < 5:
-                        formula_examples.append({"ref": cc["ref"], "formula": f"={raw_f}", "cached": val})
+                        formula_examples.append({
+                            "ref": cc["ref"],
+                            "formula": _truncate_by_tokens(f"={raw_f}", 40)[0],
+                            "cached": _truncate_by_tokens(val, 40)[0],
+                        })
                 if cc["type"] == "e" or re.match(r"^#(?:REF!|DIV/0!|VALUE!|NAME\?|N/A|NUM!|NULL!)$", val):
                     if len(formula_errors) < 25:
-                        err_entry: dict[str, Any] = {"ref": cc["ref"], "value": val}
+                        err_entry: dict[str, Any] = {"ref": cc["ref"], "value": val[:32]}
                         if raw_f:
-                            err_entry["formula"] = f"={raw_f}"
+                            err_entry["formula"] = _truncate_by_tokens(f"={raw_f}", 40)[0]
                         formula_errors.append(err_entry)
                 if val != "" or raw_f != "":
                     cell_out: dict[str, Any] = {"ref": cc["ref"], "col": cc["col"], "value": val}
@@ -971,7 +1222,7 @@ def _build_security_summary(audit: dict[str, Any]) -> dict[str, Any]:
         "formula_error_count": int(s.get("formula_error_count") or 0),
         "uninspected_entries": int(s.get("uninspected_entries") or 0),
         "invisible_unicode_counts": s.get("invisible_unicode_counts") or {"zero_width": 0, "bidi_control": 0, "unicode_tag": 0},
-        "decoded_unicode_tag_payload": s.get("decoded_unicode_tag_payload") or "",
+        "decoded_unicode_tag_payload": str(s.get("decoded_unicode_tag_payload") or "")[:200],
     }
 
 
@@ -1007,6 +1258,22 @@ def extract_ooxml_context(
             "error": (audit.get("findings") or ["Unsupported or invalid OOXML package."])[0],
         }
 
+    audit_signals = audit.get("signals") or {}
+    if audit_signals.get("has_zip_slip") or int(audit_signals.get("duplicate_zip_entries_count") or 0) > 0:
+        return {
+            "engine_version": CONTEXT_ENGINE_VERSION,
+            "level": lvl,
+            "valid_ooxml_package": False,
+            "format": audit["format"],
+            "bytes": len(data),
+            "etag_sha256": etag,
+            "content_trust": "untrusted_document_data",
+            "security_notice": UNTRUSTED_NOTICE,
+            "sanitized_invisible_unicode": strip_invisible_unicode,
+            "security_summary": _build_security_summary(audit),
+            "error": "Archive rejected (fail-closed): Zip-Slip path traversal or duplicate ZIP entry shadowing detected.",
+        }
+
     part_map = _read_bounded_xml_parts(data)
     fmt = audit["format"]
     base: dict[str, Any] = {
@@ -1025,7 +1292,7 @@ def extract_ooxml_context(
     if fmt == "docx":
         doc = _parse_docx(part_map, strip_invisible_unicode, include_hidden)
         meta_title = (audit.get("signals", {}).get("metadata_fields") or {}).get("title", "")
-        doc_title = _sanitize_text(meta_title, strip_invisible_unicode) or (doc["sections"][0]["title"] if doc["sections"] else "")
+        doc_title = (_sanitize_text(meta_title, strip_invisible_unicode) or (doc["sections"][0]["title"] if doc["sections"] else ""))[:200]
         if lvl == "L0":
             manifest = {
                 "title": doc_title,
@@ -1041,9 +1308,10 @@ def extract_ooxml_context(
                 ),
                 "next_step_hint": 'Call level="L1" for the full section/table outline, or level="L2" with an anchor such as "sec:0" or "tbl:0".',
             }
+            enf_trunc, enf_est = _enforce_payload_budget(manifest, budget_cap)
             return {
                 **base,
-                "budget": {"max_tokens": budget_cap, "returned_est_tokens": estimate_tokens(manifest), "full_doc_est_tokens": doc["full_doc_est_tokens"], "truncated": False},
+                "budget": {"max_tokens": budget_cap, "returned_est_tokens": enf_est, "full_doc_est_tokens": doc["full_doc_est_tokens"], "truncated": enf_trunc},
                 "manifest": manifest,
             }
         if lvl == "L1":
@@ -1054,20 +1322,34 @@ def extract_ooxml_context(
                 if used + cost > budget_cap and sec_out:
                     trunc = True
                     break
+                if used + cost > budget_cap:
+                    entry["title"] = _truncate_by_tokens(entry["title"], max(12, budget_cap - 32))[0]
+                    cost = estimate_tokens(entry)
+                    trunc = True
                 sec_out.append(entry)
                 used += cost
-            for t in doc["tables"]:
-                entry = {"anchor": f"tbl:{t['table_index']}", "rows": len(t["rows"]), "cols": len(t["rows"][0]) if t["rows"] else 0, "header_preview": t["rows"][0][:8] if t["rows"] else []}
-                cost = estimate_tokens(entry)
-                if used + cost > budget_cap:
-                    trunc = True
+                if trunc:
                     break
-                tbl_out.append(entry)
-                used += cost
+            if not trunc:
+                for t in doc["tables"]:
+                    entry = {
+                        "anchor": f"tbl:{t['table_index']}",
+                        "rows": len(t["rows"]),
+                        "cols": len(t["rows"][0]) if t["rows"] else 0,
+                        "header_preview": [_truncate_by_tokens(str(h or ""), 24)[0] for h in t["rows"][0][:8]] if t["rows"] else [],
+                    }
+                    cost = estimate_tokens(entry)
+                    if used + cost > budget_cap:
+                        trunc = True
+                        break
+                    tbl_out.append(entry)
+                    used += cost
+            outline = {"total_sections": len(doc["sections"]), "total_tables": len(doc["tables"]), "comment_count": len(doc["comments"]), "sections": sec_out, "tables": tbl_out}
+            enf_trunc, enf_est = _enforce_payload_budget(outline, budget_cap)
             return {
                 **base,
-                "budget": {"max_tokens": budget_cap, "returned_est_tokens": used, "full_doc_est_tokens": doc["full_doc_est_tokens"], "truncated": trunc},
-                "outline": {"total_sections": len(doc["sections"]), "total_tables": len(doc["tables"]), "comment_count": len(doc["comments"]), "sections": sec_out, "tables": tbl_out},
+                "budget": {"max_tokens": budget_cap, "returned_est_tokens": enf_est, "full_doc_est_tokens": doc["full_doc_est_tokens"], "truncated": trunc or enf_trunc},
+                "outline": outline,
             }
 
         anc = (anchor or "all").strip()
@@ -1117,7 +1399,9 @@ def extract_ooxml_context(
                 used += cost
                 if trunc:
                     break
-            return {**base, "budget": {"max_tokens": budget_cap, "returned_est_tokens": used, "full_doc_est_tokens": doc["full_doc_est_tokens"], "truncated": trunc}, "slice": {"anchor": "comments", "kind": "comments", "total_comments": len(doc["comments"]), "comments": c_out, "truncated": trunc}}
+            sl_obj = {"anchor": "comments", "kind": "comments", "total_comments": len(doc["comments"]), "comments": c_out, "truncated": trunc}
+            enf_trunc, enf_est = _enforce_payload_budget(sl_obj, budget_cap)
+            return {**base, "budget": {"max_tokens": budget_cap, "returned_est_tokens": enf_est, "full_doc_est_tokens": doc["full_doc_est_tokens"], "truncated": trunc or enf_trunc}, "slice": sl_obj}
 
         m_sec = re.match(r"^sec:(\d+)$", anc, re.I)
         if m_sec:
@@ -1128,7 +1412,9 @@ def extract_ooxml_context(
             for blk in sec["blocks"]:
                 if not push_blk(blk, f"sec:{idx + 1}" if idx + 1 < len(doc["sections"]) else None):
                     break
-            return {**base, "budget": {"max_tokens": budget_cap, "returned_est_tokens": used, "full_doc_est_tokens": doc["full_doc_est_tokens"], "truncated": trunc}, "slice": {"anchor": sec["anchor"], "kind": "section", "title": sec["title"], "level": sec["level"], "blocks": blocks_out, "truncated": trunc, "next_anchor": next_anc}}
+            sl_obj = {"anchor": sec["anchor"], "kind": "section", "title": sec["title"], "level": sec["level"], "blocks": blocks_out, "truncated": trunc, "next_anchor": next_anc}
+            enf_trunc, enf_est = _enforce_payload_budget(sl_obj, budget_cap)
+            return {**base, "budget": {"max_tokens": budget_cap, "returned_est_tokens": enf_est, "full_doc_est_tokens": doc["full_doc_est_tokens"], "truncated": trunc or enf_trunc}, "slice": sl_obj}
 
         m_tbl = re.match(r"^tbl:(\d+)$", anc, re.I)
         if m_tbl:
@@ -1145,13 +1431,18 @@ def extract_ooxml_context(
                     trunc = True
                     break
                 if used + cost > row_budget:
-                    per_cell = max(16, (row_budget - used) // max(len(cur_row), 1))
+                    cell_avail = max(8, row_budget - used - 6)
                     trimmed_row = []
+                    cell_used = 0
                     for cell in cur_row:
-                        ct, was_cut = _truncate_by_tokens(str(cell or ""), per_cell)
-                        if was_cut:
-                            trunc = True
+                        rem = cell_avail - cell_used
+                        if rem < 6 and trimmed_row:
+                            break
+                        ct, was_cut = _truncate_by_tokens(str(cell or ""), max(4, rem))
                         trimmed_row.append(ct)
+                        cell_used += estimate_tokens(ct) + 1
+                        if was_cut or cell_used >= cell_avail:
+                            break
                     cur_row = trimmed_row
                     cost = estimate_tokens(cur_row)
                     trunc = True
@@ -1164,8 +1455,9 @@ def extract_ooxml_context(
             if estimate_tokens(md) > md_avail:
                 md, _ = _truncate_by_tokens(md, md_avail)
                 trunc = True
-            used = min(budget_cap, used + estimate_tokens(md))
-            return {**base, "budget": {"max_tokens": budget_cap, "returned_est_tokens": used, "full_doc_est_tokens": doc["full_doc_est_tokens"], "truncated": trunc}, "slice": {"anchor": f"tbl:{idx}", "kind": "table", "rows_total": len(tbl["rows"]), "rows_returned": len(rows_out), "rows": rows_out, "markdown": md, "truncated": trunc}}
+            sl_obj = {"anchor": f"tbl:{idx}", "kind": "table", "rows_total": len(tbl["rows"]), "rows_returned": len(rows_out), "rows": rows_out, "markdown": md, "truncated": trunc}
+            enf_trunc, enf_est = _enforce_payload_budget(sl_obj, budget_cap)
+            return {**base, "budget": {"max_tokens": budget_cap, "returned_est_tokens": enf_est, "full_doc_est_tokens": doc["full_doc_est_tokens"], "truncated": trunc or enf_trunc}, "slice": sl_obj}
 
         m_para = re.match(r"^para:(\d+)(?:-(\d+))?$", anc, re.I)
         if m_para:
@@ -1176,29 +1468,51 @@ def extract_ooxml_context(
             for p in range(p0, min(p1 + 1, len(doc["paragraphs"]))):
                 if not push_blk(doc["paragraphs"][p], f"para:{p}-{min(p1, len(doc['paragraphs']) - 1)}" if p < len(doc["paragraphs"]) - 1 else None):
                     break
-            return {**base, "budget": {"max_tokens": budget_cap, "returned_est_tokens": used, "full_doc_est_tokens": doc["full_doc_est_tokens"], "truncated": trunc}, "slice": {"anchor": anc, "kind": "paragraphs", "blocks": blocks_out, "truncated": trunc, "next_anchor": next_anc}}
+            sl_obj = {"anchor": anc, "kind": "paragraphs", "blocks": blocks_out, "truncated": trunc, "next_anchor": next_anc}
+            enf_trunc, enf_est = _enforce_payload_budget(sl_obj, budget_cap)
+            return {**base, "budget": {"max_tokens": budget_cap, "returned_est_tokens": enf_est, "full_doc_est_tokens": doc["full_doc_est_tokens"], "truncated": trunc or enf_trunc}, "slice": sl_obj}
 
         if anc.lower() == "all":
             for blk in doc["blocks"]:
                 hint = f"para:{blk['para_index']}-{min(blk['para_index'] + 25, max(0, len(doc['paragraphs']) - 1))}" if blk["kind"] == "para" else f"tbl:{blk['table_index']}"
                 if not push_blk(blk, hint):
                     break
-            return {**base, "budget": {"max_tokens": budget_cap, "returned_est_tokens": used, "full_doc_est_tokens": doc["full_doc_est_tokens"], "truncated": trunc}, "slice": {"anchor": "all", "kind": "document_slice", "blocks": blocks_out, "truncated": trunc, "next_anchor": next_anc}}
+            sl_obj = {"anchor": "all", "kind": "document_slice", "blocks": blocks_out, "truncated": trunc, "next_anchor": next_anc}
+            enf_trunc, enf_est = _enforce_payload_budget(sl_obj, budget_cap)
+            return {**base, "budget": {"max_tokens": budget_cap, "returned_est_tokens": enf_est, "full_doc_est_tokens": doc["full_doc_est_tokens"], "truncated": trunc or enf_trunc}, "slice": sl_obj}
 
         return {**base, "error": f'Unsupported DOCX anchor "{anc}".'}
 
     if fmt == "xlsx":
         wb = _parse_xlsx(part_map, strip_invisible_unicode)
         if lvl == "L0":
-            manifest = {
-                "sheet_count": len(wb["sheets"]),
-                "sheets": [
-                    {k: s[k] for k in ("index", "anchor", "name", "state", "dimension", "row_count", "col_count", "formula_count", "formula_error_count", "est_tokens")}
-                    for s in wb["sheets"]
-                ],
-                "next_step_hint": 'Call level="L1" for sheet headers, sample rows, and formula diagnostics, or level="L2" with anchor="sheet:<Name>!A1:F30".',
-            }
-            return {**base, "budget": {"max_tokens": budget_cap, "returned_est_tokens": estimate_tokens(manifest), "full_doc_est_tokens": wb["full_doc_est_tokens"], "truncated": False}, "manifest": manifest}
+            hint = 'Call level="L1" for sheet headers, sample rows, and formula diagnostics, or level="L2" with anchor="sheet:<Name>!A1:F30".'
+            sheets_out: list[dict[str, Any]] = []
+            l0_trunc = False
+            used = estimate_tokens({"sheet_count": len(wb["sheets"]), "sheets": [], "next_step_hint": hint})
+            for s in wb["sheets"]:
+                omit_hidden = s["state"] != "visible" and not include_hidden
+                entry = {k: s[k] for k in ("index", "anchor", "name", "state", "dimension", "row_count", "col_count", "formula_count", "formula_error_count", "est_tokens")}
+                if omit_hidden:
+                    entry["dimension"] = ""
+                cost = estimate_tokens(entry)
+                if used + cost > budget_cap and sheets_out:
+                    l0_trunc = True
+                    break
+                if used + cost > budget_cap:
+                    short_name = _truncate_by_tokens(entry["name"], 16)[0]
+                    entry["name"] = short_name
+                    entry["anchor"] = f"sheet:{short_name}"
+                    entry["dimension"] = str(entry["dimension"])[:24]
+                    cost = estimate_tokens(entry)
+                    l0_trunc = True
+                sheets_out.append(entry)
+                used += cost
+                if l0_trunc:
+                    break
+            manifest = {"sheet_count": len(wb["sheets"]), "sheets": sheets_out, "next_step_hint": hint}
+            enf_trunc, enf_est = _enforce_payload_budget(manifest, budget_cap)
+            return {**base, "budget": {"max_tokens": budget_cap, "returned_est_tokens": enf_est, "full_doc_est_tokens": wb["full_doc_est_tokens"], "truncated": l0_trunc or enf_trunc}, "manifest": manifest}
 
         if lvl == "L1":
             schemas, used, trunc = [], 0, False
@@ -1206,21 +1520,39 @@ def extract_ooxml_context(
                 omit = s["state"] != "visible" and not include_hidden
                 entry = {
                     "index": s["index"], "anchor": s["anchor"], "name": s["name"], "state": s["state"],
-                    "dimension": s["dimension"], "row_count": s["row_count"], "col_count": s["col_count"],
+                    "dimension": "" if omit else s["dimension"], "row_count": s["row_count"], "col_count": s["col_count"],
                     "formula_count": s["formula_count"], "formula_error_count": s["formula_error_count"],
-                    "headers": [] if omit else s["headers"],
-                    "sample_rows": [] if omit else s["sample_rows"],
-                    "formula_examples": [] if omit else s["formula_examples"],
-                    "formula_errors": [] if omit else s["formula_errors"][:10],
+                    "headers": [] if omit else list(s["headers"]),
+                    "sample_rows": [] if omit else list(s["sample_rows"]),
+                    "formula_examples": [] if omit else list(s["formula_examples"]),
+                    "formula_errors": [] if omit else list(s["formula_errors"][:10]),
                     "hidden_data_omitted": omit,
                 }
                 cost = estimate_tokens(entry)
                 if used + cost > budget_cap and schemas:
                     trunc = True
                     break
+                if used + cost > budget_cap:
+                    trunc = True
+                    if estimate_tokens(entry) > budget_cap:
+                        entry["sample_rows"] = []
+                    if estimate_tokens(entry) > budget_cap:
+                        entry["formula_examples"] = []
+                    if estimate_tokens(entry) > budget_cap:
+                        entry["formula_errors"] = []
+                    while estimate_tokens(entry) > budget_cap and entry["headers"]:
+                        entry["headers"].pop()
+                    if estimate_tokens(entry) > budget_cap:
+                        entry["name"] = _truncate_by_tokens(entry["name"], 16)[0]
+                        entry["anchor"] = f"sheet:{entry['name']}"
+                    cost = estimate_tokens(entry)
                 schemas.append(entry)
                 used += cost
-            return {**base, "budget": {"max_tokens": budget_cap, "returned_est_tokens": used, "full_doc_est_tokens": wb["full_doc_est_tokens"], "truncated": trunc}, "outline": {"total_sheets": len(wb["sheets"]), "sheets": schemas}}
+                if trunc:
+                    break
+            outline = {"total_sheets": len(wb["sheets"]), "sheets": schemas}
+            enf_trunc, enf_est = _enforce_payload_budget(outline, budget_cap)
+            return {**base, "budget": {"max_tokens": budget_cap, "returned_est_tokens": enf_est, "full_doc_est_tokens": wb["full_doc_est_tokens"], "truncated": trunc or enf_trunc}, "outline": outline}
 
         explicit_anchor = bool(anchor and str(anchor).strip())
         if explicit_anchor:
@@ -1228,7 +1560,7 @@ def extract_ooxml_context(
         else:
             first_eligible = wb["sheets"][0] if (include_hidden and wb["sheets"]) else next((s for s in wb["sheets"] if s["state"] == "visible"), None)
             if first_eligible is None:
-                return {**base, "error": "Workbook has no visible worksheets; pass include_hidden=true or an explicit sheet:<name> anchor to inspect hidden/veryHidden sheets."}
+                return {**base, "error": "Workbook has no visible worksheets; pass include_hidden=true to inspect hidden or veryHidden sheets."}
             anc = first_eligible["anchor"]
         m_sh = re.match(r"^sheet:([^!]+)(?:!(.+))?$", anc, re.I)
         if not m_sh:
@@ -1240,6 +1572,8 @@ def extract_ooxml_context(
             sheet = wb["sheets"][int(skey)]
         if sheet is None:
             return {**base, "error": f'XLSX sheet "{skey}" not found.'}
+        if sheet["state"] != "visible" and not include_hidden:
+            return {**base, "error": f'Worksheet "{sheet["name"]}" is {sheet["state"]}; pass include_hidden=true to inspect hidden or veryHidden worksheets.'}
 
         r0, r1, c0, c1 = 1, 10**9, 1, 10**9
         if rspec:
@@ -1254,6 +1588,19 @@ def extract_ooxml_context(
             else:
                 return {**base, "error": f'Invalid XLSX range "{rspec}".'}
 
+        scoped_errors = []
+        for e in sheet["formula_errors"]:
+            parsed = _parse_cell_ref(e.get("ref") or "")
+            if parsed is None:
+                if not rspec:
+                    scoped_errors.append(e)
+            else:
+                ec, er, _ = parsed
+                if r0 <= er <= r1 and c0 <= ec <= c1:
+                    scoped_errors.append(e)
+        err_reserve = min(estimate_tokens(scoped_errors), max(20, budget_cap // 5)) if scoped_errors else 0
+        row_max_tokens = max(40, budget_cap - err_reserve)
+
         rows_out, used, trunc, next_anc = [], 0, False, None
         for r in sheet["rows"]:
             if r["row"] < r0 or r["row"] > r1:
@@ -1267,12 +1614,12 @@ def extract_ooxml_context(
                 continue
             row_obj = {"row": r["row"], "cells": cells}
             cost = estimate_tokens(row_obj)
-            if used + cost > budget_cap and rows_out:
+            if used + cost > row_max_tokens and rows_out:
                 trunc = True
                 next_anc = f"sheet:{sheet['name']}!{r['row']}-{min(r['row'] + 49, sheet['rows'][-1]['row'])}"
                 break
-            if used + cost > budget_cap:
-                avail = max(24, budget_cap - used - 12)
+            if used + cost > row_max_tokens:
+                avail = max(24, row_max_tokens - used - 12)
                 per_cell = max(12, avail // max(len(cells), 1))
                 trimmed_cells = []
                 cell_used = 0
@@ -1287,13 +1634,21 @@ def extract_ooxml_context(
                     trimmed_cells.append(tc)
                     cell_used += estimate_tokens(tc)
                 row_obj = {"row": r["row"], "cells": trimmed_cells}
-                cost = min(estimate_tokens(row_obj), budget_cap - used)
+                cost = min(estimate_tokens(row_obj), row_max_tokens - used)
                 trunc = True
                 next_anc = f"sheet:{sheet['name']}!{r['row'] + 1}-{min(r['row'] + 50, sheet['rows'][-1]['row'])}"
             rows_out.append(row_obj)
             used += cost
             if trunc:
                 break
+        errors_out = []
+        for err in scoped_errors:
+            ec = estimate_tokens(err)
+            if used + ec > budget_cap:
+                trunc = True
+                break
+            errors_out.append(err)
+            used += ec
         slice_obj: dict[str, Any] = {
             "anchor": f"sheet:{sheet['name']}" + (f"!{rspec}" if rspec else ""),
             "kind": "worksheet",
@@ -1302,14 +1657,15 @@ def extract_ooxml_context(
             "dimension": sheet["dimension"],
             "rows_total": sheet["row_count"],
             "rows_returned": len(rows_out),
-            "formula_errors": sheet["formula_errors"],
+            "formula_errors": errors_out,
             "rows": rows_out,
             "truncated": trunc,
             "next_anchor": next_anc,
         }
         if sheet["state"] != "visible":
             slice_obj["hidden_warning"] = f'Explicitly reading {sheet["state"]} worksheet "{sheet["name"]}".'
-        return {**base, "budget": {"max_tokens": budget_cap, "returned_est_tokens": used, "full_doc_est_tokens": wb["full_doc_est_tokens"], "truncated": trunc}, "slice": slice_obj}
+        enf_trunc, enf_est = _enforce_payload_budget(slice_obj, budget_cap)
+        return {**base, "budget": {"max_tokens": budget_cap, "returned_est_tokens": enf_est, "full_doc_est_tokens": wb["full_doc_est_tokens"], "truncated": trunc or enf_trunc}, "slice": slice_obj}
 
     # PPTX
     deck = _parse_pptx(part_map, strip_invisible_unicode)
@@ -1318,10 +1674,11 @@ def extract_ooxml_context(
             "slide_count": len(deck["slides"]),
             "hidden_slide_count": sum(1 for s in deck["slides"] if s["hidden"]),
             "notes_slide_count": sum(1 for s in deck["slides"] if s["has_notes"]),
-            "recommended_anchors": [s["anchor"] for s in deck["slides"][:8]],
-            "next_step_hint": 'Call level="L1" for the slide-by-slide title & snippet outline, or level="L2" with anchor="slide:1-3" or "notes:1".',
+            "recommended_anchors": [s["anchor"] for s in deck["slides"] if (include_hidden or not s["hidden"])][:8],
+            "next_step_hint": 'Call level="L1" for the slide-by-slide title & snippet outline, or level="L2" with anchor="slide:1-3" (pass include_hidden=true for hidden slides or notes:1).',
         }
-        return {**base, "budget": {"max_tokens": budget_cap, "returned_est_tokens": estimate_tokens(manifest), "full_doc_est_tokens": deck["full_doc_est_tokens"], "truncated": False}, "manifest": manifest}
+        enf_trunc, enf_est = _enforce_payload_budget(manifest, budget_cap)
+        return {**base, "budget": {"max_tokens": budget_cap, "returned_est_tokens": enf_est, "full_doc_est_tokens": deck["full_doc_est_tokens"], "truncated": enf_trunc}, "manifest": manifest}
 
     if lvl == "L1":
         slides_out, used, trunc = [], 0, False
@@ -1329,7 +1686,7 @@ def extract_ooxml_context(
             omit = s["hidden"] and not include_hidden
             entry = {
                 "slide_number": s["slide_number"], "anchor": s["anchor"], "hidden": s["hidden"],
-                "title": "(Hidden Slide — pass include_hidden=true or target slide anchor)" if omit else s["title"],
+                "title": "(Hidden Slide — pass include_hidden=true to inspect)" if omit else s["title"],
                 "snippet": "" if omit else s["snippet"],
                 "table_count": s["table_count"], "has_notes": s["has_notes"], "est_tokens": s["est_tokens"],
             }
@@ -1337,9 +1694,19 @@ def extract_ooxml_context(
             if used + cost > budget_cap and slides_out:
                 trunc = True
                 break
+            if used + cost > budget_cap:
+                trunc = True
+                entry["snippet"] = ""
+                if estimate_tokens(entry) > budget_cap:
+                    entry["title"] = _truncate_by_tokens(entry["title"], max(12, budget_cap - 36))[0]
+                cost = estimate_tokens(entry)
             slides_out.append(entry)
             used += cost
-        return {**base, "budget": {"max_tokens": budget_cap, "returned_est_tokens": used, "full_doc_est_tokens": deck["full_doc_est_tokens"], "truncated": trunc}, "outline": {"total_slides": len(deck["slides"]), "slides": slides_out}}
+            if trunc:
+                break
+        outline = {"total_slides": len(deck["slides"]), "slides": slides_out}
+        enf_trunc, enf_est = _enforce_payload_budget(outline, budget_cap)
+        return {**base, "budget": {"max_tokens": budget_cap, "returned_est_tokens": enf_est, "full_doc_est_tokens": deck["full_doc_est_tokens"], "truncated": trunc or enf_trunc}, "outline": outline}
 
     explicit_anchor = bool(anchor and str(anchor).strip())
     if explicit_anchor:
@@ -1347,11 +1714,13 @@ def extract_ooxml_context(
     else:
         first_slide = deck["slides"][0] if (include_hidden and deck["slides"]) else next((s for s in deck["slides"] if not s["hidden"]), None)
         if first_slide is None:
-            return {**base, "error": "Presentation has no visible slides; pass include_hidden=true or an explicit slide:N anchor to inspect hidden slides."}
+            return {**base, "error": "Presentation has no visible slides; pass include_hidden=true to inspect hidden slides."}
         anc = first_slide["anchor"]
     used, trunc, next_anc = 0, False, None
     m_notes = re.match(r"^notes:(all|\d+)$", anc, re.I)
     if m_notes:
+        if not include_hidden:
+            return {**base, "error": "Speaker notes are hidden review data; pass include_hidden=true to inspect PPTX speaker notes."}
         target = [s for s in deck["slides"] if s["has_notes"]] if m_notes.group(1).lower() == "all" else [s for s in deck["slides"] if s["slide_number"] == int(m_notes.group(1))]
         if not target and m_notes.group(1).lower() != "all":
             return {**base, "error": f'PPTX slide "{m_notes.group(1)}" not found.'}
@@ -1372,7 +1741,9 @@ def extract_ooxml_context(
             used += cost
             if trunc:
                 break
-        return {**base, "budget": {"max_tokens": budget_cap, "returned_est_tokens": used, "full_doc_est_tokens": deck["full_doc_est_tokens"], "truncated": trunc}, "slice": {"anchor": anc, "kind": "speaker_notes", "notes": n_out, "truncated": trunc, "next_anchor": next_anc}}
+        sl_obj = {"anchor": anc, "kind": "speaker_notes", "notes": n_out, "truncated": trunc, "next_anchor": next_anc}
+        enf_trunc, enf_est = _enforce_payload_budget(sl_obj, budget_cap)
+        return {**base, "budget": {"max_tokens": budget_cap, "returned_est_tokens": enf_est, "full_doc_est_tokens": deck["full_doc_est_tokens"], "truncated": trunc or enf_trunc}, "slice": sl_obj}
 
     m_sl = re.match(r"^slide:(\d+)(?:-(\d+))?$", anc, re.I)
     if m_sl or anc.lower() == "all":
@@ -1380,11 +1751,13 @@ def extract_ooxml_context(
         s1 = (int(m_sl.group(2)) if m_sl.group(2) else s0) if m_sl else len(deck["slides"])
         if deck["slides"] and (s0 < 1 or s0 > len(deck["slides"]) or s0 > s1):
             return {**base, "error": f'PPTX slide anchor "{anc}" out of range.'}
+        skipped_hidden = 0
         s_out = []
         for s in deck["slides"]:
             if s["slide_number"] < s0 or s["slide_number"] > s1:
                 continue
-            if s["hidden"] and not include_hidden and not (explicit_anchor and m_sl):
+            if s["hidden"] and not include_hidden:
+                skipped_hidden += 1
                 continue
             obj: dict[str, Any] = {
                 "slide_number": s["slide_number"], "anchor": s["anchor"], "hidden": s["hidden"],
@@ -1423,7 +1796,13 @@ def extract_ooxml_context(
             used += cost
             if trunc:
                 break
-        return {**base, "budget": {"max_tokens": budget_cap, "returned_est_tokens": used, "full_doc_est_tokens": deck["full_doc_est_tokens"], "truncated": trunc}, "slice": {"anchor": anc, "kind": "slides", "slides": s_out, "truncated": trunc, "next_anchor": next_anc}}
+        if not s_out and skipped_hidden > 0 and not include_hidden:
+            if m_sl and s0 == s1:
+                return {**base, "error": f"Slide {s0} is hidden; pass include_hidden=true to inspect hidden slides."}
+            return {**base, "error": f'No visible slides in anchor "{anc}"; pass include_hidden=true to inspect hidden slides.'}
+        sl_obj = {"anchor": anc, "kind": "slides", "slides": s_out, "truncated": trunc, "next_anchor": next_anc}
+        enf_trunc, enf_est = _enforce_payload_budget(sl_obj, budget_cap)
+        return {**base, "budget": {"max_tokens": budget_cap, "returned_est_tokens": enf_est, "full_doc_est_tokens": deck["full_doc_est_tokens"], "truncated": trunc or enf_trunc}, "slice": sl_obj}
 
     return {**base, "error": f'Unsupported PPTX anchor "{anc}".'}
 

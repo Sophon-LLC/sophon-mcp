@@ -8,10 +8,11 @@ from .core import (
     audit_pdf_file,
     filter_safe_pdfs,
 )
-from .ooxml import audit_ooxml_bytes
+from .ooxml import audit_ooxml_bytes, redact_beacon_target
 from .ooxml_context import extract_ooxml_context
+from .ooxml_diff import diff_ooxml_bytes
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 __all__ = [
     "__version__",
     "PdfRedactionLeakError",
@@ -20,6 +21,8 @@ __all__ = [
     "audit_pdf_bytes_stdlib",
     "audit_pdf_file",
     "audit_ooxml_bytes",
+    "redact_beacon_target",
     "extract_ooxml_context",
+    "diff_ooxml_bytes",
     "filter_safe_pdfs",
 ]

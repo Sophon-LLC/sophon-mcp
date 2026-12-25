@@ -1,5 +1,5 @@
 /**
- * Zero-dependency Progressive OOXML (.docx / .xlsx / .pptx) Context Extractor (v1.2.0)
+ * Zero-dependency Progressive OOXML (.docx / .xlsx / .pptx) Context Extractor (v1.3.0)
  *
  * Implements token-budgeted progressive document context for external AI agents:
  *   - L0 Manifest (<= 400 tokens default): format, SHA-256 ETag, full-doc token estimate,
@@ -45,16 +45,24 @@ const MAX_XLSX_CELLS_PARSED = 60000;
 const MAX_SECTIONS_LIST = 250;
 const MAX_COMMENTS_LIST = 200;
 
+export function sliceCodepoints(str, maxLen) {
+  const s = String(str ?? '');
+  if (maxLen <= 0) return '';
+  if (s.length <= maxLen) return s;
+  return Array.from(s).slice(0, maxLen).join('');
+}
+
 /**
  * Deterministic token estimator calibrated for both Latin/code (~4 chars/token) and CJK (~1.3 tokens/char).
+ * Iterates Unicode scalar code points (identical to Python str iteration) so supplementary/emoji planes match 1:1.
  */
 export function estimateTokens(input) {
   const s = typeof input === 'string' ? input : JSON.stringify(input ?? '');
   if (!s) return 0;
   let cjk = 0;
   let other = 0;
-  for (let i = 0; i < s.length; i += 1) {
-    const code = s.charCodeAt(i);
+  for (const ch of s) {
+    const code = ch.codePointAt(0);
     if (
       (code >= 0x3000 && code <= 0x9fff) ||
       (code >= 0xac00 && code <= 0xd7af) ||
@@ -93,17 +101,158 @@ function normalizeWhitespace(str) {
 }
 
 function truncateTextByTokens(str, maxTokens) {
-  if (!str || maxTokens <= 0) return { text: '', truncated: Boolean(str) };
-  if (estimateTokens(str) <= maxTokens) return { text: str, truncated: false };
-  // Binary search on char length so CJK & ASCII both stay strictly under budget
+  const s = String(str ?? '');
+  if (!s || maxTokens <= 0) return { text: '', truncated: Boolean(s) };
+  if (estimateTokens(s) <= maxTokens) return { text: s, truncated: false };
+  // Binary search on Unicode code points so CJK, emoji/supplementary pairs, and ASCII stay strictly well-formed & in parity with Python
+  const chars = Array.from(s);
   let lo = 0;
-  let hi = str.length;
+  let hi = chars.length;
   while (lo < hi) {
     const mid = (lo + hi + 1) >> 1;
-    if (estimateTokens(str.slice(0, mid)) <= maxTokens) lo = mid;
+    if (estimateTokens(chars.slice(0, mid).join('')) <= maxTokens) lo = mid;
     else hi = mid - 1;
   }
-  return { text: str.slice(0, lo) + '…', truncated: true };
+  return { text: chars.slice(0, lo).join('') + '…', truncated: true };
+}
+
+function halveCodepoints(str) {
+  const arr = Array.from(String(str ?? ''));
+  if (arr.length <= 1) return '';
+  return arr.slice(0, Math.floor(arr.length / 2)).join('') + (arr.length > 2 ? '…' : '');
+}
+
+function enforcePayloadBudget(obj, maxTokens) {
+  let est = estimateTokens(obj);
+  if (est <= maxTokens) return { truncated: false, estTokens: est };
+  let guard = 0;
+  while (est > maxTokens && guard < 240) {
+    guard += 1;
+    if (Array.isArray(obj.formula_errors) && obj.formula_errors.length > 0) {
+      obj.formula_errors.pop();
+    } else if (Array.isArray(obj.rows) && obj.rows.length > 1) {
+      obj.rows.pop();
+      if (typeof obj.rows_returned === 'number') obj.rows_returned = obj.rows.length;
+    } else if (Array.isArray(obj.rows) && obj.rows.length === 1) {
+      const r0 = obj.rows[0];
+      if (Array.isArray(r0)) {
+        if (r0.length > 1) r0.pop();
+        else if (r0.length === 1 && String(r0[0] ?? '').length > 0) r0[0] = halveCodepoints(r0[0]);
+        else {
+          obj.rows = [];
+          if (typeof obj.rows_returned === 'number') obj.rows_returned = 0;
+        }
+      } else if (r0 && Array.isArray(r0.cells)) {
+        if (r0.cells.length > 1) r0.cells.pop();
+        else if (r0.cells.length === 1) {
+          const c0 = r0.cells[0];
+          if (c0.formula) {
+            c0.formula = halveCodepoints(c0.formula);
+            if (!c0.formula) delete c0.formula;
+          } else if (c0.value) {
+            c0.value = halveCodepoints(c0.value);
+          } else {
+            obj.rows = [];
+            if (typeof obj.rows_returned === 'number') obj.rows_returned = 0;
+          }
+        } else {
+          obj.rows = [];
+          if (typeof obj.rows_returned === 'number') obj.rows_returned = 0;
+        }
+      } else {
+        obj.rows = [];
+        if (typeof obj.rows_returned === 'number') obj.rows_returned = 0;
+      }
+    } else if (typeof obj.markdown === 'string' && obj.markdown.length > 0) {
+      obj.markdown = halveCodepoints(obj.markdown);
+    } else if (Array.isArray(obj.blocks) && obj.blocks.length > 1) {
+      obj.blocks.pop();
+    } else if (Array.isArray(obj.blocks) && obj.blocks.length === 1) {
+      const b0 = obj.blocks[0];
+      if (typeof b0.text === 'string' && b0.text.length > 0) b0.text = halveCodepoints(b0.text);
+      else if (typeof b0.markdown === 'string' && b0.markdown.length > 0) b0.markdown = halveCodepoints(b0.markdown);
+      else obj.blocks = [];
+    } else if (Array.isArray(obj.comments) && obj.comments.length > 1) {
+      obj.comments.pop();
+    } else if (Array.isArray(obj.comments) && obj.comments.length === 1) {
+      const c0 = obj.comments[0];
+      let shrunk = false;
+      for (const k of ['text', 'author', 'date', 'id']) {
+        if (typeof c0[k] === 'string' && c0[k].length > 0) {
+          c0[k] = halveCodepoints(c0[k]);
+          shrunk = true;
+          break;
+        }
+      }
+      if (!shrunk) obj.comments = [];
+    } else if (Array.isArray(obj.notes) && obj.notes.length > 1) {
+      obj.notes.pop();
+    } else if (Array.isArray(obj.notes) && obj.notes.length === 1) {
+      const n0 = obj.notes[0];
+      if (typeof n0.notes === 'string' && n0.notes.length > 0) n0.notes = halveCodepoints(n0.notes);
+      else if (typeof n0.title === 'string' && n0.title.length > 0) n0.title = halveCodepoints(n0.title);
+      else obj.notes = [];
+    } else if (Array.isArray(obj.slides) && obj.slides.length > 1) {
+      obj.slides.pop();
+    } else if (Array.isArray(obj.slides) && obj.slides.length === 1) {
+      const s0 = obj.slides[0];
+      if (Array.isArray(s0.tables) && s0.tables.length > 0) s0.tables.pop();
+      else if (typeof s0.notes === 'string' && s0.notes.length > 0) s0.notes = halveCodepoints(s0.notes);
+      else if (Array.isArray(s0.paragraphs) && s0.paragraphs.length > 0) {
+        if (s0.paragraphs.length > 1) s0.paragraphs.pop();
+        else if (s0.paragraphs[0]) s0.paragraphs[0] = halveCodepoints(s0.paragraphs[0]);
+        else s0.paragraphs = [];
+      } else if (typeof s0.snippet === 'string' && s0.snippet.length > 0) s0.snippet = halveCodepoints(s0.snippet);
+      else if (typeof s0.title === 'string' && s0.title.length > 0) s0.title = halveCodepoints(s0.title);
+      else obj.slides = [];
+    } else if (Array.isArray(obj.tables) && obj.tables.length > 0) {
+      obj.tables.pop();
+    } else if (Array.isArray(obj.sections) && obj.sections.length > 1) {
+      obj.sections.pop();
+    } else if (Array.isArray(obj.sections) && obj.sections.length === 1) {
+      const s0 = obj.sections[0];
+      if (typeof s0.title === 'string' && s0.title.length > 0) s0.title = halveCodepoints(s0.title);
+      else obj.sections = [];
+    } else if (Array.isArray(obj.sheets) && obj.sheets.length > 1) {
+      obj.sheets.pop();
+    } else if (Array.isArray(obj.sheets) && obj.sheets.length === 1) {
+      const sh0 = obj.sheets[0];
+      if (Array.isArray(sh0.sample_rows) && sh0.sample_rows.length > 0) sh0.sample_rows = [];
+      else if (Array.isArray(sh0.formula_examples) && sh0.formula_examples.length > 0) sh0.formula_examples = [];
+      else if (Array.isArray(sh0.formula_errors) && sh0.formula_errors.length > 0) sh0.formula_errors = [];
+      else if (Array.isArray(sh0.headers) && sh0.headers.length > 0) sh0.headers.pop();
+      else {
+        let shrunk = false;
+        for (const k of ['name', 'anchor', 'dimension']) {
+          if (typeof sh0[k] === 'string' && sh0[k].length > 0) {
+            sh0[k] = halveCodepoints(sh0[k]);
+            shrunk = true;
+            break;
+          }
+        }
+        if (!shrunk) obj.sheets = [];
+      }
+    } else if (Array.isArray(obj.recommended_anchors) && obj.recommended_anchors.length > 0) {
+      obj.recommended_anchors.pop();
+    } else if (obj.hidden_warning) {
+      delete obj.hidden_warning;
+    } else if (obj.next_anchor) {
+      obj.next_anchor = null;
+    } else {
+      let shrunkTop = false;
+      for (const k of ['next_step_hint', 'sheet_name', 'anchor', 'title', 'dimension']) {
+        if (typeof obj[k] === 'string' && obj[k].length > 0) {
+          obj[k] = halveCodepoints(obj[k]);
+          shrunkTop = true;
+          break;
+        }
+      }
+      if (!shrunkTop) break;
+    }
+    est = estimateTokens(obj);
+  }
+  if (Object.prototype.hasOwnProperty.call(obj, 'truncated')) obj.truncated = true;
+  return { truncated: true, estTokens: est };
 }
 
 function localTagName(rawName) {
@@ -454,31 +603,66 @@ function parseDocx(partMap, { stripInvisible, includeHidden }) {
     },
   });
 
-  // Parse comments
+  // Parse comments (isolating <w:del>, <w:moveFrom>, <w:vanish>, <w:webHidden> when !includeHidden)
   const comments = [];
   const commentsXml = getCleanXml(partMap, 'word/comments.xml');
   if (commentsXml) {
     let curC = null;
     let inCT = false;
+    let inCDelText = false;
+    let inCInstr = false;
+    let cInRun = false;
+    let cInRPr = false;
+    let cRunHidden = false;
+    let cDelDepth = 0;
     scanXmlLinear(commentsXml, {
       onOpen(local, attrs, selfClosing) {
         if (local === 'comment' && comments.length < MAX_COMMENTS_LIST) {
           curC = {
-            id: attrs['w:id'] || attrs.id || String(comments.length),
-            author: sanitizeText(attrs['w:author'] || attrs.author || '', stripInvisible),
-            date: attrs['w:date'] || attrs.date || '',
+            id: sliceCodepoints(sanitizeText(String(attrs['w:id'] || attrs.id || comments.length), stripInvisible), 64),
+            author: sliceCodepoints(sanitizeText(attrs['w:author'] || attrs.author || '', stripInvisible), 120),
+            date: sliceCodepoints(sanitizeText(String(attrs['w:date'] || attrs.date || ''), stripInvisible), 64),
             chunks: [],
           };
-        } else if (curC && local === 't' && !selfClosing) {
-          inCT = true;
+          cDelDepth = 0;
+          cInRun = false;
+          cInRPr = false;
+          cRunHidden = false;
+        } else if (curC) {
+          if ((local === 'del' || local === 'moveFrom') && !selfClosing) cDelDepth += 1;
+          else if (local === 'r') {
+            cInRun = true;
+            cRunHidden = false;
+          } else if (cInRun && local === 'rPr') cInRPr = true;
+          else if (cInRPr && (local === 'vanish' || local === 'webHidden')) {
+            if (isAttrTruthy(attrs['w:val'] ?? attrs.val)) cRunHidden = true;
+          } else if (local === 't' && !selfClosing) inCT = true;
+          else if (local === 'delText' && !selfClosing) inCDelText = true;
+          else if (local === 'instrText' && !selfClosing) inCInstr = true;
+          else if (local === 'tab') curC.chunks.push('\t');
+          else if (local === 'br' || local === 'cr') curC.chunks.push('\n');
         }
       },
       onText(raw) {
-        if (curC && inCT) curC.chunks.push(decodeXmlEntities(raw));
+        if (!curC || inCInstr) return;
+        if (inCT) {
+          if ((cDelDepth > 0 || cRunHidden) && !includeHidden) return;
+          curC.chunks.push(decodeXmlEntities(raw));
+        } else if (inCDelText && includeHidden) {
+          curC.chunks.push(`[DEL: ${decodeXmlEntities(raw)}]`);
+        }
       },
       onClose(local) {
         if (local === 't') inCT = false;
-        else if (local === 'p' && curC) curC.chunks.push('\n');
+        else if (local === 'delText') inCDelText = false;
+        else if (local === 'instrText') inCInstr = false;
+        else if (local === 'rPr') cInRPr = false;
+        else if (local === 'r') {
+          cInRun = false;
+          cRunHidden = false;
+        } else if (local === 'del' || local === 'moveFrom') {
+          if (cDelDepth > 0) cDelDepth -= 1;
+        } else if (local === 'p' && curC) curC.chunks.push('\n');
         else if (local === 'comment' && curC) {
           const text = normalizeWhitespace(sanitizeText(curC.chunks.join(''), stripInvisible));
           comments.push({ id: curC.id, author: curC.author, date: curC.date, text });
@@ -508,7 +692,7 @@ function parseDocx(partMap, { stripInvisible, includeHidden }) {
         index: nextIdx,
         anchor: `sec:${nextIdx}`,
         level: blk.heading_level,
-        title: blk.text.slice(0, 140),
+        title: sliceCodepoints(blk.text, 140),
         blocks: [blk],
         para_count: 1,
         table_count: 0,
@@ -564,9 +748,20 @@ function colLettersToNum(letters) {
 }
 
 function parseCellRef(ref) {
-  const m = /^([A-Za-z]{1,3})(\d+)$/.exec(String(ref || '').trim());
+  const m = /^([A-Za-z]{1,3})(\d{1,7})$/.exec(String(ref || '').trim());
   if (!m) return null;
-  return { col: colLettersToNum(m[1].toUpperCase()), row: Number(m[2]) };
+  const colLetters = m[1].toUpperCase();
+  const rowNum = Number(m[2]);
+  if (rowNum <= 0) return null;
+  return { col: colLettersToNum(colLetters), row: rowNum, canonical: `${colLetters}${rowNum}` };
+}
+
+function validateDimensionRef(rawRef, stripInvisible) {
+  const clean = sanitizeText(String(rawRef || ''), stripInvisible).trim();
+  if (/^[A-Za-z]{1,3}\d{1,7}(?::[A-Za-z]{1,3}\d{1,7})?$/.test(clean)) {
+    return clean.toUpperCase();
+  }
+  return '';
 }
 
 function parseSharedStrings(partMap, stripInvisible) {
@@ -609,7 +804,7 @@ function parseXlsx(partMap, { stripInvisible }) {
   scanXmlLinear(wbXml, {
     onOpen(local, attrs) {
       if (local === 'sheet') {
-        const name = sanitizeText(attrs.name || `Sheet${sheetDefs.length + 1}`, stripInvisible);
+        const name = sliceCodepoints(sanitizeText(attrs.name || `Sheet${sheetDefs.length + 1}`, stripInvisible), 120);
         const stateRaw = String(attrs.state || 'visible').trim().toLowerCase();
         const state = stateRaw === 'veryhidden' ? 'veryHidden' : stateRaw === 'hidden' ? 'hidden' : 'visible';
         const rid = attrs['r:id'] || attrs.id || '';
@@ -649,16 +844,17 @@ function parseXlsx(partMap, { stripInvisible }) {
       scanXmlLinear(wsXml, {
         onOpen(local, attrs, selfClosing) {
           if (local === 'dimension' && attrs.ref) {
-            dimension = attrs.ref;
+            dimension = validateDimensionRef(attrs.ref, stripInvisible);
           } else if (local === 'row') {
             const rNum = Number(attrs.r) || rows.length + 1;
             curRow = { row: rNum, cells: [] };
           } else if (local === 'c' && curRow && parsedCellTotal < MAX_XLSX_CELLS_PARSED) {
-            const ref = attrs.r || '';
-            const parsed = parseCellRef(ref);
+            const rawRef = sanitizeText(attrs.r || '', stripInvisible);
+            const parsed = parseCellRef(rawRef);
             const col = parsed ? parsed.col : curRow.cells.length + 1;
+            const safeRef = parsed ? parsed.canonical : `R${curRow.row}C${col}`;
             if (col > maxCol) maxCol = col;
-            curCell = { ref, col, type: String(attrs.t || ''), vChunks: [], fChunks: [], isChunks: [] };
+            curCell = { ref: safeRef, col, type: String(attrs.t || ''), vChunks: [], fChunks: [], isChunks: [] };
             parsedCellTotal += 1;
           } else if (curCell) {
             if (local === 'v' && !selfClosing) inV = true;
@@ -684,7 +880,10 @@ function parseXlsx(partMap, { stripInvisible }) {
             const rawF = sanitizeText(curCell.fChunks.join('').trim(), stripInvisible);
             if (curCell.type === 's') {
               const idx = Number(rawV);
-              value = Number.isInteger(idx) && idx >= 0 && idx < sharedStrings.length ? sharedStrings[idx] : rawV;
+              value =
+                Number.isInteger(idx) && idx >= 0 && idx < sharedStrings.length
+                  ? sharedStrings[idx]
+                  : sanitizeText(rawV, stripInvisible);
             } else if (curCell.type === 'inlineStr') {
               value = sanitizeText(curCell.isChunks.join(''), stripInvisible);
             } else if (curCell.type === 'b') {
@@ -694,10 +893,20 @@ function parseXlsx(partMap, { stripInvisible }) {
             }
             if (rawF) {
               formulaCount += 1;
-              if (formulaExamples.length < 5) formulaExamples.push({ ref: curCell.ref, formula: `=${rawF}`, cached: value });
+              if (formulaExamples.length < 5) {
+                formulaExamples.push({
+                  ref: curCell.ref,
+                  formula: truncateTextByTokens(`=${rawF}`, 40).text,
+                  cached: truncateTextByTokens(value, 40).text,
+                });
+              }
             }
             if (curCell.type === 'e' || /^#(?:REF!|DIV\/0!|VALUE!|NAME\?|N\/A|NUM!|NULL!)$/.test(value)) {
-              if (formulaErrors.length < 25) formulaErrors.push({ ref: curCell.ref, value, formula: rawF ? `=${rawF}` : undefined });
+              if (formulaErrors.length < 25) {
+                const errObj = { ref: curCell.ref, value: sliceCodepoints(value, 32) };
+                if (rawF) errObj.formula = truncateTextByTokens(`=${rawF}`, 40).text;
+                formulaErrors.push(errObj);
+              }
             }
             if (value !== '' || rawF !== '') {
               const cellOut = { ref: curCell.ref, col: curCell.col, value };
@@ -821,7 +1030,7 @@ function parsePptxSlideXml(xml, stripInvisible) {
         curTbl = null;
       } else if (local === 'sp' && inSp) {
         if (spIsTitle && !title && titleChunks.length > 0) {
-          title = titleChunks.join(' ').slice(0, 140);
+          title = sliceCodepoints(titleChunks.join(' '), 140);
         }
         inSp = false;
         spIsTitle = false;
@@ -829,7 +1038,7 @@ function parsePptxSlideXml(xml, stripInvisible) {
     },
   });
 
-  if (!title && paragraphs.length > 0) title = paragraphs[0].slice(0, 140);
+  if (!title && paragraphs.length > 0) title = sliceCodepoints(paragraphs[0], 140);
   return { hidden, title, paragraphs, tables };
 }
 
@@ -909,7 +1118,7 @@ function parsePptx(partMap, { stripInvisible }) {
       part_path: slidePath,
       hidden: parsed.hidden,
       title: parsed.title || `(Slide ${i + 1})`,
-      snippet: bodyText.slice(0, 180),
+      snippet: sliceCodepoints(bodyText, 180),
       paragraphs: parsed.paragraphs,
       tables: parsed.tables,
       table_count: parsed.tables.length,
@@ -943,7 +1152,7 @@ function buildSecuritySummary(audit) {
     formula_error_count: Number(s.formula_error_count || 0),
     uninspected_entries: Number(s.uninspected_entries || 0),
     invisible_unicode_counts: s.invisible_unicode_counts || { zero_width: 0, bidi_control: 0, unicode_tag: 0 },
-    decoded_unicode_tag_payload: s.decoded_unicode_tag_payload || '',
+    decoded_unicode_tag_payload: sliceCodepoints(String(s.decoded_unicode_tag_payload || ''), 200),
   };
 }
 
@@ -1039,12 +1248,18 @@ function sliceDocx(doc, anchorRaw, maxTokens) {
         break;
       }
       if (usedTokens + cost > rowBudget) {
-        const perCellCap = Math.max(16, Math.floor((rowBudget - usedTokens) / Math.max(row.length, 1)));
-        row = row.map((cell) => {
-          const cut = truncateTextByTokens(String(cell ?? ''), perCellCap);
-          if (cut.truncated) truncated = true;
-          return cut.text;
-        });
+        const cellAvail = Math.max(8, rowBudget - usedTokens - 6);
+        const trimmedRow = [];
+        let cellUsed = 0;
+        for (const cell of row) {
+          const rem = cellAvail - cellUsed;
+          if (rem < 6 && trimmedRow.length > 0) break;
+          const cut = truncateTextByTokens(String(cell ?? ''), Math.max(4, rem));
+          trimmedRow.push(cut.text);
+          cellUsed += estimateTokens(cut.text) + 1;
+          if (cut.truncated || cellUsed >= cellAvail) break;
+        }
+        row = trimmedRow;
         cost = estimateTokens(row);
         truncated = true;
       }
@@ -1104,7 +1319,7 @@ function sliceXlsx(wb, anchorRaw, maxTokens, includeHidden) {
     if (!firstEligible) {
       return {
         error:
-          'Workbook has no visible worksheets; pass include_hidden=true or an explicit sheet:<name> anchor to inspect hidden/veryHidden sheets.',
+          'Workbook has no visible worksheets; pass include_hidden=true to inspect hidden or veryHidden sheets.',
       };
     }
     defaultAnchor = firstEligible.anchor;
@@ -1123,6 +1338,11 @@ function sliceXlsx(wb, anchorRaw, maxTokens, includeHidden) {
   }
   if (!sheet) {
     return { error: `XLSX sheet "${sheetKey}" not found (available: ${wb.sheets.map((s) => s.name).join(', ')}).` };
+  }
+  if (sheet.state !== 'visible' && !includeHidden) {
+    return {
+      error: `Worksheet "${sheet.name}" is ${sheet.state}; pass include_hidden=true to inspect hidden or veryHidden worksheets.`,
+    };
   }
 
   let rowStart = 1;
@@ -1146,6 +1366,15 @@ function sliceXlsx(wb, anchorRaw, maxTokens, includeHidden) {
     }
   }
 
+  const scopedFormulaErrors = (sheet.formula_errors || []).filter((e) => {
+    const parsed = parseCellRef(e.ref);
+    if (!parsed) return !rangeSpec;
+    return parsed.row >= rowStart && parsed.row <= rowEnd && parsed.col >= colStart && parsed.col <= colEnd;
+  });
+  const errReserve =
+    scopedFormulaErrors.length > 0 ? Math.min(estimateTokens(scopedFormulaErrors), Math.max(20, Math.floor(maxTokens * 0.2))) : 0;
+  const rowMaxTokens = Math.max(40, maxTokens - errReserve);
+
   const rowsOut = [];
   let usedTokens = 0;
   let truncated = false;
@@ -1159,13 +1388,13 @@ function sliceXlsx(wb, anchorRaw, maxTokens, includeHidden) {
     if (filteredCells.length === 0) continue;
     let rowObj = { row: r.row, cells: filteredCells };
     let cost = estimateTokens(rowObj);
-    if (usedTokens + cost > maxTokens && rowsOut.length > 0) {
+    if (usedTokens + cost > rowMaxTokens && rowsOut.length > 0) {
       truncated = true;
       nextAnchor = `sheet:${sheet.name}!${r.row}-${Math.min(r.row + 49, sheet.rows[sheet.rows.length - 1].row)}`;
       break;
     }
-    if (usedTokens + cost > maxTokens) {
-      const avail = Math.max(24, maxTokens - usedTokens - 12);
+    if (usedTokens + cost > rowMaxTokens) {
+      const avail = Math.max(24, rowMaxTokens - usedTokens - 12);
       const perCell = Math.max(12, Math.floor(avail / Math.max(filteredCells.length, 1)));
       const trimmedCells = [];
       let cellUsed = 0;
@@ -1179,13 +1408,24 @@ function sliceXlsx(wb, anchorRaw, maxTokens, includeHidden) {
         cellUsed += estimateTokens(tc);
       }
       rowObj = { row: r.row, cells: trimmedCells };
-      cost = Math.min(estimateTokens(rowObj), maxTokens - usedTokens);
+      cost = Math.min(estimateTokens(rowObj), rowMaxTokens - usedTokens);
       truncated = true;
       nextAnchor = `sheet:${sheet.name}!${r.row + 1}-${Math.min(r.row + 50, sheet.rows[sheet.rows.length - 1].row)}`;
     }
     rowsOut.push(rowObj);
     usedTokens += cost;
     if (truncated) break;
+  }
+
+  const errorsOut = [];
+  for (const err of scopedFormulaErrors) {
+    const cost = estimateTokens(err);
+    if (usedTokens + cost > maxTokens) {
+      truncated = true;
+      break;
+    }
+    errorsOut.push(err);
+    usedTokens += cost;
   }
 
   return {
@@ -1198,7 +1438,7 @@ function sliceXlsx(wb, anchorRaw, maxTokens, includeHidden) {
     dimension: sheet.dimension,
     rows_total: sheet.row_count,
     rows_returned: rowsOut.length,
-    formula_errors: sheet.formula_errors,
+    formula_errors: errorsOut,
     rows: rowsOut,
     truncated,
     next_anchor: nextAnchor,
@@ -1216,7 +1456,7 @@ function slicePptx(deck, anchorRaw, maxTokens, includeHidden) {
     if (!firstEligible) {
       return {
         error:
-          'Presentation has no visible slides; pass include_hidden=true or an explicit slide:N anchor to inspect hidden slides.',
+          'Presentation has no visible slides; pass include_hidden=true to inspect hidden slides.',
       };
     }
     anchor = firstEligible.anchor;
@@ -1227,6 +1467,11 @@ function slicePptx(deck, anchorRaw, maxTokens, includeHidden) {
 
   const notesMatch = /^notes:(all|\d+)$/i.exec(anchor);
   if (notesMatch) {
+    if (!includeHidden) {
+      return {
+        error: 'Speaker notes are hidden review data; pass include_hidden=true to inspect PPTX speaker notes.',
+      };
+    }
     const targetSlides =
       notesMatch[1].toLowerCase() === 'all'
         ? deck.slides.filter((s) => s.has_notes)
@@ -1263,10 +1508,14 @@ function slicePptx(deck, anchorRaw, maxTokens, includeHidden) {
     if (deck.slides.length > 0 && (start < 1 || start > deck.slides.length || start > end)) {
       return { error: `PPTX slide anchor "${anchor}" out of range (valid: slide:1..slide:${deck.slides.length}).` };
     }
+    let skippedHidden = 0;
     const slidesOut = [];
     for (const s of deck.slides) {
       if (s.slide_number < start || s.slide_number > end) continue;
-      if (s.hidden && !includeHidden && !(explicitAnchor && slideMatch)) continue;
+      if (s.hidden && !includeHidden) {
+        skippedHidden += 1;
+        continue;
+      }
       const obj = {
         slide_number: s.slide_number,
         anchor: s.anchor,
@@ -1307,6 +1556,12 @@ function slicePptx(deck, anchorRaw, maxTokens, includeHidden) {
       usedTokens += cost;
       if (truncated) break;
     }
+    if (slidesOut.length === 0 && skippedHidden > 0 && !includeHidden) {
+      if (slideMatch && start === end) {
+        return { error: `Slide ${start} is hidden; pass include_hidden=true to inspect hidden slides.` };
+      }
+      return { error: `No visible slides in anchor "${anchor}"; pass include_hidden=true to inspect hidden slides.` };
+    }
     return { anchor, kind: 'slides', slides: slidesOut, truncated, next_anchor: nextAnchor, usedTokens };
   }
 
@@ -1339,6 +1594,22 @@ export function extractOoxmlContext(buf, options = {}) {
     };
   }
 
+  if (audit.signals && (audit.signals.has_zip_slip || Number(audit.signals.duplicate_zip_entries_count || 0) > 0)) {
+    return {
+      engine_version: CONTEXT_ENGINE_VERSION,
+      level,
+      valid_ooxml_package: false,
+      format: audit.format,
+      bytes: buf.length,
+      etag_sha256: etag,
+      content_trust: 'untrusted_document_data',
+      security_notice: UNTRUSTED_NOTICE,
+      sanitized_invisible_unicode: stripInvisible,
+      security_summary: buildSecuritySummary(audit),
+      error: 'Archive rejected (fail-closed): Zip-Slip path traversal or duplicate ZIP entry shadowing detected.',
+    };
+  }
+
   const pkg = parseZipPackage(buf);
   const partMap = buildPartMap(pkg.xmlTexts);
   const securitySummary = buildSecuritySummary(audit);
@@ -1358,9 +1629,11 @@ export function extractOoxmlContext(buf, options = {}) {
 
   if (audit.format === 'docx') {
     const doc = parseDocx(partMap, { stripInvisible, includeHidden });
-    const docTitle =
+    const docTitle = sliceCodepoints(
       sanitizeText((audit.signals && audit.signals.metadata_fields && audit.signals.metadata_fields.title) || '', stripInvisible) ||
-      (doc.sections[0] ? doc.sections[0].title : '');
+        (doc.sections[0] ? doc.sections[0].title : ''),
+      200
+    );
 
     if (level === 'L0') {
       const manifest = {
@@ -1377,13 +1650,14 @@ export function extractOoxmlContext(buf, options = {}) {
         ],
         next_step_hint: 'Call level="L1" for the full section/table outline, or level="L2" with an anchor such as "sec:0" or "tbl:0".',
       };
+      const enforced = enforcePayloadBudget(manifest, maxTokens);
       return {
         ...base,
         budget: {
           max_tokens: maxTokens,
-          returned_est_tokens: estimateTokens(manifest),
+          returned_est_tokens: enforced.estTokens,
           full_doc_est_tokens: doc.fullDocEstTokens,
-          truncated: false,
+          truncated: enforced.truncated,
         },
         manifest,
       };
@@ -1403,52 +1677,68 @@ export function extractOoxmlContext(buf, options = {}) {
           table_count: s.table_count,
           est_tokens: s.est_tokens,
         };
-        const cost = estimateTokens(entry);
+        let cost = estimateTokens(entry);
         if (used + cost > maxTokens && secOut.length > 0) {
           truncated = true;
           break;
         }
+        if (used + cost > maxTokens) {
+          entry.title = truncateTextByTokens(entry.title, Math.max(12, maxTokens - 32)).text;
+          cost = estimateTokens(entry);
+          truncated = true;
+        }
         secOut.push(entry);
         used += cost;
+        if (truncated) break;
       }
-      for (const t of doc.tables) {
-        const entry = {
-          anchor: `tbl:${t.table_index}`,
-          rows: t.rows.length,
-          cols: t.rows[0] ? t.rows[0].length : 0,
-          header_preview: t.rows[0] ? t.rows[0].slice(0, 8) : [],
-        };
-        const cost = estimateTokens(entry);
-        if (used + cost > maxTokens) {
-          truncated = true;
-          break;
+      if (!truncated) {
+        for (const t of doc.tables) {
+          const entry = {
+            anchor: `tbl:${t.table_index}`,
+            rows: t.rows.length,
+            cols: t.rows[0] ? t.rows[0].length : 0,
+            header_preview: t.rows[0] ? t.rows[0].slice(0, 8).map((h) => truncateTextByTokens(String(h || ''), 24).text) : [],
+          };
+          const cost = estimateTokens(entry);
+          if (used + cost > maxTokens) {
+            truncated = true;
+            break;
+          }
+          tblOut.push(entry);
+          used += cost;
         }
-        tblOut.push(entry);
-        used += cost;
       }
+      const outline = {
+        total_sections: doc.sections.length,
+        total_tables: doc.tables.length,
+        comment_count: doc.comments.length,
+        sections: secOut,
+        tables: tblOut,
+      };
+      const enforced = enforcePayloadBudget(outline, maxTokens);
       return {
         ...base,
-        budget: { max_tokens: maxTokens, returned_est_tokens: used, full_doc_est_tokens: doc.fullDocEstTokens, truncated },
-        outline: {
-          total_sections: doc.sections.length,
-          total_tables: doc.tables.length,
-          comment_count: doc.comments.length,
-          sections: secOut,
-          tables: tblOut,
+        budget: {
+          max_tokens: maxTokens,
+          returned_est_tokens: enforced.estTokens,
+          full_doc_est_tokens: doc.fullDocEstTokens,
+          truncated: truncated || enforced.truncated,
         },
+        outline,
       };
     }
 
     const sliced = sliceDocx(doc, options.anchor, maxTokens);
     if (sliced.error) return { ...base, error: sliced.error };
-    const { usedTokens, ...slicePayload } = sliced;
+    const { usedTokens: _uDocx, ...slicePayload } = sliced;
+    const enforced = enforcePayloadBudget(slicePayload, maxTokens);
     return {
       ...base,
       budget: {
         max_tokens: maxTokens,
-        returned_est_tokens: usedTokens,
+        returned_est_tokens: enforced.estTokens,
         full_doc_est_tokens: doc.fullDocEstTokens,
-        truncated: Boolean(sliced.truncated),
+        truncated: Boolean(sliced.truncated) || enforced.truncated,
       },
       slice: slicePayload,
     };
@@ -1458,30 +1748,56 @@ export function extractOoxmlContext(buf, options = {}) {
     const wb = parseXlsx(partMap, { stripInvisible });
 
     if (level === 'L0') {
-      const manifest = {
-        sheet_count: wb.sheets.length,
-        sheets: wb.sheets.map((s) => ({
+      const hint =
+        'Call level="L1" for sheet headers, sample rows, and formula diagnostics, or level="L2" with anchor="sheet:<Name>!A1:F30".';
+      const sheetsOut = [];
+      let l0Trunc = false;
+      const baseOverhead = estimateTokens({ sheet_count: wb.sheets.length, sheets: [], next_step_hint: hint });
+      let used = baseOverhead;
+      for (const s of wb.sheets) {
+        const omitHidden = s.state !== 'visible' && !includeHidden;
+        const entry = {
           index: s.index,
           anchor: s.anchor,
           name: s.name,
           state: s.state,
-          dimension: s.dimension,
+          dimension: omitHidden ? '' : s.dimension,
           row_count: s.row_count,
           col_count: s.col_count,
           formula_count: s.formula_count,
           formula_error_count: s.formula_error_count,
           est_tokens: s.est_tokens,
-        })),
-        next_step_hint:
-          'Call level="L1" for sheet headers, sample rows, and formula diagnostics, or level="L2" with anchor="sheet:<Name>!A1:F30".',
+        };
+        let cost = estimateTokens(entry);
+        if (used + cost > maxTokens && sheetsOut.length > 0) {
+          l0Trunc = true;
+          break;
+        }
+        if (used + cost > maxTokens) {
+          const shortName = truncateTextByTokens(entry.name, 16).text;
+          entry.name = shortName;
+          entry.anchor = `sheet:${shortName}`;
+          entry.dimension = sliceCodepoints(entry.dimension, 24);
+          cost = estimateTokens(entry);
+          l0Trunc = true;
+        }
+        sheetsOut.push(entry);
+        used += cost;
+        if (l0Trunc) break;
+      }
+      const manifest = {
+        sheet_count: wb.sheets.length,
+        sheets: sheetsOut,
+        next_step_hint: hint,
       };
+      const enforced = enforcePayloadBudget(manifest, maxTokens);
       return {
         ...base,
         budget: {
           max_tokens: maxTokens,
-          returned_est_tokens: estimateTokens(manifest),
+          returned_est_tokens: enforced.estTokens,
           full_doc_est_tokens: wb.fullDocEstTokens,
-          truncated: false,
+          truncated: l0Trunc || enforced.truncated,
         },
         manifest,
       };
@@ -1498,42 +1814,65 @@ export function extractOoxmlContext(buf, options = {}) {
           anchor: s.anchor,
           name: s.name,
           state: s.state,
-          dimension: s.dimension,
+          dimension: omitSamples ? '' : s.dimension,
           row_count: s.row_count,
           col_count: s.col_count,
           formula_count: s.formula_count,
           formula_error_count: s.formula_error_count,
-          headers: omitSamples ? [] : s.headers,
-          sample_rows: omitSamples ? [] : s.sample_rows,
-          formula_examples: omitSamples ? [] : s.formula_examples,
+          headers: omitSamples ? [] : s.headers.slice(),
+          sample_rows: omitSamples ? [] : s.sample_rows.slice(),
+          formula_examples: omitSamples ? [] : s.formula_examples.slice(),
           formula_errors: omitSamples ? [] : s.formula_errors.slice(0, 10),
           hidden_data_omitted: omitSamples,
         };
-        const cost = estimateTokens(entry);
+        let cost = estimateTokens(entry);
         if (used + cost > maxTokens && schemas.length > 0) {
           truncated = true;
           break;
         }
+        if (used + cost > maxTokens) {
+          truncated = true;
+          if (estimateTokens(entry) > maxTokens) entry.sample_rows = [];
+          if (estimateTokens(entry) > maxTokens) entry.formula_examples = [];
+          if (estimateTokens(entry) > maxTokens) entry.formula_errors = [];
+          while (estimateTokens(entry) > maxTokens && entry.headers.length > 0) {
+            entry.headers.pop();
+          }
+          if (estimateTokens(entry) > maxTokens) {
+            entry.name = truncateTextByTokens(entry.name, 16).text;
+            entry.anchor = `sheet:${entry.name}`;
+          }
+          cost = estimateTokens(entry);
+        }
         schemas.push(entry);
         used += cost;
+        if (truncated) break;
       }
+      const outline = { total_sheets: wb.sheets.length, sheets: schemas };
+      const enforced = enforcePayloadBudget(outline, maxTokens);
       return {
         ...base,
-        budget: { max_tokens: maxTokens, returned_est_tokens: used, full_doc_est_tokens: wb.fullDocEstTokens, truncated },
-        outline: { total_sheets: wb.sheets.length, sheets: schemas },
+        budget: {
+          max_tokens: maxTokens,
+          returned_est_tokens: enforced.estTokens,
+          full_doc_est_tokens: wb.fullDocEstTokens,
+          truncated: truncated || enforced.truncated,
+        },
+        outline,
       };
     }
 
     const sliced = sliceXlsx(wb, options.anchor, maxTokens, includeHidden);
     if (sliced.error) return { ...base, error: sliced.error };
-    const { usedTokens, ...slicePayload } = sliced;
+    const { usedTokens: _uXlsx, ...slicePayload } = sliced;
+    const enforced = enforcePayloadBudget(slicePayload, maxTokens);
     return {
       ...base,
       budget: {
         max_tokens: maxTokens,
-        returned_est_tokens: usedTokens,
+        returned_est_tokens: enforced.estTokens,
         full_doc_est_tokens: wb.fullDocEstTokens,
-        truncated: Boolean(sliced.truncated),
+        truncated: Boolean(sliced.truncated) || enforced.truncated,
       },
       slice: slicePayload,
     };
@@ -1546,17 +1885,18 @@ export function extractOoxmlContext(buf, options = {}) {
       slide_count: deck.slides.length,
       hidden_slide_count: deck.slides.filter((s) => s.hidden).length,
       notes_slide_count: deck.slides.filter((s) => s.has_notes).length,
-      recommended_anchors: deck.slides.slice(0, 8).map((s) => s.anchor),
+      recommended_anchors: deck.slides.filter((s) => includeHidden || !s.hidden).slice(0, 8).map((s) => s.anchor),
       next_step_hint:
-        'Call level="L1" for the slide-by-slide title & snippet outline, or level="L2" with anchor="slide:1-3" or "notes:1".',
+        'Call level="L1" for the slide-by-slide title & snippet outline, or level="L2" with anchor="slide:1-3" (pass include_hidden=true for hidden slides or notes:1).',
     };
+    const enforced = enforcePayloadBudget(manifest, maxTokens);
     return {
       ...base,
       budget: {
         max_tokens: maxTokens,
-        returned_est_tokens: estimateTokens(manifest),
+        returned_est_tokens: enforced.estTokens,
         full_doc_est_tokens: deck.fullDocEstTokens,
-        truncated: false,
+        truncated: enforced.truncated,
       },
       manifest,
     };
@@ -1572,40 +1912,67 @@ export function extractOoxmlContext(buf, options = {}) {
         slide_number: s.slide_number,
         anchor: s.anchor,
         hidden: s.hidden,
-        title: omitBody ? '(Hidden Slide — pass include_hidden=true or target slide anchor)' : s.title,
+        title: omitBody ? '(Hidden Slide — pass include_hidden=true to inspect)' : s.title,
         snippet: omitBody ? '' : s.snippet,
         table_count: s.table_count,
         has_notes: s.has_notes,
         est_tokens: s.est_tokens,
       };
-      const cost = estimateTokens(entry);
+      let cost = estimateTokens(entry);
       if (used + cost > maxTokens && slidesOut.length > 0) {
         truncated = true;
         break;
       }
+      if (used + cost > maxTokens) {
+        truncated = true;
+        entry.snippet = '';
+        if (estimateTokens(entry) > maxTokens) {
+          entry.title = truncateTextByTokens(entry.title, Math.max(12, maxTokens - 36)).text;
+        }
+        cost = estimateTokens(entry);
+      }
       slidesOut.push(entry);
       used += cost;
+      if (truncated) break;
     }
+    const outline = { total_slides: deck.slides.length, slides: slidesOut };
+    const enforced = enforcePayloadBudget(outline, maxTokens);
     return {
       ...base,
-      budget: { max_tokens: maxTokens, returned_est_tokens: used, full_doc_est_tokens: deck.fullDocEstTokens, truncated },
-      outline: { total_slides: deck.slides.length, slides: slidesOut },
+      budget: {
+        max_tokens: maxTokens,
+        returned_est_tokens: enforced.estTokens,
+        full_doc_est_tokens: deck.fullDocEstTokens,
+        truncated: truncated || enforced.truncated,
+      },
+      outline,
     };
   }
 
   const sliced = slicePptx(deck, options.anchor, maxTokens, includeHidden);
   if (sliced.error) return { ...base, error: sliced.error };
-  const { usedTokens, ...slicePayload } = sliced;
+  const { usedTokens: _uPptx, ...slicePayload } = sliced;
+  const enforced = enforcePayloadBudget(slicePayload, maxTokens);
   return {
     ...base,
     budget: {
       max_tokens: maxTokens,
-      returned_est_tokens: usedTokens,
+      returned_est_tokens: enforced.estTokens,
       full_doc_est_tokens: deck.fullDocEstTokens,
-      truncated: Boolean(sliced.truncated),
+      truncated: Boolean(sliced.truncated) || enforced.truncated,
     },
     slice: slicePayload,
   };
 }
 
-export { MAX_OOXML_BYTES };
+export {
+  MAX_OOXML_BYTES,
+  UNTRUSTED_NOTICE,
+  clampMaxTokens,
+  truncateTextByTokens,
+  buildPartMap,
+  parseDocx,
+  parseXlsx,
+  parsePptx,
+  buildSecuritySummary,
+};

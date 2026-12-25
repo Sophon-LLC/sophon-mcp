@@ -23,7 +23,7 @@ import zipfile
 import zlib
 from typing import Any
 
-OOXML_ENGINE_VERSION = "1.2.0"
+OOXML_ENGINE_VERSION = "1.3.0"
 MAX_OOXML_BYTES = 10 * 1024 * 1024
 MAX_ZIP_ENTRIES = 2000
 MAX_ENTRY_UNCOMPRESSED = 4 * 1024 * 1024
@@ -58,6 +58,53 @@ DANGEROUS_EXCEL_DDE_RE = re.compile(
 DANGEROUS_EXCEL_FUNC_RE = re.compile(
     r"\b(?:WEBSERVICE|FILTERXML|RTD|CALL|REGISTER\.ID)\s*\(", re.IGNORECASE
 )
+
+
+def _redact_single_target(raw: str) -> str:
+    s = re.sub(r"[\x00-\x1f\x7f]", "", str(raw or "")).strip()
+    if not s:
+        return "[redacted]"
+    if s.startswith("\\\\") or s.startswith("//"):
+        return "UNC://[redacted]"
+    if re.match(r"^file:", s, re.I):
+        return "file://[redacted]"
+    if re.match(r"^data:", s, re.I):
+        return "data:[redacted]"
+    try:
+        u = urllib.parse.urlsplit(s)
+        scheme = (u.scheme or "").lower()
+        host = u.hostname or ""
+        if scheme and host:
+            fmt_host = f"[{host}]" if ":" in host and not host.startswith("[") else host
+            default_ports = {"http": 80, "https": 443, "ftp": 21, "ws": 80, "wss": 443}
+            port_num = u.port
+            port = f":{port_num}" if (port_num is not None and default_ports.get(scheme) != port_num) else ""
+            return f"{scheme}://{fmt_host}{port}"
+        if scheme:
+            return f"{scheme}:[redacted]"
+    except Exception:
+        pass
+    return "[redacted-target]"
+
+
+def redact_beacon_target(raw: str) -> str:
+    s = re.sub(r"[\x00-\x1f\x7f]", "", str(raw or "")).strip()
+    arrow_idx = s.find(" -> ")
+    if arrow_idx != -1:
+        part = s[:arrow_idx].strip()[:120]
+        target = s[arrow_idx + 4 :].strip()
+        return f"{part} -> {_redact_single_target(target)}"
+    m = re.match(r"^([A-Za-z0-9_.-]{1,64}):\s+(.+)$", s)
+    if m and not re.match(r"^(?:https?|ftp|file|data|smb|dav|webdav|mailto|tel)$", m.group(1), re.I):
+        return f"{m.group(1)}: {_redact_single_target(m.group(2))}"
+    return _redact_single_target(s)
+
+
+def _sanitize_finding_preview(raw: str, max_len: int = 80) -> str:
+    cleaned = re.sub(r"[\x00-\x1f\x7f]", " ", str(raw or ""))
+    cleaned = re.sub(r'[\[\]()<>`|\\"]', " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned[:max_len]
 DANGEROUS_URI_SCHEME_RE = re.compile(
     r"^(?:file:|smb:|ftp:|javascript:|vbscript:|data:|ms-msdt:|mhtml:|search-ms:|cmd:|[/\\]{2})",
     re.IGNORECASE,
@@ -117,7 +164,7 @@ WORD_TEXT_SCAN_RE = re.compile(
     rf"<(?:[A-Za-z0-9_-]+:)?(?:t|delText|instrText)\b{TAG_BODY}>([^<]*)</(?:[A-Za-z0-9_-]+:)?(?:t|delText|instrText)>"
 )
 XL_TEXT_SCAN_RE = re.compile(
-    rf"<(?:[A-Za-z0-9_-]+:)?(?:t|f)\b{TAG_BODY}>([^<]*)</(?:[A-Za-z0-9_-]+:)?(?:t|f)>"
+    rf"<(?:[A-Za-z0-9_-]+:)?(?:t|f|v)\b{TAG_BODY}>([^<]*)</(?:[A-Za-z0-9_-]+:)?(?:t|f|v)>"
 )
 
 
@@ -302,8 +349,14 @@ def _extract_text_runs(part_name: str, xml: str) -> str:
             for cm in re.finditer(rf"<(?:[A-Za-z0-9_-]+:)?comment\b{TAG_BODY}>", xml, re.IGNORECASE):
                 attrs = _parse_attrs(cm.group(0))
                 author = attrs.get("w:author") or attrs.get("author") or ""
+                cid = attrs.get("w:id") or attrs.get("id") or ""
+                cdate = attrs.get("w:date") or attrs.get("date") or ""
                 if author:
                     chunks.append(author)
+                if cid:
+                    chunks.append(cid)
+                if cdate:
+                    chunks.append(cdate)
     elif low.startswith("ppt/"):
         rx = TEXT_T_RE
     elif low.startswith("xl/"):
@@ -313,6 +366,16 @@ def _extract_text_runs(part_name: str, xml: str) -> str:
                 attrs = _parse_attrs(sm.group(0))
                 if attrs.get("name"):
                     chunks.append(attrs["name"])
+        if re.search(r"<(?:[A-Za-z0-9_-]+:)?dimension\b", xml, re.IGNORECASE):
+            for dm in re.finditer(rf"<(?:[A-Za-z0-9_-]+:)?dimension\b{TAG_BODY}>", xml, re.IGNORECASE):
+                attrs = _parse_attrs(dm.group(0))
+                if attrs.get("ref"):
+                    chunks.append(attrs["ref"])
+        if re.search(r"<(?:[A-Za-z0-9_-]+:)?c\b", xml, re.IGNORECASE):
+            for rm in re.finditer(r'\br=(?:"([^"<]{1,512})"|\'([^\'<]{1,512})\')', xml, re.IGNORECASE):
+                val = rm.group(1) if rm.group(1) is not None else rm.group(2)
+                if val and not re.match(r"^[A-Za-z]{1,3}\d{1,7}$", val):
+                    chunks.append(html.unescape(val))
     elif low.startswith("docprops/") or low.startswith("customxml/"):
         rx = re.compile(r">([^<]+)<")
     else:
@@ -683,7 +746,9 @@ def audit_ooxml_bytes(data: bytes, canary: str | None = None) -> dict[str, Any]:
     if has_dde:
         findings.append(f"HIGH: Dangerous DDE, external include field, or external web formula detected ({len(dde_matches)} occurrence(s)).")
     if external_beacons:
-        findings.append(f"HIGH: Non-hyperlink external relationship beacon/remote-template/UNC target detected ({len(external_beacons)} target(s): {external_beacons[0]}).")
+        findings.append(
+            f"HIGH: Non-hyperlink external relationship beacon/remote-template/UNC target detected ({len(external_beacons)} target(s): {redact_beacon_target(external_beacons[0])})."
+        )
     if tracked_del > 0:
         findings.append(f"HIGH: Unaccepted tracked deletions (<w:del>/<w:delText>/<w:moveFrom>) detected ({tracked_del}) — deleted text remains recoverable in XML.")
     if has_hidden_text:
@@ -691,7 +756,8 @@ def audit_ooxml_bytes(data: bytes, canary: str | None = None) -> dict[str, Any]:
     if very_hidden_sheets > 0:
         findings.append(f"HIGH: Excel xlSheetVeryHidden worksheet(s) detected ({very_hidden_sheets}) — hidden from standard UI unhide menu.")
     if has_high_unicode:
-        extra = f' (decoded tag payload: "{decoded_tag_payload[:120]}")' if decoded_tag_payload else ""
+        preview = _sanitize_finding_preview(decoded_tag_payload, 80)
+        extra = f' (decoded tag payload preview: "{preview}")' if preview else ""
         findings.append(
             f"HIGH: Invisible Unicode prompt-injection or Bidi override controls detected in XML text (tags={unicode_counts['unicode_tag']}, bidi={unicode_counts['bidi_control']}){extra}."
         )

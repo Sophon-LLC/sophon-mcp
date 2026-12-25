@@ -1,6 +1,6 @@
 # Sophon MCP (`io.github.Sophon-LLC/sophon-mcp`)
 
-> Zero-dependency MIT-licensed Model Context Protocol (MCP `2025-06-18`) server (`v1.1.0`) by Sophon LLC (`sophoninc.com`) for local offline PDF redaction & metadata auditing, OOXML (`.docx`/`.xlsx`/`.pptx`) security & outbound leak auditing, invisible Unicode prompt-injection scanning, deterministic OOXML fidelity fixture lookups, and 17-benchmark voice-agent dataset queries.
+> Zero-dependency MIT-licensed Model Context Protocol (MCP `2025-06-18`) server (`v1.3.0`) by Sophon LLC (`sophoninc.com`) for local offline PDF redaction & metadata auditing, OOXML (`.docx`/`.xlsx`/`.pptx`) security auditing, Progressive OOXML Context (`L0`–`L2`), Semantic OOXML Diff (`L3`), invisible Unicode prompt-injection scanning, deterministic OOXML fidelity fixture lookups, and 17-benchmark voice-agent dataset queries.
 
 ## Canonical Links
 
@@ -16,10 +16,12 @@
 
 - `audit_pdf_bytes_locally`: Single-pass O(N) PDF lexical stream scanner using built-in `node:zlib` (`/FlateDecode` inflation with 2 MiB/stream & 8 MiB aggregate zip-bomb caps, honoring direct integer `/Length N` boundaries, geometric text-to-dark-box overlap across `0 g` / `0 0 0 rg` / `0 0 0 1 k` while ignoring `<4pt` table rules & `1.0 g` white boxes, forward-lexing 16 KiB annotation parser, unflattened `/Annots` `/Contents`, and fail-safe unclosed delimiter recovery). Accepts `pdf_base64` (all transports) or `file_path` (`stdio` only; disabled over HTTP).
 - `audit_ooxml_locally`: Zero-dependency offline OOXML (`.docx`/`.xlsx`/`.pptx`) security & outbound leak auditor (`sophon-ooxml-audit` Node + Python stdlib parity + SARIF 2.1.0). Detects VBA/XLM/ActiveX macros, Word/Excel DDE & external web formulas, external relationship beacons, XML DTD/XXE, Zip-Slip & duplicate ZIP shadowing, tracked deletions (`<w:del>`), vanished text (`<w:vanish>`), `veryHidden` sheets, comments, speaker notes, embedded objects, metadata/`customXml`, broken internal rels, Excel formula errors, and embedded invisible Unicode prompt injections.
+- `inspect_ooxml_context`: Progressive OOXML Context Protocol (`L0` Manifest / `L1` Structural Outline & Sheet Schema / `L2` Targeted Anchor Slice) with inline `security_summary`, fail-closed Zip-Slip/duplicate-ZIP protection, strict hidden-content isolation, invisible-Unicode stripping, and strict `max_tokens` capping.
+- `diff_ooxml_documents`: `L3` Structural & Semantic OOXML Diff engine comparing two `.docx`/`.xlsx`/`.pptx` revisions offline without RSID/XML noise, flagging Excel `formula_hardcoded_override` and `introduced_error` regressions plus inline `security_delta`.
 - `scan_invisible_unicode`: Offline scanner for zero-width characters, Bidi Trojan Source overrides, and invisible Unicode Tag payloads (`U+E0000..U+E007F`) with automatic ASCII Tag decoding.
 - `list_pdf_ooxml_fixtures`: Query and filter the 25 deterministic fixtures from the open MIT Office & PDF Local Fidelity Benchmark (`https://office-pdf-local-fidelity-benchmark.readthedocs.io/en/latest/`).
 - `search_voice_agent_benchmarks` / `get_voice_benchmark_by_id`: Search, filter, and retrieve records for the 17 open speech & voice-agent benchmarks tracked in Voice Agent Benchmark Landscape (`https://voice-agent-benchmark-landscape.readthedocs.io/en/latest/`, Zenodo DOI `10.5281/zenodo.25570051`).
-- MCP Resources: `sophon://catalog/voice-agent-benchmarks`, `sophon://catalog/pdf-ooxml-fixtures`, `sophon://guides/outbound-document-audit`. MCP Prompts: `audit-outbound-office-file`, `compare-voice-agent-benchmarks`.
+- MCP Resources: `sophon://catalog/voice-agent-benchmarks`, `sophon://catalog/pdf-ooxml-fixtures`, `sophon://guides/outbound-document-audit`. MCP Prompts: `audit-outbound-office-file`, `read-office-document-safely`, `diff-office-revisions-safely`, `compare-voice-agent-benchmarks`.
 
 ## Maintained by Sophon LLC
 

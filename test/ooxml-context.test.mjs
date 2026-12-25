@@ -241,9 +241,16 @@ test('PPTX progressive context L0 -> L1 -> L2: presentation order, hidden slide 
   assert.equal(l1.outline.slides[1].hidden, true);
   assert.ok(!l1.outline.slides[1].title.includes('SECRET HIDDEN SLIDE'), 'Hidden slide title omitted by default');
 
-  // Explicit notes:1 extracts real notes without slidenum digit
-  const l2Notes = extractOoxmlContext(pptx, { level: 'L2', anchor: 'notes:1' });
+  // P1-3: notes:1 requires include_hidden=true; default rejects with clear error
+  const l2NotesBlocked = extractOoxmlContext(pptx, { level: 'L2', anchor: 'notes:1' });
+  assert.ok(l2NotesBlocked.error && /include_hidden=true/i.test(l2NotesBlocked.error));
+  const l2Notes = extractOoxmlContext(pptx, { level: 'L2', anchor: 'notes:1', include_hidden: true });
   assert.equal(l2Notes.slice.notes[0].notes, 'Private CFO talking point');
+  // P1-3: explicit hidden slide:2 requires include_hidden=true
+  const l2HiddenSlideBlocked = extractOoxmlContext(pptx, { level: 'L2', anchor: 'slide:2' });
+  assert.ok(l2HiddenSlideBlocked.error && /include_hidden=true/i.test(l2HiddenSlideBlocked.error));
+  const l2HiddenSlide = extractOoxmlContext(pptx, { level: 'L2', anchor: 'slide:2', include_hidden: true });
+  assert.equal(l2HiddenSlide.slice.slides[0].paragraphs[0], 'SECRET HIDDEN SLIDE');
 });
 
 test('ReDoS O(N) safety, spoofed ZIP bomb fail-closed, invalid anchors, and CLI exit codes 0/2', () => {
@@ -371,7 +378,7 @@ test('QA-GATE-01 Round-1 regressions: all-hidden XLSX/PPTX fail closed, hidden f
   assert.equal(pptBigL2.budget.truncated, true);
   assert.ok(pptBigL2.budget.returned_est_tokens <= 200);
   assert.ok(JSON.stringify(pptBigL2.slice).length < 2000);
-  const pptNotesBig = extractOoxmlContext(giantPptx, { level: 'L2', anchor: 'notes:1', max_tokens: 200 });
+  const pptNotesBig = extractOoxmlContext(giantPptx, { level: 'L2', anchor: 'notes:1', max_tokens: 200, include_hidden: true });
   assert.equal(pptNotesBig.budget.truncated, true);
   assert.ok(pptNotesBig.budget.returned_est_tokens <= 200);
   assert.ok(JSON.stringify(pptNotesBig.slice).length < 2000);
@@ -386,4 +393,140 @@ test('QA-GATE-01 Round-1 regressions: all-hidden XLSX/PPTX fail closed, hidden f
   assert.equal(cBig.budget.truncated, true);
   assert.ok(cBig.budget.returned_est_tokens <= 200);
   assert.ok(JSON.stringify(cBig.slice).length < 2000);
+});
+
+test('Carbon High P1-3 & P2-4 hardening: explicit hidden XLSX sheet blocked, comments <w:del>/<w:vanish> filtered, out-of-range formula_errors scoped, L0/L1 item-0 budgeted, and duplicate ZIP fails closed', () => {
+  // 1. Explicit hidden XLSX sheet blocked when include_hidden=false, allowed when true
+  const hiddenXlsx = buildZip([
+    { name: '[Content_Types].xml', data: CT },
+    { name: '_rels/.rels', data: RELS },
+    { name: 'xl/workbook.xml', data: '<workbook><sheets><sheet name="Public" sheetId="1" r:id="r1"/><sheet name="Secret" sheetId="2" state="veryHidden" r:id="r2"/></sheets></workbook>' },
+    { name: 'xl/_rels/workbook.xml.rels', data: '<Relationships><Relationship Id="r1" Type="worksheet" Target="worksheets/s1.xml"/><Relationship Id="r2" Type="worksheet" Target="worksheets/s2.xml"/></Relationships>' },
+    { name: 'xl/worksheets/s1.xml', data: '<worksheet><sheetData><row r="1"><c r="A1"><v>OK</v></c></row><row r="50"><c r="Z50"><f>SECRET_ERR_FORMULA_999()</f><v>#REF!</v></c></row></sheetData></worksheet>' },
+    { name: 'xl/worksheets/s2.xml', data: '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>TOP-SECRET-SHEET</t></is></c></row></sheetData></worksheet>' },
+  ]);
+  const blockedSheet = extractOoxmlContext(hiddenXlsx, { level: 'L2', anchor: 'sheet:Secret' });
+  assert.ok(blockedSheet.error && /include_hidden=true/i.test(blockedSheet.error));
+  const allowedSheet = extractOoxmlContext(hiddenXlsx, { level: 'L2', anchor: 'sheet:Secret', include_hidden: true });
+  assert.equal(allowedSheet.slice.rows[0].cells[0].value, 'TOP-SECRET-SHEET');
+
+  // 2. Out-of-range formula_errors excluded from A1:B2 slice
+  const scopedSlice = extractOoxmlContext(hiddenXlsx, { level: 'L2', anchor: 'sheet:Public!A1:B2' });
+  assert.deepEqual(scopedSlice.slice.formula_errors, []);
+
+  // 3. word/comments.xml isolates <w:del> and <w:vanish> when include_hidden=false
+  const commentsDocx = buildZip([
+    { name: '[Content_Types].xml', data: CT },
+    { name: '_rels/.rels', data: RELS },
+    { name: 'word/document.xml', data: '<w:document><w:body><w:p><w:r><w:t>Hi</w:t></w:r></w:p></w:body></w:document>' },
+    {
+      name: 'word/comments.xml',
+      data:
+        '<w:comments><w:comment w:id="1" w:author="Rev"><w:p>' +
+        '<w:r><w:t>Safe comment. </w:t></w:r>' +
+        '<w:del><w:r><w:delText>DELETED-IN-COMMENT</w:delText></w:r></w:del>' +
+        '<w:r><w:rPr><w:vanish/></w:rPr><w:t>VANISHED-IN-COMMENT</w:t></w:r>' +
+        '</w:p></w:comment></w:comments>',
+    },
+  ]);
+  const cSafe = extractOoxmlContext(commentsDocx, { level: 'L2', anchor: 'comments' });
+  assert.equal(cSafe.slice.comments[0].text, 'Safe comment.');
+  const cAll = extractOoxmlContext(commentsDocx, { level: 'L2', anchor: 'comments', include_hidden: true });
+  assert.ok(cAll.slice.comments[0].text.includes('DELETED-IN-COMMENT'));
+  assert.ok(cAll.slice.comments[0].text.includes('VANISHED-IN-COMMENT'));
+
+  // 4. L0 & L1 item-0 strictly respect max_tokens=100
+  const manySheets = [];
+  const relItems = [];
+  const wsEntries = [];
+  for (let i = 1; i <= 20; i += 1) {
+    manySheets.push(`<sheet name="VeryLongWorksheetNameNumber${i}" sheetId="${i}" r:id="r${i}"/>`);
+    relItems.push(`<Relationship Id="r${i}" Type="worksheet" Target="worksheets/s${i}.xml"/>`);
+    wsEntries.push({ name: `xl/worksheets/s${i}.xml`, data: '<worksheet><sheetData><row r="1"><c r="A1"><v>123</v></c></row></sheetData></worksheet>' });
+  }
+  const bigWb = buildZip([
+    { name: '[Content_Types].xml', data: CT },
+    { name: '_rels/.rels', data: RELS },
+    { name: 'xl/workbook.xml', data: `<workbook><sheets>${manySheets.join('')}</sheets></workbook>` },
+    { name: 'xl/_rels/workbook.xml.rels', data: `<Relationships>${relItems.join('')}</Relationships>` },
+    ...wsEntries,
+  ]);
+  const l0Cap = extractOoxmlContext(bigWb, { level: 'L0', max_tokens: 100 });
+  assert.equal(l0Cap.budget.truncated, true);
+  assert.ok(l0Cap.budget.returned_est_tokens <= 100);
+  const l1Cap = extractOoxmlContext(bigWb, { level: 'L1', max_tokens: 100 });
+  assert.equal(l1Cap.budget.truncated, true);
+  assert.ok(l1Cap.budget.returned_est_tokens <= 100);
+
+  // 5. P2-4: duplicate ZIP shadowing fails closed in extractOoxmlContext
+  const dupDocx = buildZip([
+    { name: '[Content_Types].xml', data: CT },
+    { name: '_rels/.rels', data: RELS },
+    { name: 'word/document.xml', data: '<w:document><w:body><w:p><w:r><w:t>First</w:t></w:r></w:p></w:body></w:document>' },
+    { name: 'word/document.xml', data: '<w:document><w:body><w:p><w:r><w:t>Shadow</w:t></w:r></w:p></w:body></w:document>' },
+  ]);
+  const dupRes = extractOoxmlContext(dupDocx, { level: 'L0' });
+  assert.equal(dupRes.valid_ooxml_package, false);
+  assert.match(dupRes.error, /fail-closed/i);
+});
+
+test('Carbon High QA-GATE-01 R1 blockers (P1-NEW-1/2/3): 40KB dimension/c/@r, veryHidden dimension covert channel, 200-col DOCX table, 120-CJK caps, comment w:id/t=s Unicode sanitization, and emoji codepoint well-formedness', () => {
+  // 1. 40KB <dimension ref> & <c r> + veryHidden covert dimension + t="s" fallback Unicode Tag
+  const tagPayload = encodeUnicodeTagPayload('ATTR-BYPASS');
+  const evilXlsx = buildZip([
+    { name: '[Content_Types].xml', data: CT },
+    { name: '_rels/.rels', data: RELS },
+    {
+      name: 'xl/workbook.xml',
+      data: `<workbook><sheets><sheet name="${'财'.repeat(120)}" sheetId="1" r:id="r1"/><sheet name="VH" sheetId="2" state="veryHidden" r:id="r2"/></sheets></workbook>`,
+    },
+    {
+      name: 'xl/_rels/workbook.xml.rels',
+      data: '<Relationships><Relationship Id="r1" Type="worksheet" Target="worksheets/s1.xml"/><Relationship Id="r2" Type="worksheet" Target="worksheets/s2.xml"/></Relationships>',
+    },
+    {
+      name: 'xl/worksheets/s1.xml',
+      data: `<worksheet><dimension ref="${'A'.repeat(40000)}"/><sheetData><row r="1"><c r="${'B'.repeat(40000)}" t="s"><v>BAD_IDX_${tagPayload}\u202E</v></c></row></sheetData></worksheet>`,
+    },
+    {
+      name: 'xl/worksheets/s2.xml',
+      data: '<worksheet><dimension ref="VH_COVERT_EXFIL_PAYLOAD"/><sheetData><row r="1"><c r="A1"><v>SECRET</v></c></row></sheetData></worksheet>',
+    },
+  ]);
+
+  const l0 = extractOoxmlContext(evilXlsx, { level: 'L0', max_tokens: 100 });
+  assert.ok(estimateTokens(l0.manifest) <= 100, `L0 actual tokens ${estimateTokens(l0.manifest)} > 100`);
+  assert.ok(!JSON.stringify(l0.manifest).includes('VH_COVERT_EXFIL_PAYLOAD'));
+  assert.equal(l0.security_summary.decoded_unicode_tag_payload, 'ATTR-BYPASS');
+
+  const l1 = extractOoxmlContext(evilXlsx, { level: 'L1', max_tokens: 100 });
+  assert.ok(estimateTokens(l1.outline) <= 100, `L1 actual tokens ${estimateTokens(l1.outline)} > 100`);
+  assert.ok(!JSON.stringify(l1.outline).includes('VH_COVERT_EXFIL_PAYLOAD'));
+
+  const l2 = extractOoxmlContext(evilXlsx, { level: 'L2', max_tokens: 100 });
+  assert.ok(estimateTokens(l2.slice) <= 100, `L2 actual tokens ${estimateTokens(l2.slice)} > 100`);
+  assert.ok(!JSON.stringify(l2.slice).includes('\u202E'));
+
+  // 2. Wide 200-column DOCX table row-0 + 120-CJK comment author + Unicode Tag in comment w:id
+  const cells200 = Array.from({ length: 200 }, (_, i) => `<w:tc><w:p><w:r><w:t>Col${i}_Value_ABCDEF</w:t></w:r></w:p></w:tc>`).join('');
+  const wideDocx = buildZip([
+    { name: '[Content_Types].xml', data: CT },
+    { name: '_rels/.rels', data: RELS },
+    { name: 'word/document.xml', data: `<w:document><w:body><w:tbl><w:tr>${cells200}</w:tr></w:tbl></w:body></w:document>` },
+    {
+      name: 'word/comments.xml',
+      data: `<w:comments><w:comment w:id="id1${tagPayload}\u202E" w:author="${'审'.repeat(120)}" w:date="2026-12-25\u202E"><w:p><w:r><w:t>${'🚀'.repeat(40)}</w:t></w:r></w:p></w:comment></w:comments>`,
+    },
+  ]);
+
+  const tblSlice = extractOoxmlContext(wideDocx, { level: 'L2', anchor: 'tbl:0', max_tokens: 100 });
+  assert.ok(estimateTokens(tblSlice.slice) <= 100, `Wide table actual tokens ${estimateTokens(tblSlice.slice)} > 100`);
+  assert.equal(tblSlice.budget.returned_est_tokens, estimateTokens(tblSlice.slice));
+  assert.equal(tblSlice.security_summary.decoded_unicode_tag_payload, 'ATTR-BYPASS');
+
+  const commSlice = extractOoxmlContext(wideDocx, { level: 'L2', anchor: 'comments', max_tokens: 100 });
+  assert.ok(estimateTokens(commSlice.slice) <= 100, `Comments actual tokens ${estimateTokens(commSlice.slice)} > 100`);
+  assert.ok(!JSON.stringify(commSlice.slice).includes('\u202E'));
+  // Ensure zero lone UTF-16 surrogates after emoji truncation
+  assert.equal(JSON.stringify(commSlice.slice).isWellFormed(), true);
 });

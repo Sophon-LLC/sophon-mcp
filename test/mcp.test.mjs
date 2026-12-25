@@ -1,20 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import { spawn, spawnSync } from 'node:child_process';
 import zlib from 'node:zlib';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { handleJsonRpc, PROMPTS, RESOURCES, TOOLS } from '../src/server.mjs';
 import { auditPdfBuffer } from '../src/pdf-audit.mjs';
+import { redactBeaconTarget } from '../src/ooxml-audit.mjs';
 import { encodeUnicodeTagPayload } from '../src/unicode-scan.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ENTRY = path.resolve(__dirname, '../src/index.mjs');
+const OOXML_CLI = path.resolve(__dirname, '../bin/audit-ooxml.mjs');
 
-test('initialize negotiates MCP protocolVersion and exposes 7 read-only tools, 3 resources, and 3 prompts', () => {
+test('initialize negotiates MCP protocolVersion and exposes 8 read-only tools, 3 resources, and 4 prompts', () => {
   const initDefault = handleJsonRpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
   assert.equal(initDefault.result.serverInfo.name, 'sophon-mcp');
-  assert.equal(initDefault.result.serverInfo.version, '1.2.0');
+  assert.equal(initDefault.result.serverInfo.version, '1.3.0');
   assert.equal(initDefault.result.protocolVersion, '2025-06-18');
   assert.ok(initDefault.result.capabilities.resources);
   assert.ok(initDefault.result.capabilities.prompts);
@@ -28,13 +33,13 @@ test('initialize negotiates MCP protocolVersion and exposes 7 read-only tools, 3
   assert.equal(initLegacy.result.protocolVersion, '2025-03-26');
 
   const list = handleJsonRpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
-  assert.equal(list.result.tools.length, 7);
+  assert.equal(list.result.tools.length, 8);
   for (const t of list.result.tools) {
     assert.ok(t.name.length <= 64);
     assert.equal(t.annotations.readOnlyHint, true);
     assert.equal(t.annotations.destructiveHint, false);
   }
-  assert.equal(TOOLS.length, 7);
+  assert.equal(TOOLS.length, 8);
 
   const resList = handleJsonRpc({ jsonrpc: '2.0', id: 201, method: 'resources/list' });
   assert.equal(resList.result.resources.length, 3);
@@ -46,10 +51,11 @@ test('initialize negotiates MCP protocolVersion and exposes 7 read-only tools, 3
     params: { uri: 'sophon://guides/outbound-document-audit' },
   });
   assert.match(resRead.result.contents[0].text, /inspect_ooxml_context/);
+  assert.match(resRead.result.contents[0].text, /diff_ooxml_documents/);
 
   const promptList = handleJsonRpc({ jsonrpc: '2.0', id: 203, method: 'prompts/list' });
-  assert.equal(promptList.result.prompts.length, 3);
-  assert.equal(PROMPTS.length, 3);
+  assert.equal(promptList.result.prompts.length, 4);
+  assert.equal(PROMPTS.length, 4);
   const promptGet = handleJsonRpc({
     jsonrpc: '2.0',
     id: 204,
@@ -64,6 +70,13 @@ test('initialize negotiates MCP protocolVersion and exposes 7 read-only tools, 3
     params: { name: 'read-office-document-safely', arguments: { file_path: 'model.xlsx', question: 'Q4 ARR' } },
   });
   assert.match(promptSafe.result.messages[0].content.text, /inspect_ooxml_context/);
+  const promptDiff = handleJsonRpc({
+    jsonrpc: '2.0',
+    id: 206,
+    method: 'prompts/get',
+    params: { name: 'diff-office-revisions-safely', arguments: { before_file_path: 'v1.xlsx', after_file_path: 'v2.xlsx' } },
+  });
+  assert.match(promptDiff.result.messages[0].content.text, /diff_ooxml_documents/);
 });
 
 test('scan_invisible_unicode detects hidden Unicode Tag payloads & Bidi overrides and blocks file_path over HTTP', () => {
@@ -388,10 +401,10 @@ test('stdio transport responds cleanly to initialize + tools/list', async () => 
   await new Promise((resolve) => proc.on('close', resolve));
   assert.equal(lines.length, 2);
   assert.equal(lines[0].result.serverInfo.name, 'sophon-mcp');
-  assert.equal(lines[1].result.tools.length, 7);
+  assert.equal(lines[1].result.tools.length, 8);
 });
 
-test('Streamable HTTP transport serves /health and POST /mcp', async () => {
+test('Streamable HTTP transport serves /health, POST /mcp, and enforces P1-2 DNS-rebinding & Origin protection', async () => {
   const port = 39481;
   const proc = spawn(process.execPath, [ENTRY, '--http', '--port', String(port)], {
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -406,15 +419,38 @@ test('Streamable HTTP transport serves /health and POST /mcp', async () => {
     });
   });
   try {
-    const h = await fetch(`http://127.0.0.1:${port}/health`).then((r) => r.json());
+    const hRes = await fetch(`http://127.0.0.1:${port}/health`);
+    assert.equal(hRes.status, 200);
+    assert.equal(hRes.headers.get('access-control-allow-origin'), null, 'Local HTTP daemon must not emit wildcard CORS');
+    const h = await hRes.json();
     assert.equal(h.status, 'ok');
-    assert.equal(h.tools.length, 7);
+    assert.equal(h.tools.length, 8);
     assert.equal(h.resources.length, 3);
-    assert.equal(h.prompts.length, 3);
+    assert.equal(h.prompts.length, 4);
+
+    // Loopback Origin is echoed cleanly; non-loopback Origin is rejected 403
+    const loopRes = await fetch(`http://127.0.0.1:${port}/health`, { headers: { Origin: 'http://localhost:3000' } });
+    assert.equal(loopRes.status, 200);
+    assert.equal(loopRes.headers.get('access-control-allow-origin'), 'http://localhost:3000');
+
+    const badOriginRes = await fetch(`http://127.0.0.1:${port}/health`, { headers: { Origin: 'https://evil.example' } });
+    assert.equal(badOriginRes.status, 403);
+
+    // Forged Host header (DNS rebinding) rejected with 403 via raw node:http request
+    const badHostStatus = await new Promise((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port, path: '/health', headers: { Host: 'evil.rebind.example:39481' } }, (res) => {
+        res.resume();
+        resolve(res.statusCode);
+      });
+      req.on('error', reject);
+      req.end();
+    });
+    assert.equal(badHostStatus, 403);
 
     const card = await fetch(`http://127.0.0.1:${port}/.well-known/mcp/server-card.json`).then((r) => r.json());
-    assert.equal(card.serverInfo.version, '1.2.0');
-    assert.equal(card.tools.length, 7);
+    assert.equal(card.serverInfo.version, '1.3.0');
+    assert.equal(card.transport.endpoint, `http://127.0.0.1:${port}/mcp`);
+    assert.equal(card.tools.length, 8);
 
     const r = await fetch(`http://127.0.0.1:${port}/mcp`, {
       method: 'POST',
@@ -429,6 +465,164 @@ test('Streamable HTTP transport serves /health and POST /mcp', async () => {
     assert.equal(r.result.structuredContent.benchmarks.length, 3);
   } finally {
     proc.kill('SIGTERM');
+  }
+});
+
+test('Carbon High P1-1 & P1-4 hardening: stdio file_path sandboxing, sensitive-path denylist, SOPHON_MCP_ALLOWED_ROOTS, and SARIF/summary escaping', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sophon-p1-'));
+  const allowedDir = path.join(tmpDir, 'workspace');
+  const outsideDir = path.join(tmpDir, 'outside');
+  fs.mkdirSync(allowedDir);
+  fs.mkdirSync(outsideDir);
+
+  const safeTxt = path.join(allowedDir, 'notes.txt');
+  const envFile = path.join(allowedDir, '.env');
+  const pemFile = path.join(allowedDir, 'server.pem');
+  const binFile = path.join(allowedDir, 'binary.txt');
+  const outsideTxt = path.join(outsideDir, 'secret.txt');
+  const symlinkToEnv = path.join(allowedDir, 'harmless.txt');
+  const symlinkOutside = path.join(allowedDir, 'escape.txt');
+
+  fs.writeFileSync(safeTxt, 'Normal UTF-8 text');
+  fs.writeFileSync(envFile, 'SECRET_TOKEN=supersecret');
+  fs.writeFileSync(pemFile, '-----BEGIN PRIVATE KEY-----');
+  fs.writeFileSync(binFile, Buffer.from([0x41, 0x00, 0x42]));
+  fs.writeFileSync(outsideTxt, 'OUTSIDE-WORKSPACE');
+  fs.symlinkSync(envFile, symlinkToEnv);
+  fs.symlinkSync(outsideTxt, symlinkOutside);
+
+  const prevRoots = process.env.SOPHON_MCP_ALLOWED_ROOTS;
+  try {
+    // 1. Sensitive paths blocked even without SOPHON_MCP_ALLOWED_ROOTS
+    delete process.env.SOPHON_MCP_ALLOWED_ROOTS;
+    for (const p of ['~/.ssh/id_rsa', envFile, pemFile, symlinkToEnv]) {
+      const blocked = handleJsonRpc({
+        jsonrpc: '2.0',
+        id: 701,
+        method: 'tools/call',
+        params: { name: 'scan_invisible_unicode', arguments: { file_path: p, include_cleaned: true } },
+      });
+      assert.equal(blocked.result.isError, true, `Expected sensitive path blocked: ${p}`);
+      assert.match(blocked.result.content[0].text, /sensitive-path policy/i);
+    }
+
+    // 2. Binary NUL file rejected by scan_invisible_unicode; wrong extension rejected by PDF/OOXML tools
+    const binRes = handleJsonRpc({
+      jsonrpc: '2.0',
+      id: 702,
+      method: 'tools/call',
+      params: { name: 'scan_invisible_unicode', arguments: { file_path: binFile } },
+    });
+    assert.equal(binRes.result.isError, true);
+    assert.match(binRes.result.content[0].text, /Binary file rejected/i);
+
+    const wrongExtPdf = handleJsonRpc({
+      jsonrpc: '2.0',
+      id: 703,
+      method: 'tools/call',
+      params: { name: 'audit_pdf_bytes_locally', arguments: { file_path: safeTxt } },
+    });
+    assert.equal(wrongExtPdf.result.isError, true);
+    assert.match(wrongExtPdf.result.content[0].text, /Unsupported file extension/i);
+
+    const wrongExtDiff = handleJsonRpc({
+      jsonrpc: '2.0',
+      id: 704,
+      method: 'tools/call',
+      params: { name: 'diff_ooxml_documents', arguments: { before_file_path: safeTxt, after_file_path: safeTxt } },
+    });
+    assert.equal(wrongExtDiff.result.isError, true);
+    assert.match(wrongExtDiff.result.content[0].text, /Unsupported file extension/i);
+
+    // 3. SOPHON_MCP_ALLOWED_ROOTS confines reads and blocks symlink escape
+    process.env.SOPHON_MCP_ALLOWED_ROOTS = allowedDir;
+    const okInRoot = handleJsonRpc({
+      jsonrpc: '2.0',
+      id: 705,
+      method: 'tools/call',
+      params: { name: 'scan_invisible_unicode', arguments: { file_path: safeTxt } },
+    });
+    assert.equal(okInRoot.result.structuredContent.clean, true);
+
+    const blockedEscape = handleJsonRpc({
+      jsonrpc: '2.0',
+      id: 706,
+      method: 'tools/call',
+      params: { name: 'scan_invisible_unicode', arguments: { file_path: symlinkOutside } },
+    });
+    assert.equal(blockedEscape.result.isError, true);
+    assert.match(blockedEscape.result.content[0].text, /SOPHON_MCP_ALLOWED_ROOTS/);
+
+    // 4. P1-4: redactBeaconTarget strips credentials/query/fragment & SARIF/summary escape injections
+    assert.equal(redactBeaconTarget('https://user:pass@evil.example/track?token=abc#frag'), 'https://evil.example');
+    assert.equal(redactBeaconTarget('\\\\10.0.0.1\\share\\secret.dotm'), 'UNC://[redacted]');
+    assert.equal(redactBeaconTarget('file:///Users/alice/secret.txt'), 'file://[redacted]');
+
+    const ct = '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>';
+    const relsBeacon =
+      '<Relationships><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/attachedTemplate" Target="https://u:p@tracker.example/x?api_key=LEAK999" TargetMode="External"/></Relationships>';
+    const entries = [
+      { name: '[Content_Types].xml', data: ct },
+      { name: '_rels/.rels', data: '<Relationships/>' },
+      { name: 'word/_rels/settings.xml.rels', data: relsBeacon },
+      {
+        name: 'word/document.xml',
+        data: `<w:document><w:body><w:p><w:r><w:t>Hi${encodeUnicodeTagPayload('[click](http://x) <img src=x>')}</w:t></w:r></w:p></w:body></w:document>`,
+      },
+    ];
+    const locals = [];
+    const centrals = [];
+    let offset = 0;
+    for (const e of entries) {
+      const nb = Buffer.from(e.name, 'utf8');
+      const raw = Buffer.from(e.data, 'utf8');
+      const comp = zlib.deflateRawSync(raw);
+      const lfh = Buffer.alloc(30);
+      lfh.writeUInt32LE(0x04034b50, 0);
+      lfh.writeUInt16LE(20, 4);
+      lfh.writeUInt16LE(8, 8);
+      lfh.writeUInt32LE(comp.length, 18);
+      lfh.writeUInt32LE(raw.length, 22);
+      lfh.writeUInt16LE(nb.length, 26);
+      locals.push(lfh, nb, comp);
+      const cdh = Buffer.alloc(46);
+      cdh.writeUInt32LE(0x02014b50, 0);
+      cdh.writeUInt16LE(20, 4);
+      cdh.writeUInt16LE(20, 6);
+      cdh.writeUInt16LE(8, 10);
+      cdh.writeUInt32LE(comp.length, 20);
+      cdh.writeUInt32LE(raw.length, 24);
+      cdh.writeUInt16LE(nb.length, 28);
+      cdh.writeUInt32LE(offset, 42);
+      centrals.push(cdh, nb);
+      offset += lfh.length + nb.length + comp.length;
+    }
+    const cdBuf = Buffer.concat(centrals);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(entries.length, 8);
+    eocd.writeUInt16LE(entries.length, 10);
+    eocd.writeUInt32LE(cdBuf.length, 12);
+    eocd.writeUInt32LE(offset, 16);
+    const beaconDocx = path.join(allowedDir, 'beacon.docx');
+    const sarifOut = path.join(allowedDir, 'out.sarif');
+    const summaryOut = path.join(allowedDir, 'summary.md');
+    fs.writeFileSync(beaconDocx, Buffer.concat([...locals, cdBuf, eocd]));
+
+    const cliRun = spawnSync(process.execPath, [OOXML_CLI, '--sarif', sarifOut, '--summary-file', summaryOut, beaconDocx], {
+      encoding: 'utf8',
+    });
+    assert.equal(cliRun.status, 1);
+    const sarifText = fs.readFileSync(sarifOut, 'utf8');
+    assert.ok(sarifText.includes('https://tracker.example'), 'SARIF should retain redacted scheme://host');
+    assert.ok(!sarifText.includes('LEAK999'), 'SARIF must strip query tokens from external beacon URLs');
+    const summaryText = fs.readFileSync(summaryOut, 'utf8');
+    assert.ok(!summaryText.includes('LEAK999'), 'Summary must strip query tokens from external beacon URLs');
+    assert.ok(!summaryText.includes('<img'), 'Summary must escape raw HTML tags');
+  } finally {
+    if (prevRoots === undefined) delete process.env.SOPHON_MCP_ALLOWED_ROOTS;
+    else process.env.SOPHON_MCP_ALLOWED_ROOTS = prevRoots;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 

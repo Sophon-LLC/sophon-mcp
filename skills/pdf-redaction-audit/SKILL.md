@@ -10,7 +10,7 @@ Use this skill whenever the user asks to verify whether a redacted PDF is safe t
 
 ## Workflow
 
-1. **Prefer the read-only `sophon-mcp` server or CLI** (`io.github.Sophon-LLC/sophon-mcp` v1.1.0, MIT):
+1. **Prefer the read-only `sophon-mcp` server or CLI** (`io.github.Sophon-LLC/sophon-mcp` v1.3.0, MIT):
    - Call `audit_pdf_bytes_locally` with the local PDF file path (or base64 payload if already in memory), or run `sophon-pdf-audit --fail-on high --sarif audit.sarif <path>` in CI/CD (exit codes: `0` = clean/below threshold, `1` = findings at/above threshold, `2` = invalid option, nonexistent/non-PDF/corrupt/0-byte/`>5 MiB`/unreadable file, or empty dir without `--allow-empty`; emits OASIS SARIF 2.1.0 for GitHub Code Scanning).
    - Optionally call `list_pdf_ooxml_fixtures` to compare against the 25 deterministic synthetic fixtures from `Sophon-LLC/office-pdf-local-fidelity-benchmark`.
 2. **Inspect the audit findings offline (zero uploads)**:
@@ -29,7 +29,7 @@ Use this skill whenever the user asks to verify whether a redacted PDF is safe t
 ## References
 
 - MCP Server & CLI (MIT): https://github.com/Sophon-LLC/sophon-mcp (Official MCP Registry: `io.github.Sophon-LLC/sophon-mcp`)
-- Multi-Harness MIT Agent Skills & Plugin Marketplace (5 Skills): https://github.com/Sophon-LLC/agent-plugins
+- Multi-Harness MIT Agent Skills & Plugin Marketplace (8 Skills): https://github.com/Sophon-LLC/agent-plugins
 - Cue Office Agent & Developer Docs: https://cueoffice.ai/docs
 - Interactive Zero-Upload Browser Checker (Live, 15 locales): https://cueoffice.ai/tools/pdf-redaction-checker (25-Fixture Benchmark Mirror: https://sophon-llc.github.io/office-pdf-local-fidelity-benchmark/)
 - Documentation: https://sophon-mcp.readthedocs.io/en/latest/

@@ -2,8 +2,8 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.Sophon-LLC/sophon-mcp",
   "title": "Sophon MCP",
-  "description": "Offline PDF/OOXML auditor, Progressive OOXML Context (L0-L2) & Unicode MCP/CLI + 17 benchmarks.",
-  "version": "1.2.0",
+  "description": "Read-only MIT MCP: OOXML L0-L3 context & diff, PDF/OOXML/Unicode security audit & benchmarks.",
+  "version": "1.3.0",
   "repository": {
     "url": "https://github.com/Sophon-LLC/sophon-mcp",
     "source": "github"
@@ -12,11 +12,11 @@
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/Sophon-LLC/sophon-mcp/releases/download/v1.2.0/sophon-mcp.mcpb",
+      "identifier": "https://github.com/Sophon-LLC/sophon-mcp/releases/download/v1.3.0/sophon-mcp.mcpb",
       "transport": {
         "type": "stdio"
       },
-      "fileSha256": "6d0f06b9db3f405d73192aeb44fc14c3aa29bd2a52e684860584937cf80c691f"
+      "fileSha256": "ebfbc9160d3687300c01399f00099acc278b69f61bc7dc9955c8baa9896fd3dd"
     }
   ]
 }

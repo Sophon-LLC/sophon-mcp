@@ -6,7 +6,7 @@ Zero-dependency, MIT-licensed **Model Context Protocol (MCP)** server supporting
 
 Built by [Sophon LLC](https://sophoninc.com/) ([Cue by Sophon](https://heycue.io/) · [Cue Office](https://cueoffice.ai/) · [PDF AI](https://sophoninc.com/pdf-ai)) so developers and AI assistants (Claude Code, Codex, Cursor, ChatGPT Apps / Business custom connectors, and MCP clients) can locally audit PDF redaction leaks & metadata hygiene and query open voice-agent & document fidelity benchmarks with **zero external uploads**.
 
-## Tools (7 Strictly Read-Only Tools + 3 Resources + 3 Prompts · MCP `2025-06-18`)
+## Tools (8 Strictly Read-Only Tools + 3 Resources + 4 Prompts · MCP `2025-06-18`)
 
 All tools declare explicit MCP safety annotations (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`). Protocol negotiation supports both `2025-06-18` and `2025-03-26`.
 
@@ -14,14 +14,15 @@ All tools declare explicit MCP safety annotations (`readOnlyHint: true`, `destru
 | :--- | :--- |
 | `audit_pdf_bytes_locally` | Single-pass `O(N)` in-memory PDF auditor inspecting raw bytes and single-stage `/FlateDecode` streams (via built-in `node:zlib`) for geometric text-under-dark-box redaction overlays (literal `(...)` and hex-encoded `<...>` `Tj`/`TJ` text under `0 g`, `0 0 0 rg`, `0 0 0 1 k` CMYK rects or dark `/Redact`/`/Square` annotations; ignoring `<4pt` thin table rules and `1.0 g` white boxes), residual `/Info` (literal and hex UTF-16BE `<FEFF...>`, including inside PDF 1.5+ compressed `/ObjStm` streams) & XMP metadata, unflattened `/Annots` `/Contents`, incremental `%%EOF` save history, unflattened `/AcroForm` fields, `/Encrypt` flags, optional content layers, and leaked canary strings (zero network uploads). |
 | `audit_ooxml_locally` | Zero-dependency offline OOXML (`.docx`, `.xlsx`, `.pptx`) security & outbound leak auditor using built-in `node:zlib`. Detects VBA/XLM/ActiveX macros, Word/Excel DDE (including split-run & CDATA fields) & `WEBSERVICE`/`FILTERXML`/`RTD` formulas, external relationship beacons/remote templates/UNC targets, XML `<!DOCTYPE`/`<!ENTITY` XXE, Zip-Slip & duplicate ZIP shadowing, unaccepted tracked deletions (`<w:del>`/`<w:delText>`), vanished text (`<w:vanish>`), `veryHidden`/hidden sheets, hidden slides, speaker notes, comments, embedded files, residual metadata/`customXml`, dangling internal rels, cached Excel formula errors, and embedded invisible Unicode prompt injections. |
-| `inspect_ooxml_context` | Zero-dependency **Progressive OOXML Context Protocol (`L0` Manifest / `L1` Structural Outline & Sheet Schema / `L2` Targeted Anchor Slice)** for reading `.docx`, `.xlsx`, and `.pptx` files inside tight agent token budgets (`max_tokens`, `etag_sha256`, `sec:N`, `tbl:N`, `sheet:Name!A1:F30`, `slide:1-3`, `notes:1`). Wraps every extract in an untrusted-content security envelope (`content_trust: "untrusted_document_data"`), strips invisible Unicode Tag/Bidi injections by default, isolates hidden content (`include_hidden: false`), and returns an inline `security_summary`. |
+| `inspect_ooxml_context` | Zero-dependency **Progressive OOXML Context Protocol (`L0` Manifest / `L1` Structural Outline & Sheet Schema / `L2` Targeted Anchor Slice)** for reading `.docx`, `.xlsx`, and `.pptx` files inside tight agent token budgets (`max_tokens`, `etag_sha256`, `sec:N`, `tbl:N`, `sheet:Name!A1:F30`, `slide:1-3`). Wraps every extract in an untrusted-content security envelope (`content_trust: "untrusted_document_data"`), fails closed on Zip-Slip/duplicate ZIP shadowing, strips invisible Unicode Tag/Bidi injections by default, strictly enforces `include_hidden: false` on hidden sheets/slides/speaker notes, and returns an inline `security_summary`. |
+| `diff_ooxml_documents` | Zero-dependency **`L3` Structural & Semantic OOXML Diff Engine** comparing two revisions of a `.docx`, `.xlsx`, or `.pptx` offline without RSID/XML formatting noise: DOCX paragraph LCS + table + comment diffs, XLSX sheet/cell/formula changes + explicit **`formula_hardcoded_override`** & formula-error regression detection, PPTX slide/visibility/notes diffs, plus inline `security_delta` (`risk_escalated`, `new_risks`) with untrusted-data fencing and strict `max_tokens` capping. |
 | `scan_invisible_unicode` | Offline scanner for zero-width formatters (`U+200B..U+200F`, `U+FEFF`), Bidi Trojan Source overrides (`U+202A..U+202E`, `U+2066..U+2069`), and hidden Unicode Tag payloads (`U+E0000..U+E007F`) with automatic ASCII Tag decoding and optional `cleaned_text` output. |
 | `search_voice_agent_benchmarks` | Search and filter all 17 source-audited voice-agent, ASR, diarization, full-duplex, and spoken tool-use benchmarks ([Zenodo DOI `10.5281/zenodo.25570051`](https://doi.org/10.5281/zenodo.25570051)). |
 | `get_voice_benchmark_by_id` | Retrieve the full 9-axis rubric, license, and audit record for one voice-agent benchmark. |
 | `list_pdf_ooxml_fixtures` | Filter the 25 deterministic open-source PDF redaction & OOXML (`DOCX`/`XLSX`/`PPTX`) fidelity benchmark fixtures. |
 
 - **MCP Resources (`resources/list`, `resources/read`)**: `sophon://catalog/voice-agent-benchmarks`, `sophon://catalog/pdf-ooxml-fixtures`, `sophon://guides/outbound-document-audit`.
-- **MCP Prompts (`prompts/list`, `prompts/get`)**: `audit-outbound-office-file`, `read-office-document-safely`, `compare-voice-agent-benchmarks`.
+- **MCP Prompts (`prompts/list`, `prompts/get`)**: `audit-outbound-office-file`, `read-office-document-safely`, `diff-office-revisions-safely`, `compare-voice-agent-benchmarks`.
 
 ## Quick Start
 
@@ -34,7 +35,7 @@ npm test
 node src/index.mjs
 ```
 
-Example MCP client config (tag-pinned `v1.2.0` tarball via `npx`, zero clone required):
+Example MCP client config (tag-pinned `v1.3.0` tarball via `npx`, zero clone required):
 
 ```json
 {
@@ -43,8 +44,11 @@ Example MCP client config (tag-pinned `v1.2.0` tarball via `npx`, zero clone req
       "command": "npx",
       "args": [
         "-y",
-        "https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.2.0.tar.gz"
-      ]
+        "https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.3.0.tar.gz"
+      ],
+      "env": {
+        "SOPHON_MCP_ALLOWED_ROOTS": "/path/to/your/workspace"
+      }
     }
   }
 }
@@ -58,11 +62,11 @@ node src/index.mjs --http --port 3333
 # MCP endpoint: POST http://127.0.0.1:3333/mcp
 ```
 
-> Security note: Over HTTP transport, `file_path` is strictly disabled across all audit tools; pass `pdf_base64`, `ooxml_base64` (capped at 5 MiB), or `text` (capped at 2 MiB) for stateless, sandboxed in-memory inspection.
+> Security note: Over HTTP transport, `file_path` is strictly disabled across all audit/context/diff tools; pass `pdf_base64`, `ooxml_base64` (capped at 5 MiB), `before_base64`/`after_base64` (capped at 3 MiB each), or `text` (capped at 2 MiB) for stateless, sandboxed in-memory inspection. The local `--http` daemon validates `Host` and `Origin` against loopback (or `SOPHON_MCP_ALLOWED_ORIGINS`) for DNS-rebinding protection. In stdio mode, local `file_path` reads canonicalize symlinks via `fs.realpathSync`, enforce format extensions, block sensitive credential paths (`~/.ssh`, `~/.aws`, `.env*`, `*.pem`/`*.key`, etc.), and optionally confine access to `SOPHON_MCP_ALLOWED_ROOTS`.
 
 ## Related Open-Source Resources & Interactive Tools
 
-- **Multi-Harness MIT Agent Skills & Plugin Marketplace (7 Skills)**: https://github.com/Sophon-LLC/agent-plugins (`claude plugin marketplace add Sophon-LLC/agent-plugins` · Claude Code, Codex, Cursor, Antigravity, Gemini CLI, Windsurf, Copilot, OpenCode, OpenClaw)
+- **Multi-Harness MIT Agent Skills & Plugin Marketplace (8 Skills)**: https://github.com/Sophon-LLC/agent-plugins (`claude plugin marketplace add Sophon-LLC/agent-plugins` · Claude Code, Codex, Cursor, Antigravity, Gemini CLI, Windsurf, Copilot, OpenCode, OpenClaw)
 - **Cue Office Agent & Developer Docs (CLI / MCP / Skills)**: https://cueoffice.ai/docs ([MCP](https://cueoffice.ai/docs/mcp) · [CLI](https://cueoffice.ai/docs/cli) · [Skills](https://cueoffice.ai/docs/skills))
 - **Official Documentation (Read the Docs)**: https://sophon-mcp.readthedocs.io/en/latest/ · **Official MCP Registry**: https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Sophon-LLC%2Fsophon-mcp/versions/latest
 - **Zero-Upload Browser PDF Redaction Checker (Live, 15 locales)**: https://cueoffice.ai/tools/pdf-redaction-checker ([GitHub Pages Mirror](https://sophon-llc.github.io/office-pdf-local-fidelity-benchmark/) · [Hugging Face Space](https://huggingface.co/spaces/Sophon-LLC/pdf-redaction-leak-checker) · [Read the Docs](https://office-pdf-local-fidelity-benchmark.readthedocs.io/en/latest/))
@@ -76,7 +80,7 @@ MIT — see [LICENSE](LICENSE). Bundled benchmark catalogs follow their MIT / CC
 
 ## Ecosystem Integrations (GitHub Action, pre-commit, RAG & Remediation)
 
-Beyond MCP clients and Agent Skills, the zero-dependency offline engines ship as standalone CLIs (`sophon-pdf-audit`, `sophon-ooxml-audit`, and `sophon-ooxml-context`), a composite **GitHub Action** (`action.yml`), and **`pre-commit` hooks** (`.pre-commit-hooks.yaml`):
+Beyond MCP clients and Agent Skills, the zero-dependency offline engines ship as standalone CLIs (`sophon-pdf-audit`, `sophon-ooxml-audit`, `sophon-ooxml-context`, and `sophon-ooxml-diff`), a composite **GitHub Action** (`action.yml`), and **`pre-commit` hooks** (`.pre-commit-hooks.yaml`):
 
 - **GitHub Actions PR Gate + SARIF 2.1.0 Code Scanning** ([workflow example](examples/integrations/github-actions-pdf-gate.yml)):
   ```yaml

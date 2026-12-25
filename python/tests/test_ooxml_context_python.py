@@ -113,8 +113,14 @@ class TestOoxmlContextPython(unittest.TestCase):
         l1 = extract_ooxml_context(pptx, level="L1")
         self.assertEqual(l1["outline"]["slides"][0]["title"], "Cover")
         self.assertNotIn("HiddenBackup", l1["outline"]["slides"][1]["title"])
-        l2n = extract_ooxml_context(pptx, level="L2", anchor="notes:1")
+        l2n_blocked = extract_ooxml_context(pptx, level="L2", anchor="notes:1")
+        self.assertIn("include_hidden=true", l2n_blocked.get("error", ""))
+        l2n = extract_ooxml_context(pptx, level="L2", anchor="notes:1", include_hidden=True)
         self.assertEqual(l2n["slice"]["notes"][0]["notes"], "Private Note")
+        l2h_blocked = extract_ooxml_context(pptx, level="L2", anchor="slide:2")
+        self.assertIn("include_hidden=true", l2h_blocked.get("error", ""))
+        l2h = extract_ooxml_context(pptx, level="L2", anchor="slide:2", include_hidden=True)
+        self.assertEqual(l2h["slice"]["slides"][0]["paragraphs"][0], "HiddenBackup")
 
         # O(N) ReDoS defense
         redos = _make_zip(
@@ -209,6 +215,22 @@ class TestOoxmlContextPython(unittest.TestCase):
         self.assertTrue(ppt2_big["budget"]["truncated"])
         self.assertLessEqual(ppt2_big["budget"]["returned_est_tokens"], 200)
         self.assertLess(len(json.dumps(ppt2_big["slice"])), 2000)
+
+        # Carbon High P1-3 & P2-4 checks in Python
+        blocked_sheet = extract_ooxml_context(only_hidden, level="L2", anchor="sheet:Pay")
+        self.assertIn("include_hidden=true", blocked_sheet.get("error", ""))
+        allowed_sheet = extract_ooxml_context(only_hidden, level="L2", anchor="sheet:Pay", include_hidden=True)
+        self.assertEqual(allowed_sheet["slice"]["rows"][0]["cells"][0]["value"], "#NAME?")
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("[Content_Types].xml", CT)
+            zf.writestr("_rels/.rels", RELS)
+            zf.writestr("word/document.xml", "<w:document><w:body><w:p><w:r><w:t>A</w:t></w:r></w:p></w:body></w:document>")
+            zf.writestr("word/document.xml", "<w:document><w:body><w:p><w:r><w:t>B</w:t></w:r></w:p></w:body></w:document>")
+        dup_res = extract_ooxml_context(buf.getvalue(), level="L0")
+        self.assertFalse(dup_res["valid_ooxml_package"])
+        self.assertIn("fail-closed", dup_res.get("error", "").lower())
 
 
 if __name__ == "__main__":
