@@ -10,27 +10,50 @@ import { BENCHMARKS, FIXTURES } from './catalog-data.mjs';
 
 export const SERVER_INFO = {
   name: 'sophon-mcp',
-  version: '1.5.0',
+  version: '1.6.0',
 };
 
-const UI_INLINE_META = {
-  ui: { resourceUri: INSPECTOR_APP_URI },
-  'ui/resourceUri': INSPECTOR_APP_URI,
-};
+function buildUiToolMeta(invoking, invoked, extra = {}) {
+  return {
+    ui: { resourceUri: INSPECTOR_APP_URI },
+    'ui/resourceUri': INSPECTOR_APP_URI,
+    'openai/outputTemplate': INSPECTOR_APP_URI,
+    'openai/widgetAccessible': true,
+    'openai/widgetPrefersBorder': false,
+    'openai/toolInvocation/invoking': invoking,
+    'openai/toolInvocation/invoked': invoked,
+    ...extra,
+  };
+}
 
-const UI_PANE_META = {
-  ui: { resourceUri: INSPECTOR_APP_URI },
-  'ui/resourceUri': INSPECTOR_APP_URI,
-  'com.google.antigravity/ui': {
-    entrypoints: [
-      { type: 'aux_pane', title: 'Cue Office Inspector' },
-      { type: 'global', title: 'Cue Office Inspector' },
-    ],
-  },
-};
+const UI_PANE_META = buildUiToolMeta(
+  'Opening Cue Office Inspector workbench...',
+  'Cue Office Inspector ready',
+  {
+    'com.google.antigravity/ui': {
+      entrypoints: [
+        { type: 'aux_pane', title: 'Cue Office Inspector' },
+        { type: 'global', title: 'Cue Office Inspector' },
+      ],
+    },
+  }
+);
 
 const UI_RESOURCE_META = {
-  ui: { prefersBorder: false },
+  ui: {
+    prefersBorder: false,
+    csp: {
+      connectDomains: [],
+      resourceDomains: [],
+      frameDomains: [],
+      baseUriDomains: [],
+    },
+  },
+  'openai/widgetCSP': {
+    connect_domains: [],
+    resource_domains: [],
+  },
+  'openai/widgetPrefersBorder': false,
   'com.google.antigravity/ui': { scrollable: true },
 };
 
@@ -135,7 +158,7 @@ export const TOOLS = [
       idempotentHint: true,
       openWorldHint: false,
     },
-    _meta: UI_INLINE_META,
+    _meta: buildUiToolMeta('Auditing PDF redaction & metadata...', 'PDF security audit complete'),
     inputSchema: {
       type: 'object',
       properties: {
@@ -158,7 +181,7 @@ export const TOOLS = [
       idempotentHint: true,
       openWorldHint: false,
     },
-    _meta: UI_INLINE_META,
+    _meta: buildUiToolMeta('Auditing OOXML security & outbound leaks...', 'OOXML security audit complete'),
     inputSchema: {
       type: 'object',
       properties: {
@@ -181,7 +204,7 @@ export const TOOLS = [
       idempotentHint: true,
       openWorldHint: false,
     },
-    _meta: UI_INLINE_META,
+    _meta: buildUiToolMeta('Extracting progressive OOXML context...', 'OOXML context extracted'),
     inputSchema: {
       type: 'object',
       properties: {
@@ -208,7 +231,7 @@ export const TOOLS = [
       idempotentHint: true,
       openWorldHint: false,
     },
-    _meta: UI_INLINE_META,
+    _meta: buildUiToolMeta('Diffing OOXML revisions & security delta...', 'L3 semantic diff complete'),
     inputSchema: {
       type: 'object',
       properties: {
@@ -234,7 +257,7 @@ export const TOOLS = [
       idempotentHint: true,
       openWorldHint: false,
     },
-    _meta: UI_INLINE_META,
+    _meta: buildUiToolMeta('Verifying OOXML quality & Excel formula graph...', 'OOXML quality gate complete'),
     inputSchema: {
       type: 'object',
       properties: {
@@ -261,7 +284,7 @@ export const TOOLS = [
       idempotentHint: true,
       openWorldHint: false,
     },
-    _meta: UI_INLINE_META,
+    _meta: buildUiToolMeta('Scanning for invisible Unicode & Trojan Source...', 'Unicode security scan complete'),
     inputSchema: {
       type: 'object',
       properties: {
@@ -375,10 +398,101 @@ export const PROMPTS = [
 function corsHeaders() {
   return {
     'access-control-allow-origin': '*',
-    'access-control-allow-methods': 'GET, POST, OPTIONS',
+    'access-control-allow-methods': 'GET, POST, HEAD, OPTIONS',
     'access-control-allow-headers': 'content-type, accept, mcp-session-id, mcp-protocol-version',
+    'access-control-expose-headers': 'mcp-session-id, mcp-protocol-version',
+    'x-content-type-options': 'nosniff',
     'cache-control': 'no-store',
   };
+}
+
+function escapeHtml(value) {
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function renderStatusHtml(origin) {
+  const endpoint = `${origin}/mcp`;
+  const toolRows = TOOLS.map(
+    (t) =>
+      `<tr><td><code>${escapeHtml(t.name)}</code></td><td>${escapeHtml(t.title)}</td><td>Read-only${t._meta && t._meta.ui ? ' · SEP-1865 UI' : ''}</td></tr>`
+  ).join('');
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Cue Office Remote MCP Server (${escapeHtml(SERVER_INFO.version)})</title>
+<style>
+  :root { color-scheme: light dark; --bg:#0d1117; --card:#161b22; --bd:#30363d; --fg:#e6edf3; --muted:#8b949e; --accent:#e33e2b; --ok:#3fb950; --link:#58a6ff; }
+  @media (prefers-color-scheme: light) { :root { --bg:#faf8f6; --card:#ffffff; --bd:#e6ddd6; --fg:#1f2328; --muted:#57606a; --accent:#e33e2b; --ok:#1a7f37; --link:#0969da; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,sans-serif; background:var(--bg); color:var(--fg); line-height:1.55; }
+  main { max-width:920px; margin:0 auto; padding:36px 20px 56px; }
+  .hdr { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; border-bottom:1px solid var(--bd); padding-bottom:16px; }
+  .brand { display:flex; align-items:center; gap:12px; }
+  .badge { display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:999px; font-size:12px; font-weight:700; border:1px solid var(--ok); color:var(--ok); }
+  h1 { margin:0; font-size:1.45rem; }
+  h2 { margin:28px 0 10px; font-size:1.05rem; }
+  p { color:var(--muted); margin:6px 0 12px; }
+  a { color:var(--link); text-decoration:none; }
+  a:hover { text-decoration:underline; }
+  .card { background:var(--card); border:1px solid var(--bd); border-radius:12px; padding:16px; margin-top:14px; }
+  pre { margin:8px 0 0; padding:12px; border-radius:8px; background:rgba(127,127,127,0.1); overflow-x:auto; font-size:12.5px; }
+  code { font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace; font-size:0.92em; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--bd); }
+  th { color:var(--muted); font-size:11.5px; text-transform:uppercase; letter-spacing:0.04em; }
+  .links { display:flex; flex-wrap:wrap; gap:14px; font-size:13px; margin-top:12px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="hdr">
+    <div class="brand">
+      <img src="https://cueoffice.ai/brand/cue-mark-warm-v2-180.png" alt="Cue Office" width="38" height="38" style="border-radius:10px" />
+      <div>
+        <h1>Cue Office Remote MCP Server</h1>
+        <p style="margin:0"><code>io.github.Sophon-LLC/sophon-mcp</code> · v${escapeHtml(SERVER_INFO.version)} · MCP ${escapeHtml(PROTOCOL_VERSION)} + SEP-1865 MCP Apps</p>
+      </div>
+    </div>
+    <span class="badge">LIVE · STATELESS · ZERO PERSISTENCE</span>
+  </div>
+
+  <div class="card">
+    <h2 style="margin-top:0">Streamable HTTP Endpoint</h2>
+    <p>Connect directly from <strong>Claude</strong>, <strong>ChatGPT</strong>, <strong>Google Antigravity</strong>, or any MCP <code>2025-06-18</code> client. All 10 tools are strictly read-only, stateless, and discard bytes immediately after in-memory inspection (<code>persistence: "none"</code>).</p>
+    <pre><code>Endpoint:     ${escapeHtml(endpoint)}
+Server Card:  ${escapeHtml(origin)}/.well-known/mcp/server-card.json
+Health JSON:  ${escapeHtml(origin)}/health
+MCP App UI:   ${escapeHtml(INSPECTOR_APP_URI)} (${escapeHtml(INSPECTOR_APP_MIME)})</code></pre>
+    <div class="links">
+      <a href="${escapeHtml(origin)}/.well-known/mcp/server-card.json">SEP-1649 Server Card</a>
+      <a href="${escapeHtml(origin)}/health">Health JSON</a>
+      <a href="https://cueoffice.ai/docs/mcp">Developer Docs</a>
+      <a href="https://github.com/Sophon-LLC/cue-office-antigravity">Antigravity Plugin</a>
+      <a href="https://github.com/Sophon-LLC/sophon-mcp">GitHub (MIT)</a>
+      <a href="https://cueoffice.ai/privacy">Privacy</a>
+      <a href="https://cueoffice.ai/terms">Terms</a>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2 style="margin-top:0">Exposed Tools (${TOOLS.length} Read-Only)</h2>
+    <table>
+      <thead><tr><th>Tool</th><th>Title</th><th>Safety</th></tr></thead>
+      <tbody>${toolRows}</tbody>
+    </table>
+  </div>
+
+  <p style="margin-top:24px;font-size:12px">Published by <a href="https://sophoninc.com/">Sophon LLC</a> (Sheridan, WY) · <a href="https://cueoffice.ai/">Cue Office</a> · Independent of Microsoft, Anthropic, OpenAI, and Google.</p>
+</main>
+</body>
+</html>`;
 }
 
 function jsonResponse(payload, status = 200) {
@@ -405,14 +519,33 @@ function errTool(message) {
   };
 }
 
+function isPlainObject(val) {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
+function readOptString(args, key) {
+  const val = args[key];
+  if (val === undefined || val === null) return { ok: true, value: '' };
+  if (typeof val !== 'string') return { ok: false, error: `Parameter "${key}" must be a string.` };
+  return { ok: true, value: val };
+}
+
 function handleToolCall(name, args = {}) {
+  if (!isPlainObject(args)) {
+    return errTool('Tool arguments must be a JSON object.');
+  }
+
   if (name === 'search_voice_agent_benchmarks') {
-    const q = (args.query || '').trim().toLowerCase();
+    const qRes = readOptString(args, 'query');
+    if (!qRes.ok) return errTool(qRes.error);
+    const q = qRes.value.trim().toLowerCase();
     const limit = Math.min(Math.max(Number(args.limit) || BENCHMARKS.length, 1), 50);
     let rows = BENCHMARKS.slice();
     for (const axis of ['tool_use', 'multi_turn', 'real_time', 'meeting_or_long_form']) {
-      if (args[axis]) {
-        rows = rows.filter((r) => String(r[axis] || '').toLowerCase() === String(args[axis]).toLowerCase());
+      const aRes = readOptString(args, axis);
+      if (!aRes.ok) return errTool(aRes.error);
+      if (aRes.value) {
+        rows = rows.filter((r) => String(r[axis] || '').toLowerCase() === aRes.value.toLowerCase());
       }
     }
     if (q) {
@@ -428,10 +561,12 @@ function handleToolCall(name, args = {}) {
   }
 
   if (name === 'get_voice_benchmark_by_id') {
-    const id = String(args.id || '').trim().toLowerCase();
+    const idRes = readOptString(args, 'id');
+    if (!idRes.ok) return errTool(idRes.error);
+    const id = idRes.value.trim().toLowerCase();
     const hit = BENCHMARKS.find((b) => String(b.id || '').toLowerCase() === id);
     if (!hit) {
-      return errTool(`Benchmark id "${args.id}" not found. Available IDs: ${BENCHMARKS.map((b) => b.id).join(', ')}`);
+      return errTool(`Benchmark id "${idRes.value}" not found. Available IDs: ${BENCHMARKS.map((b) => b.id).join(', ')}`);
     }
     return okTool({
       zenodo_doi: 'https://doi.org/10.5281/zenodo.25570051',
@@ -440,15 +575,19 @@ function handleToolCall(name, args = {}) {
   }
 
   if (name === 'list_pdf_ooxml_fixtures') {
+    const fmtRes = readOptString(args, 'format');
+    if (!fmtRes.ok) return errTool(fmtRes.error);
+    const qRes = readOptString(args, 'query');
+    if (!qRes.ok) return errTool(qRes.error);
     let rows = FIXTURES.slice();
-    if (args.format) {
-      rows = rows.filter((f) => String(f.format || '').toLowerCase() === String(args.format).toLowerCase());
+    if (fmtRes.value) {
+      rows = rows.filter((f) => String(f.format || '').toLowerCase() === fmtRes.value.toLowerCase());
     }
     if (typeof args.expect_leak === 'boolean') {
       rows = rows.filter((f) => Boolean(f.expected && f.expected.expect_leak) === args.expect_leak);
     }
-    if (args.query) {
-      const q = String(args.query).trim().toLowerCase();
+    if (qRes.value) {
+      const q = qRes.value.trim().toLowerCase();
       rows = rows.filter((f) => JSON.stringify(f).toLowerCase().includes(q));
     }
     return okTool({
@@ -461,9 +600,11 @@ function handleToolCall(name, args = {}) {
   }
 
   if (name === 'audit_pdf_bytes_locally') {
-    if (args.file_path) {
+    if (args.file_path !== undefined && args.file_path !== null && args.file_path !== '') {
       return errTool('file_path is disabled over remote HTTP transport for security; pass pdf_base64 instead.');
     }
+    const canaryRes = readOptString(args, 'canary');
+    if (!canaryRes.ok) return errTool(canaryRes.error);
     if (!args.pdf_base64 || typeof args.pdf_base64 !== 'string') {
       return errTool('Provide pdf_base64 (base64-encoded PDF bytes, max 5 MiB).');
     }
@@ -472,7 +613,7 @@ function handleToolCall(name, args = {}) {
       if (buf.length > MAX_EDGE_DECODED_BYTES) {
         return errTool(`Decoded PDF exceeds ${MAX_EDGE_DECODED_BYTES} byte edge limit.`);
       }
-      const report = auditPdfBuffer(buf, { canary: args.canary });
+      const report = auditPdfBuffer(buf, { canary: canaryRes.value || undefined });
       return okTool(report);
     } catch (err) {
       return errTool(String(err && err.message ? err.message : err));
@@ -480,9 +621,11 @@ function handleToolCall(name, args = {}) {
   }
 
   if (name === 'audit_ooxml_locally') {
-    if (args.file_path) {
+    if (args.file_path !== undefined && args.file_path !== null && args.file_path !== '') {
       return errTool('file_path is disabled over remote HTTP transport for security; pass ooxml_base64 instead.');
     }
+    const canaryRes = readOptString(args, 'canary');
+    if (!canaryRes.ok) return errTool(canaryRes.error);
     if (!args.ooxml_base64 || typeof args.ooxml_base64 !== 'string') {
       return errTool('Provide ooxml_base64 (base64-encoded .docx/.xlsx/.pptx bytes, max 5 MiB).');
     }
@@ -491,7 +634,7 @@ function handleToolCall(name, args = {}) {
       if (buf.length > MAX_EDGE_DECODED_BYTES) {
         return errTool(`Decoded OOXML payload exceeds ${MAX_EDGE_DECODED_BYTES} byte edge limit.`);
       }
-      const report = auditOoxmlBuffer(buf, { canary: args.canary });
+      const report = auditOoxmlBuffer(buf, { canary: canaryRes.value || undefined });
       return okTool(report);
     } catch (err) {
       return errTool(String(err && err.message ? err.message : err));
@@ -499,9 +642,13 @@ function handleToolCall(name, args = {}) {
   }
 
   if (name === 'inspect_ooxml_context') {
-    if (args.file_path) {
+    if (args.file_path !== undefined && args.file_path !== null && args.file_path !== '') {
       return errTool('file_path is disabled over remote HTTP transport for security; pass ooxml_base64 instead.');
     }
+    const levelRes = readOptString(args, 'level');
+    if (!levelRes.ok) return errTool(levelRes.error);
+    const anchorRes = readOptString(args, 'anchor');
+    if (!anchorRes.ok) return errTool(anchorRes.error);
     if (!args.ooxml_base64 || typeof args.ooxml_base64 !== 'string') {
       return errTool('Provide ooxml_base64 (base64-encoded .docx/.xlsx/.pptx bytes, max 5 MiB).');
     }
@@ -511,8 +658,8 @@ function handleToolCall(name, args = {}) {
         return errTool(`Decoded OOXML payload exceeds ${MAX_EDGE_DECODED_BYTES} byte edge limit.`);
       }
       const report = extractOoxmlContext(buf, {
-        level: args.level,
-        anchor: args.anchor,
+        level: levelRes.value || undefined,
+        anchor: anchorRes.value || undefined,
         max_tokens: args.max_tokens,
         include_hidden: Boolean(args.include_hidden),
         strip_invisible_unicode: args.strip_invisible_unicode !== false,
@@ -527,7 +674,11 @@ function handleToolCall(name, args = {}) {
   }
 
   if (name === 'diff_ooxml_documents') {
-    if (args.before_file_path || args.after_file_path || args.file_path) {
+    if (
+      (args.before_file_path !== undefined && args.before_file_path !== null && args.before_file_path !== '') ||
+      (args.after_file_path !== undefined && args.after_file_path !== null && args.after_file_path !== '') ||
+      (args.file_path !== undefined && args.file_path !== null && args.file_path !== '')
+    ) {
       return errTool('file_path arguments are disabled over remote HTTP transport for security; pass before_base64 and after_base64 instead.');
     }
     if (!args.before_base64 || typeof args.before_base64 !== 'string' || !args.after_base64 || typeof args.after_base64 !== 'string') {
@@ -554,7 +705,7 @@ function handleToolCall(name, args = {}) {
   }
 
   if (name === 'verify_ooxml_quality') {
-    if (args.file_path) {
+    if (args.file_path !== undefined && args.file_path !== null && args.file_path !== '') {
       return errTool('file_path is disabled over remote HTTP transport for security; pass ooxml_base64 instead.');
     }
     if (!args.ooxml_base64 || typeof args.ooxml_base64 !== 'string') {
@@ -582,7 +733,7 @@ function handleToolCall(name, args = {}) {
   }
 
   if (name === 'scan_invisible_unicode') {
-    if (args.file_path) {
+    if (args.file_path !== undefined && args.file_path !== null && args.file_path !== '') {
       return errTool('file_path is disabled over remote HTTP transport for security; pass text instead.');
     }
     if (typeof args.text !== 'string') {
@@ -659,8 +810,15 @@ function handleResourceRead(uri) {
 }
 
 function handlePromptGet(name, args = {}) {
+  if (!isPlainObject(args)) {
+    return { error: 'Prompt arguments must be a JSON object.' };
+  }
   if (name === 'audit-outbound-office-file') {
-    const filePath = String(args.file_path || '').trim();
+    const fpRes = readOptString(args, 'file_path');
+    if (!fpRes.ok) return { error: fpRes.error };
+    const canaryRes = readOptString(args, 'canary');
+    if (!canaryRes.ok) return { error: canaryRes.error };
+    const filePath = fpRes.value.trim();
     if (!filePath) return { error: 'Missing required prompt argument: file_path' };
     const isPdf = filePath.toLowerCase().endsWith('.pdf');
     const toolName = isPdf ? 'audit_pdf_bytes_locally' : 'audit_ooxml_locally';
@@ -672,7 +830,7 @@ function handlePromptGet(name, args = {}) {
             role: 'user',
             content: {
               type: 'text',
-              text: `Call \`${toolName}\` with base64 bytes for "${filePath}"${args.canary ? ` and canary="${String(args.canary)}"` : ''}, then summarize risk_level, findings, and remediation.`,
+              text: `Call \`${toolName}\` with base64 bytes for "${filePath}"${canaryRes.value ? ` and canary="${canaryRes.value}"` : ''}, then summarize risk_level, findings, and remediation.`,
             },
           },
         ],
@@ -680,7 +838,9 @@ function handlePromptGet(name, args = {}) {
     };
   }
   if (name === 'read-office-document-safely') {
-    const filePath = String(args.file_path || '').trim();
+    const fpRes = readOptString(args, 'file_path');
+    if (!fpRes.ok) return { error: fpRes.error };
+    const filePath = fpRes.value.trim();
     if (!filePath) return { error: 'Missing required prompt argument: file_path' };
     return {
       result: {
@@ -698,8 +858,12 @@ function handlePromptGet(name, args = {}) {
     };
   }
   if (name === 'diff-office-revisions-safely') {
-    const beforePath = String(args.before_file_path || '').trim();
-    const afterPath = String(args.after_file_path || '').trim();
+    const bRes = readOptString(args, 'before_file_path');
+    if (!bRes.ok) return { error: bRes.error };
+    const aRes = readOptString(args, 'after_file_path');
+    if (!aRes.ok) return { error: aRes.error };
+    const beforePath = bRes.value.trim();
+    const afterPath = aRes.value.trim();
     if (!beforePath || !afterPath) return { error: 'Missing required prompt arguments: before_file_path and after_file_path' };
     return {
       result: {
@@ -717,7 +881,9 @@ function handlePromptGet(name, args = {}) {
     };
   }
   if (name === 'verify-office-deliverable-before-delivery') {
-    const filePath = String(args.file_path || '').trim();
+    const fpRes = readOptString(args, 'file_path');
+    if (!fpRes.ok) return { error: fpRes.error };
+    const filePath = fpRes.value.trim();
     if (!filePath) return { error: 'Missing required prompt argument: file_path' };
     return {
       result: {
@@ -735,7 +901,9 @@ function handlePromptGet(name, args = {}) {
     };
   }
   if (name === 'compare-voice-agent-benchmarks') {
-    const focus = String(args.focus || 'real-time spoken tool-use and meeting evaluation').trim();
+    const fRes = readOptString(args, 'focus');
+    if (!fRes.ok) return { error: fRes.error };
+    const focus = (fRes.value || 'real-time spoken tool-use and meeting evaluation').trim();
     return {
       result: {
         description: `Voice-agent benchmark comparison for: ${focus}`,
@@ -755,87 +923,156 @@ function handlePromptGet(name, args = {}) {
 }
 
 export function handleJsonRpc(msg) {
-  if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') {
+  if (!isPlainObject(msg) || msg.jsonrpc !== '2.0') {
     return {
       jsonrpc: '2.0',
-      id: msg && msg.id !== undefined ? msg.id : null,
+      id: null,
       error: { code: -32600, message: 'Invalid JSON-RPC 2.0 request' },
     };
   }
 
-  const { id, method, params } = msg;
-  if (method === 'notifications/initialized' || method === 'notifications/cancelled') {
-    return null;
+  const hasId = Object.prototype.hasOwnProperty.call(msg, 'id') && msg.id !== undefined;
+  const rawId = hasId ? msg.id : undefined;
+  if (hasId && rawId !== null && typeof rawId !== 'string' && typeof rawId !== 'number') {
+    return {
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32600, message: 'Invalid JSON-RPC 2.0 id' },
+    };
   }
+  const id = hasId ? rawId : null;
 
-  if (method === 'initialize') {
-    const requested = params && typeof params.protocolVersion === 'string' ? params.protocolVersion : '';
-    const negotiated = SUPPORTED_PROTOCOL_VERSIONS.includes(requested) ? requested : PROTOCOL_VERSION;
+  const { method, params } = msg;
+  if (typeof method !== 'string' || method.length === 0) {
     return {
       jsonrpc: '2.0',
       id,
-      result: {
-        protocolVersion: negotiated,
-        capabilities: {
-          tools: { listChanged: false },
-          resources: { subscribe: false, listChanged: false },
-          prompts: { listChanged: false },
-        },
-        serverInfo: SERVER_INFO,
-      },
+      error: { code: -32600, message: 'Invalid JSON-RPC 2.0 method' },
     };
   }
 
-  if (method === 'ping') {
-    return { jsonrpc: '2.0', id, result: {} };
+  // JSON-RPC 2.0 §4.1: Any valid request omitting "id" is a notification and MUST NOT receive a response.
+  if (!hasId) {
+    return null;
   }
 
-  if (method === 'tools/list') {
-    return { jsonrpc: '2.0', id, result: { tools: TOOLS } };
+  if (params !== undefined && !isPlainObject(params)) {
+    return {
+      jsonrpc: '2.0',
+      id,
+      error: { code: -32602, message: 'Invalid params: must be an object' },
+    };
   }
 
-  if (method === 'tools/call') {
-    const toolName = params && params.name;
-    const toolArgs = (params && params.arguments) || {};
-    if (!toolName || typeof toolName !== 'string') {
-      return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Missing required params.name' } };
+  try {
+    if (method === 'initialize') {
+      const requested = params && typeof params.protocolVersion === 'string' ? params.protocolVersion : '';
+      const negotiated = SUPPORTED_PROTOCOL_VERSIONS.includes(requested) ? requested : PROTOCOL_VERSION;
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          protocolVersion: negotiated,
+          capabilities: {
+            tools: { listChanged: false },
+            resources: { subscribe: false, listChanged: false },
+            prompts: { listChanged: false },
+          },
+          serverInfo: SERVER_INFO,
+        },
+      };
     }
-    return { jsonrpc: '2.0', id, result: handleToolCall(toolName, toolArgs) };
-  }
 
-  if (method === 'resources/list') {
-    return { jsonrpc: '2.0', id, result: { resources: RESOURCES } };
-  }
-
-  if (method === 'resources/read') {
-    const uri = params && params.uri;
-    if (!uri || typeof uri !== 'string') {
-      return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Missing required params.uri' } };
+    if (method === 'ping') {
+      return { jsonrpc: '2.0', id, result: {} };
     }
-    const res = handleResourceRead(uri);
-    if (!res) return { jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown resource URI: ${uri}` } };
-    return { jsonrpc: '2.0', id, result: res };
-  }
 
-  if (method === 'prompts/list') {
-    return { jsonrpc: '2.0', id, result: { prompts: PROMPTS } };
-  }
-
-  if (method === 'prompts/get') {
-    const promptName = params && params.name;
-    if (!promptName || typeof promptName !== 'string') {
-      return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Missing required params.name' } };
+    if (method === 'tools/list') {
+      return { jsonrpc: '2.0', id, result: { tools: TOOLS } };
     }
-    const res = handlePromptGet(promptName, (params && params.arguments) || {});
-    if (res.error) return { jsonrpc: '2.0', id, error: { code: -32602, message: res.error } };
-    return { jsonrpc: '2.0', id, result: res.result };
-  }
 
-  return {
-    jsonrpc: '2.0',
-    id: id !== undefined ? id : null,
-    error: { code: -32601, message: `Method not found: ${method}` },
-  };
+    if (method === 'tools/call') {
+      const toolName = params && params.name;
+      if (!toolName || typeof toolName !== 'string') {
+        return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Missing required params.name' } };
+      }
+      if (params && params.arguments !== undefined && !isPlainObject(params.arguments)) {
+        return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params.arguments: must be an object' } };
+      }
+      const toolArgs = (params && params.arguments) || {};
+      return { jsonrpc: '2.0', id, result: handleToolCall(toolName, toolArgs) };
+    }
+
+    if (method === 'resources/list') {
+      return { jsonrpc: '2.0', id, result: { resources: RESOURCES } };
+    }
+
+    if (method === 'resources/read') {
+      const uri = params && params.uri;
+      if (!uri || typeof uri !== 'string') {
+        return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Missing required params.uri' } };
+      }
+      const res = handleResourceRead(uri);
+      if (!res) return { jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown resource URI: ${uri}` } };
+      return { jsonrpc: '2.0', id, result: res };
+    }
+
+    if (method === 'prompts/list') {
+      return { jsonrpc: '2.0', id, result: { prompts: PROMPTS } };
+    }
+
+    if (method === 'prompts/get') {
+      const promptName = params && params.name;
+      if (!promptName || typeof promptName !== 'string') {
+        return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Missing required params.name' } };
+      }
+      if (params && params.arguments !== undefined && !isPlainObject(params.arguments)) {
+        return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params.arguments: must be an object' } };
+      }
+      const res = handlePromptGet(promptName, (params && params.arguments) || {});
+      if (res.error) return { jsonrpc: '2.0', id, error: { code: -32602, message: res.error } };
+      return { jsonrpc: '2.0', id, result: res.result };
+    }
+
+    return {
+      jsonrpc: '2.0',
+      id,
+      error: { code: -32601, message: `Method not found: ${method}` },
+    };
+  } catch (_err) {
+    return {
+      jsonrpc: '2.0',
+      id,
+      error: { code: -32603, message: 'Internal error' },
+    };
+  }
+}
+
+const MAX_JSONRPC_BATCH = 20;
+
+export function handleJsonRpcPayload(payload) {
+  if (Array.isArray(payload)) {
+    if (payload.length === 0) {
+      return {
+        status: 400,
+        body: { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request: empty JSON-RPC batch' } },
+      };
+    }
+    if (payload.length > MAX_JSONRPC_BATCH) {
+      return {
+        status: 400,
+        body: { jsonrpc: '2.0', id: null, error: { code: -32600, message: `Invalid Request: batch exceeds max ${MAX_JSONRPC_BATCH} items` } },
+      };
+    }
+    const replies = [];
+    for (const item of payload) {
+      const r = handleJsonRpc(item);
+      if (r !== null) replies.push(r);
+    }
+    return replies.length === 0 ? { status: 202, body: null } : { status: 200, body: replies };
+  }
+  const reply = handleJsonRpc(payload);
+  return reply === null ? { status: 202, body: null } : { status: 200, body: reply };
 }
 
 /**
@@ -884,8 +1121,36 @@ export default {
       return new Response(null, { status: 204, headers: corsHeaders() });
     }
 
+    if (request.method === 'HEAD' && (pathname === '/health' || pathname === '/')) {
+      return new Response(null, {
+        status: 200,
+        headers: {
+          'content-type': 'application/json; charset=utf-8',
+          ...(pathname === '/' ? { vary: 'accept' } : {}),
+          ...corsHeaders(),
+        },
+      });
+    }
+
+    if (request.method === 'GET' && pathname === '/') {
+      const accept = String(request.headers.get('accept') || '').toLowerCase();
+      if (accept.includes('text/html')) {
+        return new Response(renderStatusHtml(url.origin), {
+          status: 200,
+          headers: {
+            'content-type': 'text/html; charset=utf-8',
+            vary: 'accept',
+            'content-security-policy':
+              "default-src 'none'; style-src 'unsafe-inline'; img-src https://cueoffice.ai data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            'referrer-policy': 'no-referrer',
+            ...corsHeaders(),
+          },
+        });
+      }
+    }
+
     if (request.method === 'GET' && (pathname === '/health' || pathname === '/')) {
-      return jsonResponse({
+      const res = jsonResponse({
         ok: true,
         server: SERVER_INFO,
         protocolVersion: PROTOCOL_VERSION,
@@ -898,6 +1163,8 @@ export default {
         resources: RESOURCES.map((r) => r.uri),
         prompts: PROMPTS.map((p) => p.name),
       });
+      if (pathname === '/') res.headers.set('vary', 'accept');
+      return res;
     }
 
     if (request.method === 'GET' && pathname === '/.well-known/mcp/server-card.json') {
@@ -961,7 +1228,7 @@ export default {
       });
     }
 
-    if (request.method === 'GET' && pathname === '/mcp') {
+    if (pathname === '/mcp' && request.method !== 'POST') {
       return new Response(
         JSON.stringify({
           error: 'Method Not Allowed',
@@ -1001,19 +1268,21 @@ export default {
         );
       }
 
-      const response = handleJsonRpc(payload);
-      if (response === null) {
-        return new Response(null, { status: 202, headers: corsHeaders() });
+      const { status, body } = handleJsonRpcPayload(payload);
+      if (body === null) {
+        return new Response(null, { status, headers: corsHeaders() });
       }
+      const isBatch = Array.isArray(payload);
       console.log(
         JSON.stringify({
           event: 'mcp_rpc',
-          method: payload && payload.method,
-          tool: payload && payload.params && payload.params.name,
-          isError: Boolean(response.error || (response.result && response.result.isError)),
+          batch: isBatch ? payload.length : undefined,
+          method: !isBatch && payload ? payload.method : undefined,
+          tool: !isBatch && payload && payload.params ? payload.params.name : undefined,
+          isError: !Array.isArray(body) && Boolean(body.error || (body.result && body.result.isError)),
         })
       );
-      return jsonResponse(response, 200);
+      return jsonResponse(body, status);
     }
 
     return jsonResponse({ error: 'Not Found', hint: 'Use GET /health, GET /.well-known/mcp.json, or POST /mcp' }, 404);

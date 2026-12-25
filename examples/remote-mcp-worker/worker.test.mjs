@@ -60,7 +60,7 @@ function makeTinyDocx(bodyXml) {
   return Buffer.concat([...localParts, cdBuf, eocd]);
 }
 
-test('GET /health and /.well-known/mcp* return stateless discovery metadata for v1.5.0', async () => {
+test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return stateless discovery metadata for v1.6.0', async () => {
   const healthRes = await worker.fetch(new Request('https://mcp.example.com/health'));
   assert.equal(healthRes.status, 200);
   const health = await healthRes.json();
@@ -70,11 +70,32 @@ test('GET /health and /.well-known/mcp* return stateless discovery metadata for 
   assert.equal(health.resources.length, 4);
   assert.equal(health.prompts.length, 5);
 
+  const headHealth = await worker.fetch(new Request('https://mcp.example.com/health', { method: 'HEAD' }));
+  assert.equal(headHealth.status, 200);
+  assert.equal(await headHealth.text(), '');
+
+  const htmlHome = await worker.fetch(
+    new Request('https://mcp.example.com/', { headers: { accept: 'text/html,application/xhtml+xml' } })
+  );
+  assert.equal(htmlHome.status, 200);
+  assert.match(htmlHome.headers.get('content-type') || '', /text\/html/i);
+  assert.equal(htmlHome.headers.get('vary'), 'accept');
+  assert.match(htmlHome.headers.get('content-security-policy') || '', /default-src 'none'/i);
+  const htmlBody = await htmlHome.text();
+  assert.ok(htmlBody.includes('Cue Office Remote MCP Server'));
+  assert.ok(htmlBody.includes('https://mcp.example.com/mcp'));
+  assert.ok(!htmlBody.includes('<script'));
+
+  const jsonHome = await worker.fetch(new Request('https://mcp.example.com/', { headers: { accept: '*/*' } }));
+  assert.equal(jsonHome.status, 200);
+  assert.equal(jsonHome.headers.get('vary'), 'accept');
+  assert.match(jsonHome.headers.get('content-type') || '', /application\/json/i);
+
   const wellKnownRes = await worker.fetch(new Request('https://mcp.example.com/.well-known/mcp.json'));
   assert.equal(wellKnownRes.status, 200);
   const wk = await wellKnownRes.json();
   assert.equal(wk.name, 'io.github.Sophon-LLC/sophon-mcp');
-  assert.equal(wk.version, '1.5.0');
+  assert.equal(wk.version, '1.6.0');
   assert.equal(wk.endpoint, 'https://mcp.example.com/mcp');
   assert.equal(wk.serverCard, 'https://mcp.example.com/.well-known/mcp/server-card.json');
 
@@ -83,7 +104,7 @@ test('GET /health and /.well-known/mcp* return stateless discovery metadata for 
   const card = await cardRes.json();
   assert.equal(card.version, '1.0');
   assert.equal(card.protocolVersion, '2025-06-18');
-  assert.equal(card.serverInfo.version, '1.5.0');
+  assert.equal(card.serverInfo.version, '1.6.0');
   assert.equal(card.transport.type, 'streamable-http');
   assert.equal(card.transport.endpoint, 'https://mcp.example.com/mcp');
   assert.equal(card.tools.length, 10);
@@ -91,10 +112,15 @@ test('GET /health and /.well-known/mcp* return stateless discovery metadata for 
   assert.equal(card.prompts.length, 5);
   assert.equal(card.mcpApps.resourceUri, 'ui://cue-office/inspector.html');
   assert.ok(card.tools.every((t) => typeof t.title === 'string' && typeof t.inputSchema === 'object'));
+  const openCardTool = card.tools.find((t) => t.name === 'open_cue_office_inspector');
+  assert.equal(openCardTool._meta['openai/outputTemplate'], 'ui://cue-office/inspector.html');
+  assert.equal(openCardTool._meta['openai/widgetAccessible'], true);
 
-  const getMcpRes = await worker.fetch(new Request('https://mcp.example.com/mcp', { method: 'GET' }));
-  assert.equal(getMcpRes.status, 405);
-  assert.equal(getMcpRes.headers.get('allow'), 'POST, OPTIONS');
+  for (const method of ['GET', 'DELETE', 'PUT', 'PATCH']) {
+    const disallowed = await worker.fetch(new Request('https://mcp.example.com/mcp', { method }));
+    assert.equal(disallowed.status, 405, `Expected 405 for ${method} /mcp`);
+    assert.equal(disallowed.headers.get('allow'), 'POST, OPTIONS');
+  }
 });
 
 test('OPTIONS /mcp returns CORS preflight 204', async () => {
@@ -135,6 +161,84 @@ test('POST /mcp negotiates protocolVersion and serves tools, resources, and prom
     })
   );
   assert.equal(notifRes.status, 202);
+
+  // JSON-RPC 2.0 batch: mixed notification + ping -> 200 array; all notifications -> 202; empty -> 400; >20 -> 400
+  const batchMixed = await worker.fetch(
+    new Request('https://mcp.example.com/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify([
+        { jsonrpc: '2.0', method: 'notifications/roots/list_changed' },
+        { jsonrpc: '2.0', id: 91, method: 'ping' },
+      ]),
+    })
+  );
+  assert.equal(batchMixed.status, 200);
+  const batchMixedJson = await batchMixed.json();
+  assert.equal(batchMixedJson.length, 1);
+  assert.equal(batchMixedJson[0].id, 91);
+
+  const batchNotifOnly = await worker.fetch(
+    new Request('https://mcp.example.com/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify([{ jsonrpc: '2.0', method: 'notifications/initialized' }]),
+    })
+  );
+  assert.equal(batchNotifOnly.status, 202);
+
+  const batchEmpty = await worker.fetch(
+    new Request('https://mcp.example.com/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '[]',
+    })
+  );
+  assert.equal(batchEmpty.status, 400);
+
+  const batchOversized = await worker.fetch(
+    new Request('https://mcp.example.com/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(Array.from({ length: 21 }, (_, i) => ({ jsonrpc: '2.0', id: i, method: 'ping' }))),
+    })
+  );
+  assert.equal(batchOversized.status, 400);
+
+  // QA-GATE-01 P1-1 regressions on remote Worker: notifications without id, invalid method/id, and non-string args never crash
+  const pingNotif = await worker.fetch(
+    new Request('https://mcp.example.com/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', method: 'ping' }),
+    })
+  );
+  assert.equal(pingNotif.status, 202);
+
+  const malformedMethod = await worker.fetch(
+    new Request('https://mcp.example.com/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: { toString: 1 } }),
+    })
+  );
+  assert.equal(malformedMethod.status, 200);
+  assert.equal((await malformedMethod.json()).error.code, -32600);
+
+  const nonStringQuery = await worker.fetch(
+    new Request('https://mcp.example.com/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'search_voice_agent_benchmarks', arguments: { query: 123 } },
+      }),
+    })
+  );
+  assert.equal(nonStringQuery.status, 200);
+  assert.equal((await nonStringQuery.json()).result.isError, true);
 
   const listJson = await worker
     .fetch(

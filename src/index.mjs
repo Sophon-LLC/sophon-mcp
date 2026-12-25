@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import http from 'node:http';
 import readline from 'node:readline';
-import { handleJsonRpc, PROTOCOL_VERSION, PROMPTS, RESOURCES, SERVER_INFO, TOOLS } from './server.mjs';
+import { handleJsonRpcPayload, PROTOCOL_VERSION, PROMPTS, RESOURCES, SERVER_INFO, TOOLS } from './server.mjs';
 import { INSPECTOR_APP_MIME, INSPECTOR_APP_URI } from './ui/inspector-app-html.mjs';
 
 const args = process.argv.slice(2);
@@ -96,12 +96,19 @@ if (useHttp) {
     if (originCheck.echoOrigin) {
       res.setHeader('Access-Control-Allow-Origin', originCheck.echoOrigin);
       res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, HEAD, OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept, Mcp-Session-Id, Mcp-Protocol-Version');
+      res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id, Mcp-Protocol-Version');
     }
 
     if (req.method === 'OPTIONS') {
       res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    if (req.method === 'HEAD' && urlPath === '/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end();
       return;
     }
@@ -158,6 +165,17 @@ if (useHttp) {
       return;
     }
 
+    if (urlPath === '/mcp' && req.method !== 'POST') {
+      res.writeHead(405, { 'Content-Type': 'application/json', Allow: 'POST, OPTIONS' });
+      res.end(
+        JSON.stringify({
+          error: 'Method Not Allowed',
+          hint: 'Use POST /mcp with JSON-RPC 2.0 (Streamable HTTP) or GET /.well-known/mcp/server-card.json for discovery.',
+        })
+      );
+      return;
+    }
+
     if (req.method === 'POST' && urlPath === '/mcp') {
       const declared = Number(req.headers['content-length'] || 0);
       if (Number.isFinite(declared) && declared > MAX_BODY) {
@@ -184,16 +202,9 @@ if (useHttp) {
       });
       req.on('end', () => {
         if (aborted) return;
+        let parsed;
         try {
-          const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-          const reply = handleJsonRpc(parsed, { transport: 'http' });
-          if (reply === null) {
-            res.writeHead(202);
-            res.end();
-            return;
-          }
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify(reply));
+          parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
         } catch (err) {
           res.writeHead(400, { 'Content-Type': 'application/json' });
           res.end(
@@ -201,6 +212,26 @@ if (useHttp) {
               jsonrpc: '2.0',
               id: null,
               error: { code: -32700, message: `Parse error: ${err.message}` },
+            })
+          );
+          return;
+        }
+        try {
+          const { status, body } = handleJsonRpcPayload(parsed, { transport: 'http' });
+          if (body === null) {
+            res.writeHead(status);
+            res.end();
+            return;
+          }
+          res.writeHead(status, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(body));
+        } catch (_err) {
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: null,
+              error: { code: -32603, message: 'Internal error' },
             })
           );
         }
@@ -220,18 +251,30 @@ if (useHttp) {
   rl.on('line', (line) => {
     const trimmed = line.trim();
     if (!trimmed) return;
+    let parsed;
     try {
-      const parsed = JSON.parse(trimmed);
-      const reply = handleJsonRpc(parsed, { transport: 'stdio' });
-      if (reply !== null) {
-        process.stdout.write(JSON.stringify(reply) + '\n');
-      }
+      parsed = JSON.parse(trimmed);
     } catch (err) {
       process.stdout.write(
         JSON.stringify({
           jsonrpc: '2.0',
           id: null,
           error: { code: -32700, message: `Parse error: ${err.message}` },
+        }) + '\n'
+      );
+      return;
+    }
+    try {
+      const { body } = handleJsonRpcPayload(parsed, { transport: 'stdio' });
+      if (body !== null) {
+        process.stdout.write(JSON.stringify(body) + '\n');
+      }
+    } catch (_err) {
+      process.stdout.write(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32603, message: 'Internal error' },
         }) + '\n'
       );
     }

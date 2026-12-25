@@ -15,9 +15,10 @@ Deploy `Sophon-LLC/sophon-mcp` as a zero-persistence, stateless **Streamable HTT
 
 | Method | Path | Purpose |
 | :---: | --- | --- |
-| `POST` | `/mcp` | Stateless MCP JSON-RPC 2.0 endpoint (`initialize`, `tools/list`, `tools/call`, `ping`) |
-| `GET` | `/health` | Readiness & tool list JSON |
-| `GET` | `/.well-known/mcp/server-card.json` | SEP-1649 MCP Server Card discovery document |
+| `POST` | `/mcp` | Stateless MCP JSON-RPC 2.0 endpoint (single or batch `<=20`; `202 Accepted` on notifications; `405` on non-POST methods) |
+| `GET` / `HEAD` | `/` | Branded HTML status page for browsers (`Accept: text/html`, strict `default-src 'none'` CSP, zero JS); JSON readiness for API clients |
+| `GET` / `HEAD` | `/health` | Readiness & tool/resource/prompt list JSON |
+| `GET` | `/.well-known/mcp/server-card.json` | SEP-1649 MCP Server Card discovery document (includes SEP-1865 + OpenAI Apps SDK metadata) |
 | `GET` | `/.well-known/mcp.json` | Machine-readable MCP discovery manifest |
 | `OPTIONS` | `/mcp` | CORS preflight |
 
@@ -32,4 +33,4 @@ cd examples/remote-mcp-worker
 npx wrangler deploy
 ```
 
-> **Note**: For confidential corporate or legal documents that must never leave your machine, use the local stdio MCP server (`npx github:Sophon-LLC/sophon-mcp#v1.5.0`) or local CLIs (`sophon-pdf-audit`, `sophon-ooxml-audit`, `sophon-ooxml-context`, `sophon-ooxml-diff`, `sophon-ooxml-verify`) instead of a remote HTTP endpoint.
+> **Note**: For confidential corporate or legal documents that must never leave your machine, use the local stdio MCP server (`npx github:Sophon-LLC/sophon-mcp#v1.6.0`) or local CLIs (`sophon-pdf-audit`, `sophon-ooxml-audit`, `sophon-ooxml-context`, `sophon-ooxml-diff`, `sophon-ooxml-verify`) instead of a remote HTTP endpoint.

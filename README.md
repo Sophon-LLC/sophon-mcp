@@ -21,7 +21,7 @@ All tools declare explicit MCP safety annotations (`readOnlyHint: true`, `destru
 | `search_voice_agent_benchmarks` | Search and filter all 17 source-audited voice-agent, ASR, diarization, full-duplex, and spoken tool-use benchmarks ([Zenodo DOI `10.5281/zenodo.25570051`](https://doi.org/10.5281/zenodo.25570051)). |
 | `get_voice_benchmark_by_id` | Retrieve the full 9-axis rubric, license, and audit record for one voice-agent benchmark. |
 | `list_pdf_ooxml_fixtures` | Filter the 25 deterministic open-source PDF redaction & OOXML (`DOCX`/`XLSX`/`PPTX`) fidelity benchmark fixtures. |
-| `open_cue_office_inspector` | Zero-argument entrypoint that opens the interactive **Cue Office Inspector** SEP-1865 MCP App (`ui://cue-office/inspector.html`, MIME `text/html;profile=mcp-app`) in Antigravity's side pane (`aux_pane`), left sidebar (`global`), Claude, and MCP Apps-compatible hosts. |
+| `open_cue_office_inspector` | Zero-argument entrypoint that opens the interactive **Cue Office Inspector** SEP-1865 + OpenAI Apps SDK MCP App workbench (`ui://cue-office/inspector.html`, MIME `text/html;profile=mcp-app`) in Antigravity's side pane (`aux_pane`), left sidebar (`global`), Claude, and ChatGPT — featuring 1-click live demos, local `.docx`/`.xlsx`/`.pptx`/`.pdf` dropzone + dual-file L3 Diff picker, L0-L2 anchor drill-down, and live invisible Unicode scanning with zero external network calls. |
 
 - **MCP Resources (`resources/list`, `resources/read`)**: `sophon://catalog/voice-agent-benchmarks`, `sophon://catalog/pdf-ooxml-fixtures`, `sophon://guides/outbound-document-audit`, and **`ui://cue-office/inspector.html`** (self-contained, zero-external-request SEP-1865 MCP App UI).
 - **MCP Prompts (`prompts/list`, `prompts/get`)**: `audit-outbound-office-file`, `read-office-document-safely`, `diff-office-revisions-safely`, `verify-office-deliverable-before-delivery`, `compare-voice-agent-benchmarks`.
@@ -37,7 +37,7 @@ npm test
 node src/index.mjs
 ```
 
-Example MCP client config (tag-pinned `v1.5.0` tarball via `npx`, zero clone required):
+Example MCP client config (tag-pinned `v1.6.0` tarball via `npx`, zero clone required):
 
 ```json
 {
@@ -46,7 +46,7 @@ Example MCP client config (tag-pinned `v1.5.0` tarball via `npx`, zero clone req
       "command": "npx",
       "args": [
         "-y",
-        "https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.5.0.tar.gz"
+        "https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.6.0.tar.gz"
       ],
       "env": {
         "SOPHON_MCP_ALLOWED_ROOTS": "/path/to/your/workspace"

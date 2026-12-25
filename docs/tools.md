@@ -1,6 +1,6 @@
-# MCP Tool, Resource & Prompt Reference (`v1.4.0` · MCP `2025-06-18`)
+# MCP Tool, Resource & Prompt Reference (`v1.6.0` · MCP `2025-06-18` + SEP-1865 MCP Apps)
 
-Every tool exposed by **Sophon MCP** declares explicit read-only MCP safety annotations (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`). Protocol negotiation supports both `2025-06-18` and `2025-03-26`.
+Every tool exposed by **Sophon MCP** declares explicit read-only MCP safety annotations (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`). Protocol negotiation supports both `2025-06-18` and `2025-03-26`, plus JSON-RPC 2.0 batching (capped at 20 requests) and strict Streamable HTTP (`202 Accepted` on notifications, `405 Method Not Allowed` on non-POST `/mcp`). All 7 inspection/workbench tools emit dual **SEP-1865** (`_meta.ui.resourceUri`) and **OpenAI ChatGPT Apps SDK** (`openai/outputTemplate`, `openai/widgetAccessible`, `openai/widgetCSP`, `openai/toolInvocation/*`) metadata.
 
 In `stdio` mode, all local `file_path` reads canonicalize symlinks via `fs.realpathSync`, enforce format extensions, reject sensitive system/credential paths (`~/.ssh`, `~/.aws`, `~/.gnupg`, `.env*`, `*.pem`/`*.key`), and honor optional workspace confinement via `SOPHON_MCP_ALLOWED_ROOTS`. Over Streamable HTTP, `file_path` is strictly disabled.
 
@@ -57,11 +57,16 @@ Returns the complete 9-axis rubric, license, and source-audited links for one vo
 
 Lists and filters the 25 deterministic MIT/CC0 benchmark fixtures covering PDF redaction text leaks, `/Info` + XMP metadata hygiene, and local `DOCX`/`XLSX`/`PPTX` fidelity from [Sophon-LLC/office-pdf-local-fidelity-benchmark](https://github.com/Sophon-LLC/office-pdf-local-fidelity-benchmark).
 
+## 10. `open_cue_office_inspector`
+
+Zero-argument interactive entrypoint opening the self-contained, zero-egress **Cue Office Inspector** workbench (`ui://cue-office/inspector.html`, MIME `text/html;profile=mcp-app`) in Google Antigravity (`aux_pane` + `global`), Claude, and ChatGPT. Supports 1-click live demos (Excel circular cycle & R1C1 plug, L3 formula override diff, fake black-box PDF redaction, Trojan Source Unicode scan), local `.docx`/`.xlsx`/`.pptx`/`.pdf` dropzone + dual-file L3 diff picker, L0-L2 anchor drill-down, and live Unicode text scanning via `callServerTool()`.
+
 ## MCP Resources (`resources/list`, `resources/read`)
 
 - `sophon://catalog/voice-agent-benchmarks` (`application/json`) — Full 17-benchmark voice-agent dataset.
 - `sophon://catalog/pdf-ooxml-fixtures` (`application/json`) — Full 25-fixture PDF & OOXML catalog.
 - `sophon://guides/outbound-document-audit` (`text/markdown`) — Concise agent playbook for pre-share / pre-RAG auditing & verification.
+- `ui://cue-office/inspector.html` (`text/html;profile=mcp-app`) — Self-contained interactive SEP-1865 + OpenAI Apps SDK HTML workbench (`0` external network requests, `0` `.innerHTML`, `0` `eval`/`new Function`, explicit empty zero-egress CSP).
 
 ## MCP Prompts (`prompts/list`, `prompts/get`)
 

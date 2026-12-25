@@ -15,27 +15,50 @@ const DATA_DIR = path.resolve(__dirname, '../data');
 
 export const SERVER_INFO = {
   name: 'sophon-mcp',
-  version: '1.5.0',
+  version: '1.6.0',
 };
 
-const UI_INLINE_META = {
-  ui: { resourceUri: INSPECTOR_APP_URI },
-  'ui/resourceUri': INSPECTOR_APP_URI,
-};
+function buildUiToolMeta(invoking, invoked, extra = {}) {
+  return {
+    ui: { resourceUri: INSPECTOR_APP_URI },
+    'ui/resourceUri': INSPECTOR_APP_URI,
+    'openai/outputTemplate': INSPECTOR_APP_URI,
+    'openai/widgetAccessible': true,
+    'openai/widgetPrefersBorder': false,
+    'openai/toolInvocation/invoking': invoking,
+    'openai/toolInvocation/invoked': invoked,
+    ...extra,
+  };
+}
 
-const UI_PANE_META = {
-  ui: { resourceUri: INSPECTOR_APP_URI },
-  'ui/resourceUri': INSPECTOR_APP_URI,
-  'com.google.antigravity/ui': {
-    entrypoints: [
-      { type: 'aux_pane', title: 'Cue Office Inspector' },
-      { type: 'global', title: 'Cue Office Inspector' },
-    ],
-  },
-};
+const UI_PANE_META = buildUiToolMeta(
+  'Opening Cue Office Inspector workbench...',
+  'Cue Office Inspector ready',
+  {
+    'com.google.antigravity/ui': {
+      entrypoints: [
+        { type: 'aux_pane', title: 'Cue Office Inspector' },
+        { type: 'global', title: 'Cue Office Inspector' },
+      ],
+    },
+  }
+);
 
 const UI_RESOURCE_META = {
-  ui: { prefersBorder: false },
+  ui: {
+    prefersBorder: false,
+    csp: {
+      connectDomains: [],
+      resourceDomains: [],
+      frameDomains: [],
+      baseUriDomains: [],
+    },
+  },
+  'openai/widgetCSP': {
+    connect_domains: [],
+    resource_domains: [],
+  },
+  'openai/widgetPrefersBorder': false,
   'com.google.antigravity/ui': { scrollable: true },
 };
 
@@ -204,7 +227,7 @@ export const TOOLS = [
       idempotentHint: true,
       openWorldHint: false,
     },
-    _meta: UI_INLINE_META,
+    _meta: buildUiToolMeta('Auditing PDF redaction & metadata...', 'PDF security audit complete'),
     inputSchema: {
       type: 'object',
       properties: {
@@ -236,7 +259,7 @@ export const TOOLS = [
       idempotentHint: true,
       openWorldHint: false,
     },
-    _meta: UI_INLINE_META,
+    _meta: buildUiToolMeta('Auditing OOXML security & outbound leaks...', 'OOXML security audit complete'),
     inputSchema: {
       type: 'object',
       properties: {
@@ -268,7 +291,7 @@ export const TOOLS = [
       idempotentHint: true,
       openWorldHint: false,
     },
-    _meta: UI_INLINE_META,
+    _meta: buildUiToolMeta('Extracting progressive OOXML context...', 'OOXML context extracted'),
     inputSchema: {
       type: 'object',
       properties: {
@@ -320,7 +343,7 @@ export const TOOLS = [
       idempotentHint: true,
       openWorldHint: false,
     },
-    _meta: UI_INLINE_META,
+    _meta: buildUiToolMeta('Diffing OOXML revisions & security delta...', 'L3 semantic diff complete'),
     inputSchema: {
       type: 'object',
       properties: {
@@ -370,7 +393,7 @@ export const TOOLS = [
       idempotentHint: true,
       openWorldHint: false,
     },
-    _meta: UI_INLINE_META,
+    _meta: buildUiToolMeta('Verifying OOXML quality & Excel formula graph...', 'OOXML quality gate complete'),
     inputSchema: {
       type: 'object',
       properties: {
@@ -424,7 +447,7 @@ export const TOOLS = [
       idempotentHint: true,
       openWorldHint: false,
     },
-    _meta: UI_INLINE_META,
+    _meta: buildUiToolMeta('Scanning for invisible Unicode & Trojan Source...', 'Unicode security scan complete'),
     inputSchema: {
       type: 'object',
       properties: {
@@ -700,14 +723,33 @@ export function readLocalFileBounded(filePath, maxBytes, label, opts = {}) {
   }
 }
 
+function isPlainObject(val) {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
+function readOptString(args, key) {
+  const val = args[key];
+  if (val === undefined || val === null) return { ok: true, value: '' };
+  if (typeof val !== 'string') return { ok: false, error: `Parameter "${key}" must be a string.` };
+  return { ok: true, value: val };
+}
+
 export function handleToolCall(name, args = {}, context = { transport: 'stdio' }) {
+  if (!isPlainObject(args)) {
+    return errTool('Tool arguments must be a JSON object.');
+  }
+
   if (name === 'search_voice_agent_benchmarks') {
-    const q = (args.query || '').trim().toLowerCase();
+    const qRes = readOptString(args, 'query');
+    if (!qRes.ok) return errTool(qRes.error);
+    const q = qRes.value.trim().toLowerCase();
     const limit = Math.min(Math.max(Number(args.limit) || BENCHMARKS.length, 1), 50);
     let rows = BENCHMARKS.slice();
     for (const axis of ['tool_use', 'multi_turn', 'real_time', 'meeting_or_long_form']) {
-      if (args[axis]) {
-        rows = rows.filter((r) => String(r[axis] || '').toLowerCase() === String(args[axis]).toLowerCase());
+      const aRes = readOptString(args, axis);
+      if (!aRes.ok) return errTool(aRes.error);
+      if (aRes.value) {
+        rows = rows.filter((r) => String(r[axis] || '').toLowerCase() === aRes.value.toLowerCase());
       }
     }
     if (q) {
@@ -723,10 +765,12 @@ export function handleToolCall(name, args = {}, context = { transport: 'stdio' }
   }
 
   if (name === 'get_voice_benchmark_by_id') {
-    const id = String(args.id || '').trim().toLowerCase();
+    const idRes = readOptString(args, 'id');
+    if (!idRes.ok) return errTool(idRes.error);
+    const id = idRes.value.trim().toLowerCase();
     const hit = BENCHMARKS.find((b) => String(b.id || '').toLowerCase() === id);
     if (!hit) {
-      return errTool(`Benchmark id "${args.id}" not found. Available IDs: ${BENCHMARKS.map((b) => b.id).join(', ')}`);
+      return errTool(`Benchmark id "${idRes.value}" not found. Available IDs: ${BENCHMARKS.map((b) => b.id).join(', ')}`);
     }
     return okTool({
       zenodo_doi: 'https://doi.org/10.5281/zenodo.25570051',
@@ -735,15 +779,19 @@ export function handleToolCall(name, args = {}, context = { transport: 'stdio' }
   }
 
   if (name === 'list_pdf_ooxml_fixtures') {
+    const fmtRes = readOptString(args, 'format');
+    if (!fmtRes.ok) return errTool(fmtRes.error);
+    const qRes = readOptString(args, 'query');
+    if (!qRes.ok) return errTool(qRes.error);
     let rows = FIXTURES.slice();
-    if (args.format) {
-      rows = rows.filter((f) => String(f.format || '').toLowerCase() === String(args.format).toLowerCase());
+    if (fmtRes.value) {
+      rows = rows.filter((f) => String(f.format || '').toLowerCase() === fmtRes.value.toLowerCase());
     }
     if (typeof args.expect_leak === 'boolean') {
       rows = rows.filter((f) => Boolean(f.expected && f.expected.expect_leak) === args.expect_leak);
     }
-    if (args.query) {
-      const q = String(args.query).trim().toLowerCase();
+    if (qRes.value) {
+      const q = qRes.value.trim().toLowerCase();
       rows = rows.filter((f) => JSON.stringify(f).toLowerCase().includes(q));
     }
     return okTool({
@@ -756,13 +804,19 @@ export function handleToolCall(name, args = {}, context = { transport: 'stdio' }
   }
 
   if (name === 'audit_pdf_bytes_locally') {
-    if (args.file_path && context.transport !== 'stdio') {
+    const b64Res = readOptString(args, 'pdf_base64');
+    if (!b64Res.ok) return errTool(b64Res.error);
+    const fpRes = readOptString(args, 'file_path');
+    if (!fpRes.ok) return errTool(fpRes.error);
+    const canaryRes = readOptString(args, 'canary');
+    if (!canaryRes.ok) return errTool(canaryRes.error);
+    if (fpRes.value && context.transport !== 'stdio') {
       return errTool('file_path is disabled over HTTP transport for security; pass pdf_base64 instead.');
     }
     let buf;
     const maxPdfBytes = 5 * 1024 * 1024;
-    if (args.pdf_base64) {
-      const b64 = String(args.pdf_base64);
+    if (b64Res.value) {
+      const b64 = b64Res.value;
       if (b64.length > Math.ceil((maxPdfBytes * 4) / 3) + 64) {
         return errTool(`pdf_base64 exceeds ${maxPdfBytes} byte transport limit.`);
       }
@@ -770,8 +824,8 @@ export function handleToolCall(name, args = {}, context = { transport: 'stdio' }
       if (buf.length > maxPdfBytes) {
         return errTool(`Decoded PDF payload exceeds ${maxPdfBytes} byte transport limit (${buf.length} bytes).`);
       }
-    } else if (args.file_path) {
-      const res = readLocalFileBounded(args.file_path, maxPdfBytes, '5 MiB', {
+    } else if (fpRes.value) {
+      const res = readLocalFileBounded(fpRes.value, maxPdfBytes, '5 MiB', {
         allowedExtensions: PDF_EXTENSIONS,
       });
       if (res.error) return errTool(res.error);
@@ -780,21 +834,27 @@ export function handleToolCall(name, args = {}, context = { transport: 'stdio' }
       return errTool('Provide either pdf_base64 (all transports) or file_path (stdio only).');
     }
     try {
-      const report = auditPdfBuffer(buf, { canary: args.canary });
+      const report = auditPdfBuffer(buf, { canary: canaryRes.value || undefined });
       return okTool(report);
     } catch (e) {
-      return errTool(String(e.message || e));
+      return errTool(String(e && e.message ? e.message : e));
     }
   }
 
   if (name === 'audit_ooxml_locally') {
-    if (args.file_path && context.transport !== 'stdio') {
+    const b64Res = readOptString(args, 'ooxml_base64');
+    if (!b64Res.ok) return errTool(b64Res.error);
+    const fpRes = readOptString(args, 'file_path');
+    if (!fpRes.ok) return errTool(fpRes.error);
+    const canaryRes = readOptString(args, 'canary');
+    if (!canaryRes.ok) return errTool(canaryRes.error);
+    if (fpRes.value && context.transport !== 'stdio') {
       return errTool('file_path is disabled over HTTP transport for security; pass ooxml_base64 instead.');
     }
     let buf;
     const maxBytes = context.transport === 'stdio' ? MAX_OOXML_BYTES : 5 * 1024 * 1024;
-    if (args.ooxml_base64) {
-      const b64 = String(args.ooxml_base64);
+    if (b64Res.value) {
+      const b64 = b64Res.value;
       if (b64.length > Math.ceil((maxBytes * 4) / 3) + 64) {
         return errTool(`ooxml_base64 exceeds ${maxBytes} byte transport limit.`);
       }
@@ -802,8 +862,8 @@ export function handleToolCall(name, args = {}, context = { transport: 'stdio' }
       if (buf.length > maxBytes) {
         return errTool(`Decoded OOXML payload exceeds ${maxBytes} byte transport limit (${buf.length} bytes).`);
       }
-    } else if (args.file_path) {
-      const res = readLocalFileBounded(args.file_path, MAX_OOXML_BYTES, '10 MiB', {
+    } else if (fpRes.value) {
+      const res = readLocalFileBounded(fpRes.value, MAX_OOXML_BYTES, '10 MiB', {
         allowedExtensions: OOXML_EXTENSIONS,
       });
       if (res.error) return errTool(res.error);
@@ -812,21 +872,29 @@ export function handleToolCall(name, args = {}, context = { transport: 'stdio' }
       return errTool('Provide either ooxml_base64 (all transports) or file_path (stdio only).');
     }
     try {
-      const report = auditOoxmlBuffer(buf, { canary: args.canary });
+      const report = auditOoxmlBuffer(buf, { canary: canaryRes.value || undefined });
       return okTool(report);
     } catch (e) {
-      return errTool(String(e.message || e));
+      return errTool(String(e && e.message ? e.message : e));
     }
   }
 
   if (name === 'inspect_ooxml_context') {
-    if (args.file_path && context.transport !== 'stdio') {
+    const b64Res = readOptString(args, 'ooxml_base64');
+    if (!b64Res.ok) return errTool(b64Res.error);
+    const fpRes = readOptString(args, 'file_path');
+    if (!fpRes.ok) return errTool(fpRes.error);
+    const levelRes = readOptString(args, 'level');
+    if (!levelRes.ok) return errTool(levelRes.error);
+    const anchorRes = readOptString(args, 'anchor');
+    if (!anchorRes.ok) return errTool(anchorRes.error);
+    if (fpRes.value && context.transport !== 'stdio') {
       return errTool('file_path is disabled over HTTP transport for security; pass ooxml_base64 instead.');
     }
     let buf;
     const maxBytes = context.transport === 'stdio' ? MAX_OOXML_BYTES : 5 * 1024 * 1024;
-    if (args.ooxml_base64) {
-      const b64 = String(args.ooxml_base64);
+    if (b64Res.value) {
+      const b64 = b64Res.value;
       if (b64.length > Math.ceil((maxBytes * 4) / 3) + 64) {
         return errTool(`ooxml_base64 exceeds ${maxBytes} byte transport limit.`);
       }
@@ -834,8 +902,8 @@ export function handleToolCall(name, args = {}, context = { transport: 'stdio' }
       if (buf.length > maxBytes) {
         return errTool(`Decoded OOXML payload exceeds ${maxBytes} byte transport limit (${buf.length} bytes).`);
       }
-    } else if (args.file_path) {
-      const res = readLocalFileBounded(args.file_path, MAX_OOXML_BYTES, '10 MiB', {
+    } else if (fpRes.value) {
+      const res = readLocalFileBounded(fpRes.value, MAX_OOXML_BYTES, '10 MiB', {
         allowedExtensions: OOXML_EXTENSIONS,
       });
       if (res.error) return errTool(res.error);
@@ -845,8 +913,8 @@ export function handleToolCall(name, args = {}, context = { transport: 'stdio' }
     }
     try {
       const report = extractOoxmlContext(buf, {
-        level: args.level,
-        anchor: args.anchor,
+        level: levelRes.value || undefined,
+        anchor: anchorRes.value || undefined,
         max_tokens: args.max_tokens,
         include_hidden: Boolean(args.include_hidden),
         strip_invisible_unicode: args.strip_invisible_unicode !== false,
@@ -856,22 +924,29 @@ export function handleToolCall(name, args = {}, context = { transport: 'stdio' }
       }
       return okTool(report);
     } catch (e) {
-      return errTool(String(e.message || e));
+      return errTool(String(e && e.message ? e.message : e));
     }
   }
 
   if (name === 'diff_ooxml_documents') {
-    if ((args.before_file_path || args.after_file_path) && context.transport !== 'stdio') {
+    const beforeB64 = readOptString(args, 'before_base64');
+    if (!beforeB64.ok) return errTool(beforeB64.error);
+    const afterB64 = readOptString(args, 'after_base64');
+    if (!afterB64.ok) return errTool(afterB64.error);
+    const beforeFp = readOptString(args, 'before_file_path');
+    if (!beforeFp.ok) return errTool(beforeFp.error);
+    const afterFp = readOptString(args, 'after_file_path');
+    if (!afterFp.ok) return errTool(afterFp.error);
+    if ((beforeFp.value || afterFp.value) && context.transport !== 'stdio') {
       return errTool('before_file_path and after_file_path are disabled over HTTP transport for security; pass before_base64 and after_base64 instead.');
     }
     const maxBytes = context.transport === 'stdio' ? MAX_OOXML_BYTES : MAX_HTTP_DIFF_BYTES;
     const readSide = (b64Val, pathVal, sideLabel) => {
       if (b64Val) {
-        const b64 = String(b64Val);
-        if (b64.length > Math.ceil((maxBytes * 4) / 3) + 64) {
+        if (b64Val.length > Math.ceil((maxBytes * 4) / 3) + 64) {
           return { error: `${sideLabel}_base64 exceeds ${maxBytes} byte transport limit.` };
         }
-        const b = Buffer.from(b64, 'base64');
+        const b = Buffer.from(b64Val, 'base64');
         if (b.length > maxBytes) {
           return { error: `Decoded ${sideLabel} OOXML payload exceeds ${maxBytes} byte transport limit (${b.length} bytes).` };
         }
@@ -885,9 +960,9 @@ export function handleToolCall(name, args = {}, context = { transport: 'stdio' }
       return { error: `Provide either ${sideLabel}_base64 (all transports) or ${sideLabel}_file_path (stdio only).` };
     };
 
-    const beforeRes = readSide(args.before_base64, args.before_file_path, 'before');
+    const beforeRes = readSide(beforeB64.value, beforeFp.value, 'before');
     if (beforeRes.error) return errTool(beforeRes.error);
-    const afterRes = readSide(args.after_base64, args.after_file_path, 'after');
+    const afterRes = readSide(afterB64.value, afterFp.value, 'after');
     if (afterRes.error) return errTool(afterRes.error);
 
     try {
@@ -901,18 +976,22 @@ export function handleToolCall(name, args = {}, context = { transport: 'stdio' }
       }
       return okTool(report);
     } catch (e) {
-      return errTool(String(e.message || e));
+      return errTool(String(e && e.message ? e.message : e));
     }
   }
 
   if (name === 'verify_ooxml_quality') {
-    if (args.file_path && context.transport !== 'stdio') {
+    const b64Res = readOptString(args, 'ooxml_base64');
+    if (!b64Res.ok) return errTool(b64Res.error);
+    const fpRes = readOptString(args, 'file_path');
+    if (!fpRes.ok) return errTool(fpRes.error);
+    if (fpRes.value && context.transport !== 'stdio') {
       return errTool('file_path is disabled over HTTP transport for security; pass ooxml_base64 instead.');
     }
     let buf;
     const maxBytes = context.transport === 'stdio' ? MAX_OOXML_BYTES : 5 * 1024 * 1024;
-    if (args.ooxml_base64) {
-      const b64 = String(args.ooxml_base64);
+    if (b64Res.value) {
+      const b64 = b64Res.value;
       if (b64.length > Math.ceil((maxBytes * 4) / 3) + 64) {
         return errTool(`ooxml_base64 exceeds ${maxBytes} byte transport limit.`);
       }
@@ -920,8 +999,8 @@ export function handleToolCall(name, args = {}, context = { transport: 'stdio' }
       if (buf.length > maxBytes) {
         return errTool(`Decoded OOXML payload exceeds ${maxBytes} byte transport limit (${buf.length} bytes).`);
       }
-    } else if (args.file_path) {
-      const res = readLocalFileBounded(args.file_path, MAX_OOXML_BYTES, '10 MiB', {
+    } else if (fpRes.value) {
+      const res = readLocalFileBounded(fpRes.value, MAX_OOXML_BYTES, '10 MiB', {
         allowedExtensions: OOXML_EXTENSIONS,
       });
       if (res.error) return errTool(res.error);
@@ -942,22 +1021,27 @@ export function handleToolCall(name, args = {}, context = { transport: 'stdio' }
       }
       return okTool(report);
     } catch (e) {
-      return errTool(String(e.message || e));
+      return errTool(String(e && e.message ? e.message : e));
     }
   }
 
   if (name === 'scan_invisible_unicode') {
-    if (args.file_path && context.transport !== 'stdio') {
+    const fpRes = readOptString(args, 'file_path');
+    if (!fpRes.ok) return errTool(fpRes.error);
+    if (fpRes.value && context.transport !== 'stdio') {
       return errTool('file_path is disabled over HTTP transport for security; pass text instead.');
     }
     let text;
-    if (typeof args.text === 'string') {
+    if (args.text !== undefined && args.text !== null) {
+      if (typeof args.text !== 'string') {
+        return errTool('Parameter "text" must be a string.');
+      }
       if (Buffer.byteLength(args.text, 'utf8') > MAX_UNICODE_FILE_BYTES) {
         return errTool(`text exceeds 2 MiB scan limit.`);
       }
       text = args.text;
-    } else if (args.file_path) {
-      const res = readLocalFileBounded(args.file_path, MAX_UNICODE_FILE_BYTES, '2 MiB', {
+    } else if (fpRes.value) {
+      const res = readLocalFileBounded(fpRes.value, MAX_UNICODE_FILE_BYTES, '2 MiB', {
         rejectBinary: true,
       });
       if (res.error) return errTool(res.error);
@@ -1049,12 +1133,19 @@ export function handleResourceRead(uri) {
 }
 
 export function handlePromptGet(name, args = {}) {
+  if (!isPlainObject(args)) {
+    return { error: 'Prompt arguments must be a JSON object.' };
+  }
   if (name === 'audit-outbound-office-file') {
-    const filePath = String(args.file_path || '').trim();
+    const fpRes = readOptString(args, 'file_path');
+    if (!fpRes.ok) return { error: fpRes.error };
+    const canaryRes = readOptString(args, 'canary');
+    if (!canaryRes.ok) return { error: canaryRes.error };
+    const filePath = fpRes.value.trim();
     if (!filePath) {
       return { error: 'Missing required prompt argument: file_path' };
     }
-    const canaryPart = args.canary ? ` with canary="${String(args.canary)}"` : '';
+    const canaryPart = canaryRes.value ? ` with canary="${canaryRes.value}"` : '';
     const isPdf = filePath.toLowerCase().endsWith('.pdf');
     const toolName = isPdf ? 'audit_pdf_bytes_locally' : 'audit_ooxml_locally';
     return {
@@ -1077,11 +1168,15 @@ export function handlePromptGet(name, args = {}) {
     };
   }
   if (name === 'read-office-document-safely') {
-    const filePath = String(args.file_path || '').trim();
+    const fpRes = readOptString(args, 'file_path');
+    if (!fpRes.ok) return { error: fpRes.error };
+    const qRes = readOptString(args, 'question');
+    if (!qRes.ok) return { error: qRes.error };
+    const filePath = fpRes.value.trim();
     if (!filePath) {
       return { error: 'Missing required prompt argument: file_path' };
     }
-    const qPart = args.question ? ` focused on: "${String(args.question).trim()}"` : '';
+    const qPart = qRes.value.trim() ? ` focused on: "${qRes.value.trim()}"` : '';
     return {
       result: {
         description: `Progressive L0 -> L1 -> L2 read of ${filePath}`,
@@ -1102,12 +1197,18 @@ export function handlePromptGet(name, args = {}) {
     };
   }
   if (name === 'diff-office-revisions-safely') {
-    const beforePath = String(args.before_file_path || '').trim();
-    const afterPath = String(args.after_file_path || '').trim();
+    const bRes = readOptString(args, 'before_file_path');
+    if (!bRes.ok) return { error: bRes.error };
+    const aRes = readOptString(args, 'after_file_path');
+    if (!aRes.ok) return { error: aRes.error };
+    const fRes = readOptString(args, 'focus');
+    if (!fRes.ok) return { error: fRes.error };
+    const beforePath = bRes.value.trim();
+    const afterPath = aRes.value.trim();
     if (!beforePath || !afterPath) {
       return { error: 'Missing required prompt arguments: before_file_path and after_file_path' };
     }
-    const focusPart = args.focus ? ` focused on: "${String(args.focus).trim()}"` : '';
+    const focusPart = fRes.value.trim() ? ` focused on: "${fRes.value.trim()}"` : '';
     return {
       result: {
         description: `Offline L3 structural & security diff between ${beforePath} and ${afterPath}`,
@@ -1128,11 +1229,15 @@ export function handlePromptGet(name, args = {}) {
     };
   }
   if (name === 'verify-office-deliverable-before-delivery') {
-    const filePath = String(args.file_path || '').trim();
+    const fpRes = readOptString(args, 'file_path');
+    if (!fpRes.ok) return { error: fpRes.error };
+    const pRes = readOptString(args, 'profile');
+    if (!pRes.ok) return { error: pRes.error };
+    const filePath = fpRes.value.trim();
     if (!filePath) {
       return { error: 'Missing required prompt argument: file_path' };
     }
-    const profilePart = args.profile ? ` (${String(args.profile).trim()} profile)` : '';
+    const profilePart = pRes.value.trim() ? ` (${pRes.value.trim()} profile)` : '';
     return {
       result: {
         description: `Deterministic quality & formula-graph verification for ${filePath}`,
@@ -1153,7 +1258,9 @@ export function handlePromptGet(name, args = {}) {
     };
   }
   if (name === 'compare-voice-agent-benchmarks') {
-    const focus = String(args.focus || 'real-time spoken tool-use and meeting evaluation').trim();
+    const fRes = readOptString(args, 'focus');
+    if (!fRes.ok) return { error: fRes.error };
+    const focus = (fRes.value || 'real-time spoken tool-use and meeting evaluation').trim();
     return {
       result: {
         description: `Source-audited voice-agent benchmark comparison for: ${focus}`,
@@ -1175,108 +1282,179 @@ export function handlePromptGet(name, args = {}) {
 }
 
 export function handleJsonRpc(msg, context = { transport: 'stdio' }) {
-  if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') {
+  if (!isPlainObject(msg) || msg.jsonrpc !== '2.0') {
     return {
       jsonrpc: '2.0',
-      id: msg && msg.id !== undefined ? msg.id : null,
+      id: null,
       error: { code: -32600, message: 'Invalid JSON-RPC 2.0 request' },
     };
   }
 
-  const { id, method, params } = msg;
+  const hasId = Object.prototype.hasOwnProperty.call(msg, 'id') && msg.id !== undefined;
+  const rawId = hasId ? msg.id : undefined;
+  if (hasId && rawId !== null && typeof rawId !== 'string' && typeof rawId !== 'number') {
+    return {
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32600, message: 'Invalid JSON-RPC 2.0 id' },
+    };
+  }
+  const id = hasId ? rawId : null;
 
-  // Notifications (no id) require no response
-  if (method === 'notifications/initialized' || method === 'notifications/cancelled') {
+  const { method, params } = msg;
+  if (typeof method !== 'string' || method.length === 0) {
+    return {
+      jsonrpc: '2.0',
+      id,
+      error: { code: -32600, message: 'Invalid JSON-RPC 2.0 method' },
+    };
+  }
+
+  // JSON-RPC 2.0 §4.1: Any valid request omitting "id" is a notification and MUST NOT receive a response.
+  if (!hasId) {
     return null;
   }
 
-  if (method === 'initialize') {
-    const requested = params && typeof params.protocolVersion === 'string' ? params.protocolVersion : '';
-    const negotiated = SUPPORTED_PROTOCOL_VERSIONS.includes(requested) ? requested : PROTOCOL_VERSION;
+  if (params !== undefined && !isPlainObject(params)) {
     return {
       jsonrpc: '2.0',
       id,
-      result: {
-        protocolVersion: negotiated,
-        capabilities: {
-          tools: { listChanged: false },
-          resources: { subscribe: false, listChanged: false },
-          prompts: { listChanged: false },
-        },
-        serverInfo: SERVER_INFO,
-      },
+      error: { code: -32602, message: 'Invalid params: must be an object' },
     };
   }
 
-  if (method === 'ping') {
-    return { jsonrpc: '2.0', id, result: {} };
-  }
-
-  if (method === 'tools/list') {
-    return {
-      jsonrpc: '2.0',
-      id,
-      result: { tools: TOOLS },
-    };
-  }
-
-  if (method === 'tools/call') {
-    const toolName = params && params.name;
-    const toolArgs = (params && params.arguments) || {};
-    if (!toolName || typeof toolName !== 'string') {
+  try {
+    if (method === 'initialize') {
+      const requested = params && typeof params.protocolVersion === 'string' ? params.protocolVersion : '';
+      const negotiated = SUPPORTED_PROTOCOL_VERSIONS.includes(requested) ? requested : PROTOCOL_VERSION;
       return {
         jsonrpc: '2.0',
         id,
-        error: { code: -32602, message: 'Missing required params.name' },
+        result: {
+          protocolVersion: negotiated,
+          capabilities: {
+            tools: { listChanged: false },
+            resources: { subscribe: false, listChanged: false },
+            prompts: { listChanged: false },
+          },
+          serverInfo: SERVER_INFO,
+        },
       };
     }
-    const result = handleToolCall(toolName, toolArgs, context);
-    return { jsonrpc: '2.0', id, result };
-  }
 
-  if (method === 'resources/list') {
+    if (method === 'ping') {
+      return { jsonrpc: '2.0', id, result: {} };
+    }
+
+    if (method === 'tools/list') {
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: { tools: TOOLS },
+      };
+    }
+
+    if (method === 'tools/call') {
+      const toolName = params && params.name;
+      if (!toolName || typeof toolName !== 'string') {
+        return {
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32602, message: 'Missing required params.name' },
+        };
+      }
+      if (params && params.arguments !== undefined && !isPlainObject(params.arguments)) {
+        return {
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32602, message: 'Invalid params.arguments: must be an object' },
+        };
+      }
+      const toolArgs = (params && params.arguments) || {};
+      const result = handleToolCall(toolName, toolArgs, context);
+      return { jsonrpc: '2.0', id, result };
+    }
+
+    if (method === 'resources/list') {
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: { resources: RESOURCES },
+      };
+    }
+
+    if (method === 'resources/read') {
+      const uri = params && params.uri;
+      if (!uri || typeof uri !== 'string') {
+        return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Missing required params.uri' } };
+      }
+      const res = handleResourceRead(uri);
+      if (!res) {
+        return { jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown resource URI: ${uri}` } };
+      }
+      return { jsonrpc: '2.0', id, result: res };
+    }
+
+    if (method === 'prompts/list') {
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: { prompts: PROMPTS },
+      };
+    }
+
+    if (method === 'prompts/get') {
+      const promptName = params && params.name;
+      if (!promptName || typeof promptName !== 'string') {
+        return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Missing required params.name' } };
+      }
+      if (params && params.arguments !== undefined && !isPlainObject(params.arguments)) {
+        return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params.arguments: must be an object' } };
+      }
+      const res = handlePromptGet(promptName, (params && params.arguments) || {});
+      if (res.error) {
+        return { jsonrpc: '2.0', id, error: { code: -32602, message: res.error } };
+      }
+      return { jsonrpc: '2.0', id, result: res.result };
+    }
+
     return {
       jsonrpc: '2.0',
       id,
-      result: { resources: RESOURCES },
+      error: { code: -32601, message: `Method not found: ${method}` },
     };
-  }
-
-  if (method === 'resources/read') {
-    const uri = params && params.uri;
-    if (!uri || typeof uri !== 'string') {
-      return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Missing required params.uri' } };
-    }
-    const res = handleResourceRead(uri);
-    if (!res) {
-      return { jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown resource URI: ${uri}` } };
-    }
-    return { jsonrpc: '2.0', id, result: res };
-  }
-
-  if (method === 'prompts/list') {
+  } catch (_err) {
     return {
       jsonrpc: '2.0',
       id,
-      result: { prompts: PROMPTS },
+      error: { code: -32603, message: 'Internal error' },
     };
   }
+}
 
-  if (method === 'prompts/get') {
-    const promptName = params && params.name;
-    if (!promptName || typeof promptName !== 'string') {
-      return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Missing required params.name' } };
+const MAX_JSONRPC_BATCH = 20;
+
+export function handleJsonRpcPayload(payload, context = { transport: 'stdio' }) {
+  if (Array.isArray(payload)) {
+    if (payload.length === 0) {
+      return {
+        status: 400,
+        body: { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request: empty JSON-RPC batch' } },
+      };
     }
-    const res = handlePromptGet(promptName, (params && params.arguments) || {});
-    if (res.error) {
-      return { jsonrpc: '2.0', id, error: { code: -32602, message: res.error } };
+    if (payload.length > MAX_JSONRPC_BATCH) {
+      return {
+        status: 400,
+        body: { jsonrpc: '2.0', id: null, error: { code: -32600, message: `Invalid Request: batch exceeds max ${MAX_JSONRPC_BATCH} items` } },
+      };
     }
-    return { jsonrpc: '2.0', id, result: res.result };
+    const replies = [];
+    for (const item of payload) {
+      const r = handleJsonRpc(item, context);
+      if (r !== null) replies.push(r);
+    }
+    return replies.length === 0 ? { status: 202, body: null } : { status: 200, body: replies };
   }
-
-  return {
-    jsonrpc: '2.0',
-    id: id !== undefined ? id : null,
-    error: { code: -32601, message: `Method not found: ${method}` },
-  };
+  const reply = handleJsonRpc(payload, context);
+  return reply === null ? { status: 202, body: null } : { status: 200, body: reply };
 }

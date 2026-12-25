@@ -1,12 +1,19 @@
 # Sophon MCP (`io.github.Sophon-LLC/sophon-mcp`)
 
-**Sophon MCP** is a zero-dependency, MIT-licensed **Model Context Protocol (MCP `2025-06-18`)** server (`Node.js >= 20`) published on the [Official Model Context Protocol Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Sophon-LLC%2Fsophon-mcp/versions/latest) (`v1.4.0`).
+**Sophon MCP** is a zero-dependency, MIT-licensed **Model Context Protocol (MCP `2025-06-18` + SEP-1865 MCP Apps)** server (`Node.js >= 20`) published on the [Official Model Context Protocol Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Sophon-LLC%2Fsophon-mcp/versions/latest) (`v1.6.0`).
 
-It supports **stdio**, **MCPB desktop bundles (`.mcpb`)**, and **Streamable HTTP** (`--http --port 3333`) with 9 read-only tools, 3 MCP Resources, and 5 MCP Prompts so AI coding agents and desktop assistants can audit PDF redaction/metadata leaks, audit OOXML (`.docx`/`.xlsx`/`.pptx`) security, extract progressive `L0`–`L2` OOXML context, diff OOXML revisions semantically (`L3`), run deterministic OOXML quality & Excel formula-graph verification, and scan invisible Unicode prompt injections locally with zero file uploads.
+It supports **stdio**, **MCPB desktop bundles (`.mcpb`)**, **Streamable HTTP** (`--http --port 3333` plus live hosted production endpoint [`https://mcp.cueoffice.ai/mcp`](https://mcp.cueoffice.ai/)), and **Google Antigravity Partner Plugin** ([`Sophon-LLC/cue-office-antigravity`](https://github.com/Sophon-LLC/cue-office-antigravity)) with **10 read-only tools**, **4 MCP Resources** (including the interactive zero-egress SEP-1865 + ChatGPT Apps SDK workbench `ui://cue-office/inspector.html`), and **5 MCP Prompts** so AI coding agents and desktop assistants can audit PDF redaction/metadata leaks, audit OOXML (`.docx`/`.xlsx`/`.pptx`) security, extract progressive `L0`–`L2` OOXML context, diff OOXML revisions semantically (`L3`), run deterministic OOXML quality & Excel formula-graph verification, and scan invisible Unicode prompt injections with zero persistence.
 
 ## Installation & Quick Start
 
-### 1. Tag-Pinned `npx` (Zero Clone, `stdio`)
+### 1. Hosted Production Remote MCP (ChatGPT Apps / Claude Connectors / Antigravity)
+
+- **Streamable HTTP Endpoint (Zero Persistence):** `https://mcp.cueoffice.ai/mcp`
+- **Status Page / Health JSON:** `https://mcp.cueoffice.ai/` · `https://mcp.cueoffice.ai/health`
+- **SEP-1649 Server Card:** `https://mcp.cueoffice.ai/.well-known/mcp/server-card.json`
+- **Google Antigravity Partner Plugin:** [`https://github.com/Sophon-LLC/cue-office-antigravity`](https://github.com/Sophon-LLC/cue-office-antigravity)
+
+### 2. Tag-Pinned `npx` (Zero Clone, Local `stdio`)
 
 ```json
 {
@@ -15,20 +22,20 @@ It supports **stdio**, **MCPB desktop bundles (`.mcpb`)**, and **Streamable HTTP
       "command": "npx",
       "args": [
         "-y",
-        "github:Sophon-LLC/sophon-mcp#v1.4.0"
+        "https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.6.0.tar.gz"
       ]
     }
   }
 }
 ```
 
-### 2. Official `.mcpb` Desktop Bundle
+### 3. Official `.mcpb` Desktop Bundle
 
-Download the SHA-256 verified desktop bundle from [GitHub Releases (`v1.4.0`)](https://github.com/Sophon-LLC/sophon-mcp/releases/tag/v1.4.0):
+Download the SHA-256 verified desktop bundle from [GitHub Releases (`v1.6.0`)](https://github.com/Sophon-LLC/sophon-mcp/releases/tag/v1.6.0):
 
-- `https://github.com/Sophon-LLC/sophon-mcp/releases/download/v1.4.0/sophon-mcp.mcpb`
+- `https://github.com/Sophon-LLC/sophon-mcp/releases/download/v1.6.0/sophon-mcp.mcpb`
 
-### 3. Stateless Streamable HTTP Server
+### 4. Local Stateless Streamable HTTP Server
 
 ```bash
 git clone https://github.com/Sophon-LLC/sophon-mcp.git
@@ -55,7 +62,7 @@ Built and maintained by [Sophon LLC](https://sophoninc.com/) ([Verification Port
 
 ## Ecosystem Integrations (CLI, GitHub Action + SARIF 2.1.0, pre-commit, n8n, Open WebUI & RAG)
 
-- **Standalone CLIs (`--json`, `--sarif`, `--summary-file`):** `npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.4.0 sophon-pdf-audit --fail-on high --sarif audit.sarif ./docs/`, `sophon-ooxml-audit`, `sophon-ooxml-context`, `sophon-ooxml-diff`, and `sophon-ooxml-verify`
+- **Standalone CLIs (`--json`, `--sarif`, `--summary-file`):** `npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.6.0 sophon-pdf-audit --fail-on high --sarif audit.sarif ./docs/`, `sophon-ooxml-audit`, `sophon-ooxml-context`, `sophon-ooxml-diff`, and `sophon-ooxml-verify`
 - **Zero-Dependency Python Stdlib CLIs (`python/`):** Pure Python 3.9+ package (`sophon-pdf-audit`, `sophon-ooxml-audit`, `sophon-ooxml-context`, `sophon-ooxml-diff`, `sophon-ooxml-verify`) with single-pass `O(N)` PDF & OOXML auditing, L0–L3 progressive context & diffing, deterministic formula-graph & deliverable verification, fail-closed exit codes `0/1/2`, and PyPI OIDC Trusted Publishing workflow (`.github/workflows/publish-pypi.yml`)
 - **Stateless Remote MCP (Cloudflare Workers):** [`examples/remote-mcp-worker/`](https://github.com/Sophon-LLC/sophon-mcp/tree/main/examples/remote-mcp-worker) (`POST /mcp`, `GET /health`, `GET /.well-known/mcp.json`, zero persistence, `file_path` disabled over HTTP)
 - **Composite Multi-Mode GitHub Action (`action.yml`) + GitHub Code Scanning:** `uses: Sophon-LLC/sophon-mcp@main` with `mode: 'pdf' | 'ooxml' | 'verify'` and `sarif-file` + `github/codeql-action/upload-sarif@v3` (zero external dependencies, standard OASIS SARIF 2.1.0 rules `SOPHON-PDF-001`–`006`, `SOPHON-OOXML-001`–`006`, `SOPHON-VERIFY-001`–`010`, Markdown table in `$GITHUB_STEP_SUMMARY`)

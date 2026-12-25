@@ -3,7 +3,7 @@
   "name": "io.github.Sophon-LLC/sophon-mcp",
   "title": "Sophon MCP",
   "description": "Read-only MIT MCP: OOXML L0-L3 context, diff & quality gate, PDF/OOXML/Unicode audit & benchmarks.",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "repository": {
     "url": "https://github.com/Sophon-LLC/sophon-mcp",
     "source": "github"
@@ -12,11 +12,11 @@
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/Sophon-LLC/sophon-mcp/releases/download/v1.5.0/sophon-mcp.mcpb",
+      "identifier": "https://github.com/Sophon-LLC/sophon-mcp/releases/download/v1.6.0/sophon-mcp.mcpb",
       "transport": {
         "type": "stdio"
       },
-      "fileSha256": "3483b0d192c94047dfd363a30f4049ee9921d17f85b7e724f1e3d07901d4fd5c"
+      "fileSha256": "c8a85f6615b8bd07965a6a07f50ced00c2cb13afaa0d5ca7d054d7998028b735"
     }
   ]
 }

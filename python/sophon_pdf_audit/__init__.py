@@ -13,7 +13,7 @@ from .ooxml_context import extract_ooxml_context
 from .ooxml_diff import diff_ooxml_bytes
 from .ooxml_verify import verify_ooxml_bytes
 
-__version__ = "1.5.0"
+__version__ = "1.6.0"
 __all__ = [
     "__version__",
     "PdfRedactionLeakError",

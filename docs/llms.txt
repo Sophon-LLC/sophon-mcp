@@ -1,10 +1,12 @@
 # Sophon MCP (`io.github.Sophon-LLC/sophon-mcp`)
 
-> Zero-dependency MIT-licensed Model Context Protocol (MCP `2025-06-18`) server (`v1.4.0`) by Sophon LLC (`sophoninc.com`) for local offline PDF redaction & metadata auditing, OOXML (`.docx`/`.xlsx`/`.pptx`) security auditing, Progressive OOXML Context (`L0`–`L2`), Semantic OOXML Diff (`L3`), Deterministic OOXML Quality & Excel Formula-Graph Verification, invisible Unicode prompt-injection scanning, deterministic OOXML fidelity fixture lookups, and 17-benchmark voice-agent dataset queries.
+> Zero-dependency MIT-licensed Model Context Protocol (MCP `2025-06-18` + SEP-1865 MCP Apps) server (`v1.6.0`) by Sophon LLC (`sophoninc.com`) for local and stateless remote (`https://mcp.cueoffice.ai/mcp`) offline PDF redaction & metadata auditing, OOXML (`.docx`/`.xlsx`/`.pptx`) security auditing, Progressive OOXML Context (`L0`–`L2`), Semantic OOXML Diff (`L3`), Deterministic OOXML Quality & Excel Formula-Graph Verification, interactive Cue Office Inspector workbench (`ui://cue-office/inspector.html`), invisible Unicode prompt-injection scanning, deterministic OOXML fidelity fixture lookups, and 17-benchmark voice-agent dataset queries.
 
 ## Canonical Links
 
-- Live Zero-Upload Browser PDF Redaction Checker (15 locales): https://cueoffice.ai/tools/pdf-redaction-checker
+- Live Hosted Production Remote MCP (Stateless, Zero Persistence): https://mcp.cueoffice.ai/mcp (Status/Health: https://mcp.cueoffice.ai/ · Server Card: https://mcp.cueoffice.ai/.well-known/mcp/server-card.json)
+- Google Antigravity Partner Plugin (`v1.6.0`, `agy plugin validate --strict` 0 errors/0 warnings): https://github.com/Sophon-LLC/cue-office-antigravity
+- Live Zero-Upload Browser PDF & OOXML Checkers (15 locales): https://cueoffice.ai/tools/pdf-redaction-checker · https://cueoffice.ai/tools/ooxml-security-checker
 - Official MCP Registry: https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Sophon-LLC%2Fsophon-mcp/versions/latest
 - Documentation (Read the Docs): https://sophon-mcp.readthedocs.io/en/latest/
 - Source Repository (MIT): https://github.com/Sophon-LLC/sophon-mcp
@@ -22,7 +24,8 @@
 - `scan_invisible_unicode`: Offline scanner for zero-width characters, Bidi Trojan Source overrides, and invisible Unicode Tag payloads (`U+E0000..U+E007F`) with automatic ASCII Tag decoding.
 - `list_pdf_ooxml_fixtures`: Query and filter the 25 deterministic fixtures from the open MIT Office & PDF Local Fidelity Benchmark (`https://office-pdf-local-fidelity-benchmark.readthedocs.io/en/latest/`).
 - `search_voice_agent_benchmarks` / `get_voice_benchmark_by_id`: Search, filter, and retrieve records for the 17 open speech & voice-agent benchmarks tracked in Voice Agent Benchmark Landscape (`https://voice-agent-benchmark-landscape.readthedocs.io/en/latest/`, Zenodo DOI `10.5281/zenodo.25570051`).
-- MCP Resources: `sophon://catalog/voice-agent-benchmarks`, `sophon://catalog/pdf-ooxml-fixtures`, `sophon://guides/outbound-document-audit`. MCP Prompts: `audit-outbound-office-file`, `read-office-document-safely`, `diff-office-revisions-safely`, `verify-office-deliverable-before-delivery`, `compare-voice-agent-benchmarks`.
+- `open_cue_office_inspector`: Zero-argument entrypoint opening the interactive SEP-1865 + OpenAI Apps SDK Cue Office Inspector workbench (`ui://cue-office/inspector.html`, MIME `text/html;profile=mcp-app`) with 1-click live demos, local file dropzone + L3 Diff picker, L0-L2 drill-down, and live Unicode scanning.
+- MCP Resources: `sophon://catalog/voice-agent-benchmarks`, `sophon://catalog/pdf-ooxml-fixtures`, `sophon://guides/outbound-document-audit`, `ui://cue-office/inspector.html`. MCP Prompts: `audit-outbound-office-file`, `read-office-document-safely`, `diff-office-revisions-safely`, `verify-office-deliverable-before-delivery`, `compare-voice-agent-benchmarks`.
 
 ## Maintained by Sophon LLC
 

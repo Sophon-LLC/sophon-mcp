@@ -16,10 +16,10 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ENTRY = path.resolve(__dirname, '../src/index.mjs');
 const OOXML_CLI = path.resolve(__dirname, '../bin/audit-ooxml.mjs');
 
-test('initialize negotiates MCP protocolVersion and exposes 10 read-only tools, 4 resources (incl. SEP-1865 MCP App), and 5 prompts', () => {
+test('initialize negotiates MCP protocolVersion and exposes 10 read-only tools, 4 resources (incl. SEP-1865 + OpenAI Apps SDK MCP App), and 5 prompts', () => {
   const initDefault = handleJsonRpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
   assert.equal(initDefault.result.serverInfo.name, 'sophon-mcp');
-  assert.equal(initDefault.result.serverInfo.version, '1.5.0');
+  assert.equal(initDefault.result.serverInfo.version, '1.6.0');
   assert.equal(initDefault.result.protocolVersion, '2025-06-18');
   assert.ok(initDefault.result.capabilities.resources);
   assert.ok(initDefault.result.capabilities.prompts);
@@ -42,6 +42,10 @@ test('initialize negotiates MCP protocolVersion and exposes 10 read-only tools, 
   assert.equal(TOOLS.length, 10);
   const inspectorTool = list.result.tools.find((t) => t.name === 'open_cue_office_inspector');
   assert.equal(inspectorTool._meta.ui.resourceUri, 'ui://cue-office/inspector.html');
+  assert.equal(inspectorTool._meta['openai/outputTemplate'], 'ui://cue-office/inspector.html');
+  assert.equal(inspectorTool._meta['openai/widgetAccessible'], true);
+  assert.equal(typeof inspectorTool._meta['openai/toolInvocation/invoking'], 'string');
+  assert.equal(typeof inspectorTool._meta['openai/toolInvocation/invoked'], 'string');
   assert.equal(inspectorTool._meta['com.google.antigravity/ui'].entrypoints.length, 2);
 
   const openRes = handleJsonRpc({
@@ -51,11 +55,14 @@ test('initialize negotiates MCP protocolVersion and exposes 10 read-only tools, 
     params: { name: 'open_cue_office_inspector', arguments: {} },
   });
   assert.equal(openRes.result.structuredContent.view, 'cue_office_inspector_home');
-  assert.equal(openRes.result.structuredContent.version, '1.5.0');
+  assert.equal(openRes.result.structuredContent.version, '1.6.0');
 
   const resList = handleJsonRpc({ jsonrpc: '2.0', id: 201, method: 'resources/list' });
   assert.equal(resList.result.resources.length, 4);
   assert.equal(RESOURCES.length, 4);
+  const uiResource = resList.result.resources.find((r) => r.uri === 'ui://cue-office/inspector.html');
+  assert.deepEqual(uiResource._meta.ui.csp.connectDomains, []);
+  assert.deepEqual(uiResource._meta['openai/widgetCSP'].connect_domains, []);
   const appRead = handleJsonRpc({
     jsonrpc: '2.0',
     id: 2011,
@@ -65,6 +72,21 @@ test('initialize negotiates MCP protocolVersion and exposes 10 read-only tools, 
   assert.equal(appRead.result.contents[0].mimeType, 'text/html;profile=mcp-app');
   assert.ok(appRead.result.contents[0].text.includes('<!DOCTYPE html>'));
   assert.ok(!appRead.result.contents[0].text.includes('innerHTML'));
+  assert.ok(!/(?<!\.)\bFunction\b(?!\.prototype\b)/.test(appRead.result.contents[0].text));
+  assert.ok(appRead.result.contents[0].text.includes('Run Quality Demo'));
+
+  // QA-GATE-01 P1-1 regressions: strict JSON-RPC 2.0 validation, §4.1 notifications & non-string DoS safety
+  assert.equal(handleJsonRpc({ jsonrpc: '2.0', method: 'ping' }), null, 'Notification without id must return null');
+  assert.equal(handleJsonRpc({ jsonrpc: '2.0', method: 'custom/notify' }), null, 'Unknown notification without id must return null');
+  assert.equal(handleJsonRpc({ jsonrpc: '2.0', id: 7 }).error.code, -32600);
+  assert.equal(handleJsonRpc({ jsonrpc: '2.0', id: 8, method: 123 }).error.code, -32600);
+  assert.equal(handleJsonRpc({ jsonrpc: '2.0', id: { bad: true }, method: 'ping' }).error.code, -32600);
+  assert.equal(handleJsonRpc({ jsonrpc: '2.0', id: { bad: true }, method: 'ping' }).id, null);
+  assert.equal(handleJsonRpc({ jsonrpc: '2.0', id: 9, method: { toString: 1 } }).error.code, -32600);
+  assert.equal(handleJsonRpc({ jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'search_voice_agent_benchmarks', arguments: { query: 123 } } }).result.isError, true);
+  assert.equal(handleJsonRpc({ jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'get_voice_benchmark_by_id', arguments: { id: { toString: 1 } } } }).result.isError, true);
+  assert.equal(handleJsonRpc({ jsonrpc: '2.0', id: 12, method: 'tools/call', params: { name: 'audit_pdf_bytes_locally', arguments: { pdf_base64: { toString: 1 } } } }).result.isError, true);
+  assert.equal(handleJsonRpc({ jsonrpc: '2.0', id: 13, method: 'tools/call', params: { name: 'ping', arguments: ['not-an-object'] } }).error.code, -32602);
   const resRead = handleJsonRpc({
     jsonrpc: '2.0',
     id: 202,
@@ -500,9 +522,30 @@ test('Streamable HTTP transport serves /health, POST /mcp, and enforces P1-2 DNS
     assert.equal(badHostStatus, 403);
 
     const card = await fetch(`http://127.0.0.1:${port}/.well-known/mcp/server-card.json`).then((r) => r.json());
-    assert.equal(card.serverInfo.version, '1.5.0');
+    assert.equal(card.serverInfo.version, '1.6.0');
     assert.equal(card.transport.endpoint, `http://127.0.0.1:${port}/mcp`);
     assert.equal(card.tools.length, 10);
+
+    const headHealth = await fetch(`http://127.0.0.1:${port}/health`, { method: 'HEAD' });
+    assert.equal(headHealth.status, 200);
+
+    const delMcp = await fetch(`http://127.0.0.1:${port}/mcp`, { method: 'DELETE' });
+    assert.equal(delMcp.status, 405);
+    assert.equal(delMcp.headers.get('allow'), 'POST, OPTIONS');
+
+    const batchRes = await fetch(`http://127.0.0.1:${port}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify([
+        { jsonrpc: '2.0', method: 'notifications/initialized' },
+        { jsonrpc: '2.0', id: 21, method: 'ping' },
+      ]),
+    });
+    assert.equal(batchRes.status, 200);
+    const batchJson = await batchRes.json();
+    assert.equal(Array.isArray(batchJson), true);
+    assert.equal(batchJson.length, 1);
+    assert.equal(batchJson[0].id, 21);
 
     const r = await fetch(`http://127.0.0.1:${port}/mcp`, {
       method: 'POST',
