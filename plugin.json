@@ -1,19 +1,24 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "sophon-mcp",
-  "version": "1.0.10",
-  "description": "Read-only, zero-dependency Node.js MCP server and Agent Skill for offline PDF black-box redaction leak & metadata auditing, OOXML fidelity fixture lookups, and open voice-agent benchmarks.",
+  "version": "1.1.0",
+  "description": "Read-only, zero-dependency Node.js MCP server (MCP 2025-06-18) and Agent Skills for offline PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security & outbound leak auditing, invisible Unicode prompt-injection scanning, OOXML fidelity fixture lookups, and 17 open voice-agent benchmarks.",
   "author": {
     "name": "Sophon LLC",
     "email": "support@sophoninc.com",
     "url": "https://sophoninc.com"
   },
-  "homepage": "https://cueoffice.ai/tools/pdf-redaction-checker",
+  "homepage": "https://cueoffice.ai/docs/mcp",
   "repository": "https://github.com/Sophon-LLC/sophon-mcp",
   "license": "MIT",
   "keywords": [
     "pdf",
+    "ooxml",
+    "docx",
+    "xlsx",
+    "pptx",
     "redaction",
+    "unicode",
     "security",
     "privacy",
     "metadata",
@@ -26,21 +31,21 @@
     "com.openai": {
       "interface": {
         "displayName": "Sophon MCP",
-        "shortDescription": "Offline read-only PDF redaction leak & metadata auditor and open voice-agent benchmark lookup",
-        "longDescription": "Sophon MCP provides read-only, zero-dependency offline PDF redaction and metadata leak auditing alongside lookups into 25 OOXML/PDF fidelity fixtures and 17 source-audited open voice-agent benchmarks. Use it in Codex, Claude Code, or any MCP client before publishing, committing, or RAG-ingesting redacted PDFs.",
+        "shortDescription": "Offline read-only PDF, OOXML (DOCX/XLSX/PPTX) & Unicode security auditor + open voice-agent benchmarks",
+        "longDescription": "Sophon MCP provides read-only, zero-dependency offline PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) macro/DDE/beacon/tracked-change/hidden-content auditing, invisible Unicode prompt-injection scanning, 25 OOXML/PDF fidelity fixtures, and 17 source-audited open voice-agent benchmarks. Use it in Codex, Claude Code, or any MCP client before publishing, committing, or RAG-ingesting Office or PDF documents.",
         "developerName": "Sophon LLC",
         "category": "Security",
         "capabilities": [
           "Interactive",
           "Read"
         ],
-        "websiteURL": "https://cueoffice.ai/tools/pdf-redaction-checker",
+        "websiteURL": "https://cueoffice.ai/docs/mcp",
         "privacyPolicyURL": "https://github.com/Sophon-LLC/sophon-mcp/blob/main/SECURITY.md",
         "termsOfServiceURL": "https://github.com/Sophon-LLC/sophon-mcp/blob/main/LICENSE",
         "defaultPrompt": [
           "Audit this redacted PDF offline for hidden underlying text and metadata leaks",
-          "Look up open voice-agent benchmarks for latency and turn-taking evaluation",
-          "List the 25 synthetic OOXML and PDF fidelity diagnostic fixtures"
+          "Audit this DOCX/XLSX/PPTX file offline for tracked deletions, macros, external beacons, and hidden prompt injections",
+          "Scan this untrusted text for invisible Unicode Tag or Bidi Trojan Source payloads"
         ],
         "brandColor": "#0F172A",
         "screenshots": []

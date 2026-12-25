@@ -1,14 +1,30 @@
 import { Buffer } from 'node:buffer';
 import { auditPdfBuffer } from '../../../src/pdf-audit.mjs';
+import { auditOoxmlBuffer } from '../../../src/ooxml-audit.mjs';
+import { scanUnicodeText } from '../../../src/unicode-scan.mjs';
 import { BENCHMARKS, FIXTURES } from './catalog-data.mjs';
 
 export const SERVER_INFO = {
   name: 'sophon-mcp',
-  version: '1.0.10',
+  version: '1.1.0',
 };
 
-export const PROTOCOL_VERSION = '2025-03-26';
-const MAX_REQUEST_BYTES = 7 * 1024 * 1024; // 7 MiB ceiling for JSON wrapping <= 5 MiB base64 PDF
+export const SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26'];
+export const PROTOCOL_VERSION = '2025-06-18';
+const MAX_REQUEST_BYTES = 7 * 1024 * 1024; // 7 MiB ceiling for JSON wrapping <= 5 MiB base64 PDF/OOXML
+const MAX_EDGE_DECODED_BYTES = 5 * 1024 * 1024;
+const MAX_UNICODE_TEXT_BYTES = 2 * 1024 * 1024;
+
+const OUTBOUND_AUDIT_GUIDE_MD = `# Sophon Outbound Document & Agent Security Audit Playbook
+
+Run these stateless, zero-persistence checks before sharing Office/PDF documents externally or ingesting untrusted files into RAG pipelines:
+
+1. **PDF (\`.pdf\`)**: Call \`audit_pdf_bytes_locally\` with \`pdf_base64\` (optional \`canary\`).
+2. **OOXML (\`.docx\`, \`.xlsx\`, \`.pptx\`)**: Call \`audit_ooxml_locally\` with \`ooxml_base64\` (optional \`canary\`).
+3. **Text / prompts**: Call \`scan_invisible_unicode\` with \`text\` (optional \`include_cleaned: true\`).
+
+Docs: https://cueoffice.ai/docs/mcp · Zero-upload PDF Checker: https://cueoffice.ai/tools/pdf-redaction-checker
+`;
 
 export const TOOLS = [
   {
@@ -99,6 +115,92 @@ export const TOOLS = [
       required: ['pdf_base64'],
       additionalProperties: false,
     },
+  },
+  {
+    name: 'audit_ooxml_locally',
+    title: 'Audit OOXML (DOCX/XLSX/PPTX) Security & Leaks (Stateless)',
+    description:
+      'Inspect base64-encoded DOCX, XLSX, or PPTX bytes in memory (zero persistence, max 5 MiB) for macros, DDE/external formulas, external relationship beacons, XML DTD/XXE, Zip-Slip, duplicate ZIP shadowing, tracked deletions, vanished text, veryHidden sheets, comments, speaker notes, embedded files, residual metadata/customXml, formula errors, and invisible Unicode prompt injections.',
+    annotations: {
+      title: 'Audit OOXML (DOCX/XLSX/PPTX) Security & Leaks (Stateless)',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ooxml_base64: { type: 'string', description: 'Base64-encoded .docx/.xlsx/.pptx bytes (max 5 MiB).' },
+        canary: { type: 'string', description: 'Optional redacted text string to verify does not remain in OOXML XML.' },
+      },
+      required: ['ooxml_base64'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'scan_invisible_unicode',
+    title: 'Scan Invisible Unicode & Prompt Injections (Stateless)',
+    description:
+      'Inspect UTF-8 text in memory (zero persistence, max 2 MiB) for zero-width characters, Bidi Trojan Source overrides, and invisible Unicode Tag payloads with automatic ASCII Tag decoding.',
+    annotations: {
+      title: 'Scan Invisible Unicode & Prompt Injections (Stateless)',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', description: 'UTF-8 text string to inspect (max 2 MiB).' },
+        include_cleaned: { type: 'boolean', description: 'Include cleaned_text with invisible controls removed.' },
+      },
+      required: ['text'],
+      additionalProperties: false,
+    },
+  },
+];
+
+export const RESOURCES = [
+  {
+    uri: 'sophon://catalog/voice-agent-benchmarks',
+    name: 'voice-agent-benchmarks',
+    title: 'Voice-Agent Benchmark Landscape (17 Benchmarks)',
+    description: 'Complete MIT/CC0 source-audited catalog of 17 public voice-agent benchmarks.',
+    mimeType: 'application/json',
+  },
+  {
+    uri: 'sophon://catalog/pdf-ooxml-fixtures',
+    name: 'pdf-ooxml-fixtures',
+    title: 'PDF Redaction & OOXML Fidelity Fixtures (25 Fixtures)',
+    description: 'Complete MIT/CC0 catalog of 25 deterministic PDF redaction leak and OOXML fidelity fixtures.',
+    mimeType: 'application/json',
+  },
+  {
+    uri: 'sophon://guides/outbound-document-audit',
+    name: 'outbound-document-audit',
+    title: 'Outbound Office & PDF Security Audit Playbook',
+    description: 'Deterministic workflow for auditing PDF, DOCX, XLSX, PPTX, and untrusted text.',
+    mimeType: 'text/markdown',
+  },
+];
+
+export const PROMPTS = [
+  {
+    name: 'audit-outbound-office-file',
+    title: 'Audit Outbound Office or PDF Document',
+    description: 'Run a pre-share or pre-RAG security and privacy audit on a PDF, DOCX, XLSX, or PPTX file.',
+    arguments: [
+      { name: 'file_path', description: 'Path or filename of the .pdf, .docx, .xlsx, or .pptx document.', required: true },
+      { name: 'canary', description: 'Optional sensitive string to verify was purged.', required: false },
+    ],
+  },
+  {
+    name: 'compare-voice-agent-benchmarks',
+    title: 'Compare Open Voice-Agent Benchmarks',
+    description: 'Query and compare the 17 source-audited public voice-agent benchmarks.',
+    arguments: [{ name: 'focus', description: 'Evaluation focus.', required: false }],
   },
 ];
 
@@ -199,6 +301,9 @@ function handleToolCall(name, args = {}) {
     }
     try {
       const buf = Buffer.from(args.pdf_base64, 'base64');
+      if (buf.length > MAX_EDGE_DECODED_BYTES) {
+        return errTool(`Decoded PDF exceeds ${MAX_EDGE_DECODED_BYTES} byte edge limit.`);
+      }
       const report = auditPdfBuffer(buf, { canary: args.canary });
       return okTool(report);
     } catch (err) {
@@ -206,7 +311,117 @@ function handleToolCall(name, args = {}) {
     }
   }
 
+  if (name === 'audit_ooxml_locally') {
+    if (args.file_path) {
+      return errTool('file_path is disabled over remote HTTP transport for security; pass ooxml_base64 instead.');
+    }
+    if (!args.ooxml_base64 || typeof args.ooxml_base64 !== 'string') {
+      return errTool('Provide ooxml_base64 (base64-encoded .docx/.xlsx/.pptx bytes, max 5 MiB).');
+    }
+    try {
+      const buf = Buffer.from(args.ooxml_base64, 'base64');
+      if (buf.length > MAX_EDGE_DECODED_BYTES) {
+        return errTool(`Decoded OOXML payload exceeds ${MAX_EDGE_DECODED_BYTES} byte edge limit.`);
+      }
+      const report = auditOoxmlBuffer(buf, { canary: args.canary });
+      return okTool(report);
+    } catch (err) {
+      return errTool(String(err && err.message ? err.message : err));
+    }
+  }
+
+  if (name === 'scan_invisible_unicode') {
+    if (args.file_path) {
+      return errTool('file_path is disabled over remote HTTP transport for security; pass text instead.');
+    }
+    if (typeof args.text !== 'string') {
+      return errTool('Provide text (UTF-8 string, max 2 MiB).');
+    }
+    if (Buffer.byteLength(args.text, 'utf8') > MAX_UNICODE_TEXT_BYTES) {
+      return errTool('text exceeds 2 MiB scan limit.');
+    }
+    return okTool(scanUnicodeText(args.text, { include_cleaned: Boolean(args.include_cleaned) }));
+  }
+
   return errTool(`Unknown tool: ${name}`);
+}
+
+function handleResourceRead(uri) {
+  if (uri === 'sophon://catalog/voice-agent-benchmarks') {
+    return {
+      contents: [
+        {
+          uri,
+          mimeType: 'application/json',
+          text: JSON.stringify(
+            { zenodo_doi: 'https://doi.org/10.5281/zenodo.25570051', total_catalog_benchmarks: BENCHMARKS.length, benchmarks: BENCHMARKS },
+            null,
+            2
+          ),
+        },
+      ],
+    };
+  }
+  if (uri === 'sophon://catalog/pdf-ooxml-fixtures') {
+    return {
+      contents: [
+        {
+          uri,
+          mimeType: 'application/json',
+          text: JSON.stringify(
+            { repository: 'https://github.com/Sophon-LLC/office-pdf-local-fidelity-benchmark', total_corpus_fixtures: FIXTURES.length, fixtures: FIXTURES },
+            null,
+            2
+          ),
+        },
+      ],
+    };
+  }
+  if (uri === 'sophon://guides/outbound-document-audit') {
+    return { contents: [{ uri, mimeType: 'text/markdown', text: OUTBOUND_AUDIT_GUIDE_MD }] };
+  }
+  return null;
+}
+
+function handlePromptGet(name, args = {}) {
+  if (name === 'audit-outbound-office-file') {
+    const filePath = String(args.file_path || '').trim();
+    if (!filePath) return { error: 'Missing required prompt argument: file_path' };
+    const isPdf = filePath.toLowerCase().endsWith('.pdf');
+    const toolName = isPdf ? 'audit_pdf_bytes_locally' : 'audit_ooxml_locally';
+    return {
+      result: {
+        description: `Stateless outbound audit for ${filePath}`,
+        messages: [
+          {
+            role: 'user',
+            content: {
+              type: 'text',
+              text: `Call \`${toolName}\` with base64 bytes for "${filePath}"${args.canary ? ` and canary="${String(args.canary)}"` : ''}, then summarize risk_level, findings, and remediation.`,
+            },
+          },
+        ],
+      },
+    };
+  }
+  if (name === 'compare-voice-agent-benchmarks') {
+    const focus = String(args.focus || 'real-time spoken tool-use and meeting evaluation').trim();
+    return {
+      result: {
+        description: `Voice-agent benchmark comparison for: ${focus}`,
+        messages: [
+          {
+            role: 'user',
+            content: {
+              type: 'text',
+              text: `Use \`search_voice_agent_benchmarks\` and \`get_voice_benchmark_by_id\` to compare the 17 source-audited benchmarks for "${focus}".`,
+            },
+          },
+        ],
+      },
+    };
+  }
+  return { error: `Unknown prompt: ${name}` };
 }
 
 export function handleJsonRpc(msg) {
@@ -224,12 +439,18 @@ export function handleJsonRpc(msg) {
   }
 
   if (method === 'initialize') {
+    const requested = params && typeof params.protocolVersion === 'string' ? params.protocolVersion : '';
+    const negotiated = SUPPORTED_PROTOCOL_VERSIONS.includes(requested) ? requested : PROTOCOL_VERSION;
     return {
       jsonrpc: '2.0',
       id,
       result: {
-        protocolVersion: PROTOCOL_VERSION,
-        capabilities: { tools: { listChanged: false } },
+        protocolVersion: negotiated,
+        capabilities: {
+          tools: { listChanged: false },
+          resources: { subscribe: false, listChanged: false },
+          prompts: { listChanged: false },
+        },
         serverInfo: SERVER_INFO,
       },
     };
@@ -247,13 +468,37 @@ export function handleJsonRpc(msg) {
     const toolName = params && params.name;
     const toolArgs = (params && params.arguments) || {};
     if (!toolName || typeof toolName !== 'string') {
-      return {
-        jsonrpc: '2.0',
-        id,
-        error: { code: -32602, message: 'Missing required params.name' },
-      };
+      return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Missing required params.name' } };
     }
     return { jsonrpc: '2.0', id, result: handleToolCall(toolName, toolArgs) };
+  }
+
+  if (method === 'resources/list') {
+    return { jsonrpc: '2.0', id, result: { resources: RESOURCES } };
+  }
+
+  if (method === 'resources/read') {
+    const uri = params && params.uri;
+    if (!uri || typeof uri !== 'string') {
+      return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Missing required params.uri' } };
+    }
+    const res = handleResourceRead(uri);
+    if (!res) return { jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown resource URI: ${uri}` } };
+    return { jsonrpc: '2.0', id, result: res };
+  }
+
+  if (method === 'prompts/list') {
+    return { jsonrpc: '2.0', id, result: { prompts: PROMPTS } };
+  }
+
+  if (method === 'prompts/get') {
+    const promptName = params && params.name;
+    if (!promptName || typeof promptName !== 'string') {
+      return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Missing required params.name' } };
+    }
+    const res = handlePromptGet(promptName, (params && params.arguments) || {});
+    if (res.error) return { jsonrpc: '2.0', id, error: { code: -32602, message: res.error } };
+    return { jsonrpc: '2.0', id, result: res.result };
   }
 
   return {
@@ -314,11 +559,14 @@ export default {
         ok: true,
         server: SERVER_INFO,
         protocolVersion: PROTOCOL_VERSION,
+        supportedProtocolVersions: SUPPORTED_PROTOCOL_VERSIONS,
         transport: 'streamable-http',
         stateless: true,
         persistence: 'none',
         mcpEndpoint: `${url.origin}/mcp`,
         tools: TOOLS.map((t) => t.name),
+        resources: RESOURCES.map((r) => r.uri),
+        prompts: PROMPTS.map((p) => p.name),
       });
     }
 
@@ -333,7 +581,7 @@ export default {
           title: 'Sophon MCP',
           version: SERVER_INFO.version,
           description:
-            'Read-only, zero-persistence MIT MCP server for offline PDF redaction & metadata auditing, OOXML fidelity fixtures, and 17 source-audited voice-agent benchmarks.',
+            'Read-only, zero-persistence MIT MCP server for PDF redaction & metadata auditing, OOXML (.docx/.xlsx/.pptx) security & outbound leak auditing, invisible Unicode prompt-injection scanning, OOXML fidelity fixtures, and 17 source-audited voice-agent benchmarks.',
           documentationUrl: 'https://cueoffice.ai/docs/mcp',
         },
         transport: {
@@ -342,6 +590,8 @@ export default {
         },
         capabilities: {
           tools: { listChanged: false },
+          resources: { subscribe: false, listChanged: false },
+          prompts: { listChanged: false },
         },
         tools: TOOLS.map((t) => ({
           name: t.name,
@@ -350,15 +600,17 @@ export default {
           inputSchema: t.inputSchema,
           annotations: t.annotations,
         })),
+        resources: RESOURCES,
+        prompts: PROMPTS,
         repository: 'https://github.com/Sophon-LLC/sophon-mcp',
       });
     }
 
     if (request.method === 'GET' && pathname === '/.well-known/mcp.json') {
       return jsonResponse({
-        schemaVersion: '2025-03-26',
+        schemaVersion: PROTOCOL_VERSION,
         name: 'io.github.Sophon-LLC/sophon-mcp',
-        title: 'Sophon PDF Redaction Audit & Voice-Agent Benchmarks MCP',
+        title: 'Sophon PDF, OOXML & Unicode Security Audit + Voice-Agent Benchmarks MCP',
         version: SERVER_INFO.version,
         serverCard: `${url.origin}/.well-known/mcp/server-card.json`,
         endpoint: `${url.origin}/mcp`,
@@ -382,7 +634,7 @@ export default {
             id: null,
             error: { code: -32600, message: `Payload exceeds ${MAX_REQUEST_BYTES} byte limit` },
           },
-          413,
+          413
         );
       }
 
@@ -392,7 +644,7 @@ export default {
       } catch (_err) {
         return jsonResponse(
           { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error: invalid JSON' } },
-          400,
+          400
         );
       }
 
@@ -406,7 +658,7 @@ export default {
           method: payload && payload.method,
           tool: payload && payload.params && payload.params.name,
           isError: Boolean(response.error || (response.result && response.result.isError)),
-        }),
+        })
       );
       return jsonResponse(response, 200);
     }

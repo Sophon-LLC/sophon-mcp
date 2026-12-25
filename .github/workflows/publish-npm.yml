@@ -7,6 +7,7 @@ on:
 
 jobs:
   publish-npm:
+    if: ${{ github.event_name == 'workflow_dispatch' || vars.NPM_OIDC_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

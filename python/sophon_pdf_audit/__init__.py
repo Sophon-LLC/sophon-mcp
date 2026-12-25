@@ -1,4 +1,4 @@
-"""Sophon offline PDF redaction & metadata leak auditor (zero-dependency Python stdlib)."""
+"""Sophon offline PDF redaction & OOXML security/leak auditor (zero-dependency Python stdlib)."""
 
 from .core import (
     PdfRedactionLeakError,
@@ -8,8 +8,9 @@ from .core import (
     audit_pdf_file,
     filter_safe_pdfs,
 )
+from .ooxml import audit_ooxml_bytes
 
-__version__ = "1.0.10"
+__version__ = "1.1.0"
 __all__ = [
     "__version__",
     "PdfRedactionLeakError",
@@ -17,5 +18,6 @@ __all__ = [
     "assert_pdf_safe_for_rag",
     "audit_pdf_bytes_stdlib",
     "audit_pdf_file",
+    "audit_ooxml_bytes",
     "filter_safe_pdfs",
 ]

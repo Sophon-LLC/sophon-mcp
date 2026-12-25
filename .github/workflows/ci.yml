@@ -17,6 +17,7 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
       - run: npm test
+      - run: node --test examples/remote-mcp-worker/worker.test.mjs
   test-python:
     runs-on: ubuntu-latest
     steps:

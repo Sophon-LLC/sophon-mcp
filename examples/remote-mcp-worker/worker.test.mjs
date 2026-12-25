@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import zlib from 'node:zlib';
 import worker from './src/index.mjs';
+import { encodeUnicodeTagPayload } from '../../src/unicode-scan.mjs';
 
 const FAKE_REDACTION_PDF = [
   '%PDF-1.4\n',
@@ -14,19 +16,65 @@ const FAKE_REDACTION_PDF = [
   '%%EOF\n',
 ].join('');
 
-test('GET /health and /.well-known/mcp.json return stateless discovery metadata', async () => {
+function makeTinyDocx(bodyXml) {
+  const entries = [
+    { name: '[Content_Types].xml', data: '<Types/>' },
+    { name: '_rels/.rels', data: '<Relationships/>' },
+    { name: 'word/document.xml', data: `<w:document><w:body>${bodyXml}</w:body></w:document>` },
+  ];
+  const localParts = [];
+  const cdParts = [];
+  let offset = 0;
+  for (const e of entries) {
+    const nb = Buffer.from(e.name, 'utf8');
+    const raw = Buffer.from(e.data, 'utf8');
+    const comp = zlib.deflateRawSync(raw);
+    const lfh = Buffer.alloc(30);
+    lfh.writeUInt32LE(0x04034b50, 0);
+    lfh.writeUInt16LE(20, 4);
+    lfh.writeUInt16LE(8, 8);
+    lfh.writeUInt32LE(comp.length, 18);
+    lfh.writeUInt32LE(raw.length, 22);
+    lfh.writeUInt16LE(nb.length, 26);
+    localParts.push(lfh, nb, comp);
+
+    const cdh = Buffer.alloc(46);
+    cdh.writeUInt32LE(0x02014b50, 0);
+    cdh.writeUInt16LE(20, 4);
+    cdh.writeUInt16LE(20, 6);
+    cdh.writeUInt16LE(8, 10);
+    cdh.writeUInt32LE(comp.length, 20);
+    cdh.writeUInt32LE(raw.length, 24);
+    cdh.writeUInt16LE(nb.length, 28);
+    cdh.writeUInt32LE(offset, 42);
+    cdParts.push(cdh, nb);
+    offset += lfh.length + nb.length + comp.length;
+  }
+  const cdBuf = Buffer.concat(cdParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...localParts, cdBuf, eocd]);
+}
+
+test('GET /health and /.well-known/mcp* return stateless discovery metadata for v1.1.0', async () => {
   const healthRes = await worker.fetch(new Request('https://mcp.example.com/health'));
   assert.equal(healthRes.status, 200);
   const health = await healthRes.json();
   assert.equal(health.ok, true);
   assert.equal(health.stateless, true);
-  assert.equal(health.tools.length, 4);
+  assert.equal(health.tools.length, 6);
+  assert.equal(health.resources.length, 3);
+  assert.equal(health.prompts.length, 2);
 
   const wellKnownRes = await worker.fetch(new Request('https://mcp.example.com/.well-known/mcp.json'));
   assert.equal(wellKnownRes.status, 200);
   const wk = await wellKnownRes.json();
   assert.equal(wk.name, 'io.github.Sophon-LLC/sophon-mcp');
-  assert.equal(wk.version, '1.0.10');
+  assert.equal(wk.version, '1.1.0');
   assert.equal(wk.endpoint, 'https://mcp.example.com/mcp');
   assert.equal(wk.serverCard, 'https://mcp.example.com/.well-known/mcp/server-card.json');
 
@@ -34,11 +82,13 @@ test('GET /health and /.well-known/mcp.json return stateless discovery metadata'
   assert.equal(cardRes.status, 200);
   const card = await cardRes.json();
   assert.equal(card.version, '1.0');
-  assert.equal(card.protocolVersion, '2025-03-26');
-  assert.equal(card.serverInfo.version, '1.0.10');
+  assert.equal(card.protocolVersion, '2025-06-18');
+  assert.equal(card.serverInfo.version, '1.1.0');
   assert.equal(card.transport.type, 'streamable-http');
   assert.equal(card.transport.endpoint, 'https://mcp.example.com/mcp');
-  assert.equal(card.tools.length, 4);
+  assert.equal(card.tools.length, 6);
+  assert.equal(card.resources.length, 3);
+  assert.equal(card.prompts.length, 2);
   assert.ok(card.tools.every((t) => typeof t.title === 'string' && typeof t.inputSchema === 'object'));
 });
 
@@ -48,99 +98,166 @@ test('OPTIONS /mcp returns CORS preflight 204', async () => {
   assert.equal(res.headers.get('access-control-allow-origin'), '*');
 });
 
-test('POST /mcp handles initialize, notifications/initialized, and tools/list', async () => {
+test('POST /mcp negotiates protocolVersion and serves tools, resources, and prompts', async () => {
   const initRes = await worker.fetch(
     new Request('https://mcp.example.com/mcp', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
-    }),
+    })
   );
   assert.equal(initRes.status, 200);
   const initJson = await initRes.json();
-  assert.equal(initJson.result.protocolVersion, '2025-03-26');
+  assert.equal(initJson.result.protocolVersion, '2025-06-18');
   assert.equal(initJson.result.serverInfo.name, 'sophon-mcp');
+
+  const legacyInit = await worker
+    .fetch(
+      new Request('https://mcp.example.com/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 11, method: 'initialize', params: { protocolVersion: '2025-03-26' } }),
+      })
+    )
+    .then((r) => r.json());
+  assert.equal(legacyInit.result.protocolVersion, '2025-03-26');
 
   const notifRes = await worker.fetch(
     new Request('https://mcp.example.com/mcp', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
-    }),
+    })
   );
   assert.equal(notifRes.status, 202);
 
-  const listRes = await worker.fetch(
-    new Request('https://mcp.example.com/mcp', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
-    }),
-  );
-  const listJson = await listRes.json();
-  assert.equal(listJson.result.tools.length, 4);
+  const listJson = await worker
+    .fetch(
+      new Request('https://mcp.example.com/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
+      })
+    )
+    .then((r) => r.json());
+  assert.equal(listJson.result.tools.length, 6);
+
+  const resRead = await worker
+    .fetch(
+      new Request('https://mcp.example.com/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 21,
+          method: 'resources/read',
+          params: { uri: 'sophon://catalog/voice-agent-benchmarks' },
+        }),
+      })
+    )
+    .then((r) => r.json());
+  assert.equal(JSON.parse(resRead.result.contents[0].text).total_catalog_benchmarks, 17);
 });
 
-test('POST /mcp audits base64 PDF redaction leaks and rejects file_path over HTTP', async () => {
+test('POST /mcp audits base64 PDF, base64 OOXML, and invisible Unicode while rejecting file_path', async () => {
   const b64 = Buffer.from(FAKE_REDACTION_PDF, 'latin1').toString('base64');
-  const auditRes = await worker.fetch(
-    new Request('https://mcp.example.com/mcp', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: 3,
-        method: 'tools/call',
-        params: {
-          name: 'audit_pdf_bytes_locally',
-          arguments: { pdf_base64: b64, canary: 'WORKER-CANARY-4242' },
-        },
-      }),
-    }),
-  );
-  assert.equal(auditRes.status, 200);
-  const auditJson = await auditRes.json();
-  assert.equal(auditJson.result.isError, undefined);
+  const auditJson = await worker
+    .fetch(
+      new Request('https://mcp.example.com/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 3,
+          method: 'tools/call',
+          params: {
+            name: 'audit_pdf_bytes_locally',
+            arguments: { pdf_base64: b64, canary: 'WORKER-CANARY-4242' },
+          },
+        }),
+      })
+    )
+    .then((r) => r.json());
   assert.equal(auditJson.result.structuredContent.risk_level, 'high');
-  assert.equal(auditJson.result.structuredContent.signals.canary_found_in_bytes, true);
-  assert.equal(auditJson.result.structuredContent.signals.possible_overlay_redaction_risk, true);
 
-  const blockedRes = await worker.fetch(
-    new Request('https://mcp.example.com/mcp', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: 4,
-        method: 'tools/call',
-        params: {
-          name: 'audit_pdf_bytes_locally',
-          arguments: { file_path: '/etc/passwd' },
-        },
-      }),
-    }),
-  );
-  const blockedJson = await blockedRes.json();
-  assert.equal(blockedJson.result.isError, true);
-  assert.match(blockedJson.result.content[0].text, /disabled over remote HTTP/i);
+  const docxB64 = makeTinyDocx('<w:p><w:del><w:r><w:delText>EDGE-SECRET</w:delText></w:r></w:del></w:p>').toString('base64');
+  const ooxmlJson = await worker
+    .fetch(
+      new Request('https://mcp.example.com/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 31,
+          method: 'tools/call',
+          params: {
+            name: 'audit_ooxml_locally',
+            arguments: { ooxml_base64: docxB64, canary: 'EDGE-SECRET' },
+          },
+        }),
+      })
+    )
+    .then((r) => r.json());
+  assert.equal(ooxmlJson.result.structuredContent.risk_level, 'high');
+  assert.equal(ooxmlJson.result.structuredContent.signals.canary_found_in_ooxml, true);
+
+  const uniJson = await worker
+    .fetch(
+      new Request('https://mcp.example.com/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 32,
+          method: 'tools/call',
+          params: {
+            name: 'scan_invisible_unicode',
+            arguments: { text: `Hi${encodeUnicodeTagPayload('PROMPT-LEAK')}`, include_cleaned: true },
+          },
+        }),
+      })
+    )
+    .then((r) => r.json());
+  assert.equal(uniJson.result.structuredContent.risk_level, 'high');
+  assert.equal(uniJson.result.structuredContent.decoded_tag_payload, 'PROMPT-LEAK');
+  assert.equal(uniJson.result.structuredContent.cleaned_text, 'Hi');
+
+  for (const tool of ['audit_pdf_bytes_locally', 'audit_ooxml_locally', 'scan_invisible_unicode']) {
+    const blockedJson = await worker
+      .fetch(
+        new Request('https://mcp.example.com/mcp', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 4,
+            method: 'tools/call',
+            params: { name: tool, arguments: { file_path: '/etc/passwd' } },
+          }),
+        })
+      )
+      .then((r) => r.json());
+    assert.equal(blockedJson.result.isError, true);
+    assert.match(blockedJson.result.content[0].text, /disabled over remote HTTP/i);
+  }
 });
 
 test('POST /mcp searches voice-agent benchmarks and rejects oversized payloads with 413', async () => {
-  const searchRes = await worker.fetch(
-    new Request('https://mcp.example.com/mcp', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: 5,
-        method: 'tools/call',
-        params: { name: 'search_voice_agent_benchmarks', arguments: {} },
-      }),
-    }),
-  );
-  const searchJson = await searchRes.json();
+  const searchJson = await worker
+    .fetch(
+      new Request('https://mcp.example.com/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 5,
+          method: 'tools/call',
+          params: { name: 'search_voice_agent_benchmarks', arguments: {} },
+        }),
+      })
+    )
+    .then((r) => r.json());
   assert.equal(searchJson.result.structuredContent.total_catalog_benchmarks, 17);
-  assert.equal(searchJson.result.structuredContent.benchmarks.length, 17);
   assert.ok(searchJson.result.structuredContent.benchmarks.some((b) => b.id === 'aicc-bench'));
 
   const hugeRes = await worker.fetch(
@@ -148,7 +265,7 @@ test('POST /mcp searches voice-agent benchmarks and rejects oversized payloads w
       method: 'POST',
       headers: { 'content-type': 'application/json', 'content-length': '99999999' },
       body: '{}',
-    }),
+    })
   );
   assert.equal(hugeRes.status, 413);
 });

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import http from 'node:http';
 import readline from 'node:readline';
-import { handleJsonRpc, SERVER_INFO, TOOLS } from './server.mjs';
+import { handleJsonRpc, PROTOCOL_VERSION, PROMPTS, RESOURCES, SERVER_INFO, TOOLS } from './server.mjs';
 
 const args = process.argv.slice(2);
 const useHttp = args.includes('--http');
@@ -14,7 +14,7 @@ if (useHttp) {
     const urlPath = (req.url || '/').split('?')[0];
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept, Mcp-Session-Id');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept, Mcp-Session-Id, Mcp-Protocol-Version');
 
     if (req.method === 'OPTIONS') {
       res.writeHead(204);
@@ -24,7 +24,48 @@ if (useHttp) {
 
     if (req.method === 'GET' && urlPath === '/health') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ status: 'ok', server: SERVER_INFO, tools: TOOLS.map((t) => t.name) }));
+      res.end(
+        JSON.stringify({
+          status: 'ok',
+          protocolVersion: PROTOCOL_VERSION,
+          server: SERVER_INFO,
+          tools: TOOLS.map((t) => t.name),
+          resources: RESOURCES.map((r) => r.uri),
+          prompts: PROMPTS.map((p) => p.name),
+        })
+      );
+      return;
+    }
+
+    if (req.method === 'GET' && urlPath === '/.well-known/mcp/server-card.json') {
+      const origin = `http://${req.headers.host || `${host}:${port}`}`;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          version: '1.0',
+          protocolVersion: PROTOCOL_VERSION,
+          name: 'io.github.Sophon-LLC/sophon-mcp',
+          title: 'Sophon MCP',
+          serverInfo: {
+            name: 'io.github.Sophon-LLC/sophon-mcp',
+            title: 'Sophon MCP',
+            version: SERVER_INFO.version,
+            description:
+              'Zero-dependency MIT MCP server for local PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security & outbound leak auditing, invisible Unicode prompt-injection scanning, and 17 voice-agent benchmarks.',
+            documentationUrl: 'https://cueoffice.ai/docs/mcp',
+          },
+          transport: { type: 'streamable-http', endpoint: `${origin}/mcp` },
+          capabilities: {
+            tools: { listChanged: false },
+            resources: { subscribe: false, listChanged: false },
+            prompts: { listChanged: false },
+          },
+          tools: TOOLS,
+          resources: RESOURCES,
+          prompts: PROMPTS,
+          repository: 'https://github.com/Sophon-LLC/sophon-mcp',
+        })
+      );
       return;
     }
 

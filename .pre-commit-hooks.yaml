@@ -4,3 +4,10 @@
   entry: sophon-pdf-audit --fail-on high
   language: node
   types: [pdf]
+
+- id: sophon-ooxml-leak-audit
+  name: Sophon OOXML (DOCX/XLSX/PPTX) Security & Leak Audit
+  description: Offline zero-dependency check for macros, DDE/external formulas, external beacons, XXE, Zip-Slip, tracked deletions, vanished text, veryHidden sheets, and invisible Unicode prompt injections.
+  entry: sophon-ooxml-audit --fail-on high
+  language: node
+  files: \.(docx|xlsx|pptx|docm|xlsm|pptm)$
