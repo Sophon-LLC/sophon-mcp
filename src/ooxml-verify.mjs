@@ -1,5 +1,5 @@
 /**
- * Zero-dependency Deterministic OOXML Quality & Financial-Model Formula-Graph Verifier (v1.4.0)
+ * Zero-dependency Deterministic OOXML Quality & Financial-Model Formula-Graph Verifier (v1.5.0)
  *
  * Offline post-validator for AI coding/office agents & CI pipelines across .xlsx, .docx, and .pptx:
  *   - XLSX Financial-Model & Formula-Graph Invariants:
@@ -115,12 +115,36 @@ export const SARIF_VERIFY_RULES = [
     shortDescription: { text: 'Unaccepted tracked changes, comments, hidden slides, or speaker notes present before delivery' },
     defaultConfiguration: { level: 'warning' },
   },
+  {
+    id: 'SOPHON-VERIFY-011',
+    name: 'BrokenDefinedNameOrExternalWorkbookLink',
+    shortDescription: { text: 'Excel <definedName> contains #REF!/dangling worksheet target, or workbook links to external workbooks' },
+    defaultConfiguration: { level: 'error' },
+  },
+  {
+    id: 'SOPHON-VERIFY-012',
+    name: 'BrokenFieldCrossReferenceOrDuplicateDefinedTerm',
+    shortDescription: { text: 'DOCX REF/PAGEREF field targets a missing bookmark or defines the same quoted term multiple times' },
+    defaultConfiguration: { level: 'error' },
+  },
+  {
+    id: 'SOPHON-VERIFY-013',
+    name: 'PresentationAccessibilityOrMicroTextIssue',
+    shortDescription: { text: 'PPTX image missing WCAG alt-text (descr) or slide contains unreadable micro-text (<10pt)' },
+    defaultConfiguration: { level: 'warning' },
+  },
+  {
+    id: 'SOPHON-VERIFY-014',
+    name: 'PresentationBrandFontDriftOrBrokenSlideLink',
+    shortDescription: { text: 'PPTX exceeds 3 explicit font families or contains a broken internal slide-jump hyperlink' },
+    defaultConfiguration: { level: 'warning' },
+  },
 ];
 
 const FORMULA_ERR_RE = /^#(?:REF!|DIV\/0!|VALUE!|NAME\?|N\/A|NUM!|NULL!)$/;
 const VOLATILE_FUNC_RE = /(INDIRECT|OFFSET|NOW|TODAY|RAND|RANDBETWEEN|INFO|CELL)\s*\(/gi;
 const PLACEHOLDER_RE =
-  /(\{\{[^{}\r\n]{1,80}\}\}|\[\s*(?:TBD|TODO|FIXME|INSERT(?:\s+[^\]\r\n]{1,60})?|PLACEHOLDER(?:\s*[:\-]?\s*[^\]\r\n]{0,40})?)\s*\]|<<[^<>\r\n]{1,60}>>|(?<![A-Za-z0-9_])Lorem\s+ipsum(?![A-Za-z0-9_]))/gi;
+  /(\{\{[^{}\r\n]{1,80}\}\}|\[\s*(?:TBD|TODO|FIXME|INSERT(?:\s+[^\s\]\r\n](?:[^\]\r\n]{0,58}[^\s\]\r\n])?)?|PLACEHOLDER(?:\s*[:\-](?:\s*[^\s\]\r\n](?:[^\]\r\n]{0,38}[^\s\]\r\n])?)?|\s+[^\s:\-\]\r\n](?:[^\]\r\n]{0,38}[^\s\]\r\n])?)?)\s*\]|<<[^<>\r\n]{1,60}>>|(?<![A-Za-z0-9_])Lorem\s+ipsum(?![A-Za-z0-9_]))/gi;
 const PPTX_DEFAULT_PLACEHOLDER_RE = /(?<![A-Za-z0-9_])Click\s+to\s+add\s+(?:title|subtitle|text)(?![A-Za-z0-9_])/gi;
 const NUMERIC_LITERAL_RE = /^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/;
 
@@ -722,7 +746,9 @@ function parseXlsxForVerify(partMap, stripInvisible, includeHidden = false) {
       scanXmlLinear(wsXml, {
         onOpen(local, attrs, selfClosing) {
           if (local === 'row') {
-            curRowNum = Number(attrs.r) || curRowNum + 1;
+            const rRaw = String(attrs.r || '').trim();
+            const rNum = /^[0-9]+$/.test(rRaw) ? Number(rRaw) : 0;
+            curRowNum = rNum > 0 ? rNum : curRowNum + 1;
             curRowCellIdx = 0;
           } else if (local === 'c' && parsedCellTotal < MAX_XLSX_CELLS_VERIFY) {
             curRowCellIdx += 1;
@@ -863,6 +889,782 @@ function parseXlsxForVerify(partMap, stripInvisible, includeHidden = false) {
     sheets.push({ ...def, cells });
   }
   return { sheets, fullCalcOnLoad };
+}
+
+function safePercentDecode(str) {
+  try {
+    return decodeURIComponent(str);
+  } catch {
+    return String(str).replace(/%([0-9a-fA-F]{2})/g, (m, hex) => {
+      const code = parseInt(hex, 16);
+      return code >= 0x20 && code <= 0x7e ? String.fromCharCode(code) : m;
+    });
+  }
+}
+
+function redactExternalWorkbookHint(rawTarget) {
+  let s = String(rawTarget || '').replace(/[\x00-\x1f\x7f]/g, '').trim();
+  if (!s) return '[external-workbook]';
+  s = s.split(/[?#]/, 1)[0].trim();
+  if (!s) return '[external-workbook]';
+
+  if (/^(?:\\\\|\/\/)/.test(s)) {
+    const normUnc = safePercentDecode(s.replace(/\\/g, '/')).replace(/\\/g, '/');
+    const parts = normUnc.split('/').filter(Boolean);
+    if (parts.length >= 3) {
+      return `UNC://.../${sliceCodepoints(parts[parts.length - 1], 48)}`;
+    }
+    return 'UNC://[redacted]';
+  }
+
+  const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):(.*)$/.exec(s);
+  if (schemeMatch) {
+    const scheme = schemeMatch[1].toLowerCase();
+    const restRaw = schemeMatch[2].replace(/\\/g, '/');
+    if (scheme === 'http' || scheme === 'https') {
+      if (!restRaw.startsWith('//')) return `${scheme}://[redacted]`;
+      const afterSlashes = restRaw.slice(2);
+      const slashIdx = afterSlashes.indexOf('/');
+      const rawAuth = slashIdx === -1 ? afterSlashes : afterSlashes.slice(0, slashIdx);
+      const rawPath = slashIdx === -1 ? '' : afterSlashes.slice(slashIdx + 1);
+      const atIdx = rawAuth.lastIndexOf('@');
+      const hostPort = atIdx === -1 ? rawAuth : rawAuth.slice(atIdx + 1);
+      let host = hostPort;
+      if (hostPort.startsWith('[')) {
+        const closeB = hostPort.indexOf(']');
+        host = closeB === -1 ? '' : hostPort.slice(0, closeB + 1).toLowerCase();
+      } else {
+        const colonIdx = hostPort.indexOf(':');
+        host = (colonIdx === -1 ? hostPort : hostPort.slice(0, colonIdx)).toLowerCase();
+      }
+      if (!host) return `${scheme}://[redacted]`;
+      const segs = safePercentDecode(rawPath).replace(/\\/g, '/').split('/').filter(Boolean);
+      const base = segs.length > 0 ? segs[segs.length - 1] : '';
+      return `${scheme}://${sliceCodepoints(host, 64)}${base ? `/.../${sliceCodepoints(base, 48)}` : ''}`;
+    }
+    if (scheme === 'file') {
+      const decodedRest = safePercentDecode(restRaw).replace(/\\/g, '/');
+      const leadSlashes = (/^\/+/.exec(decodedRest) || [''])[0].length;
+      let segs = decodedRest.split('/').filter(Boolean);
+      if (leadSlashes === 2 || leadSlashes >= 4) {
+        if (segs.length === 0) return 'UNC://[redacted]';
+        if (segs[0].toLowerCase() === 'localhost') {
+          segs = segs.slice(1);
+        } else {
+          const tail = segs.length >= 3 ? segs[segs.length - 1] : '';
+          if (tail && !tail.includes('@')) {
+            return `UNC://.../${sliceCodepoints(tail, 48)}`;
+          }
+          return 'UNC://[redacted]';
+        }
+      }
+      const base = segs.length > 0 ? segs[segs.length - 1] : '';
+      if (!base || /^[A-Za-z]:$/.test(base) || base.includes('@')) return '[external-workbook]';
+      return sliceCodepoints(base, 64);
+    }
+    if (scheme.length === 1) {
+      const segs = safePercentDecode(s.replace(/\\/g, '/')).replace(/\\/g, '/').split('/').filter(Boolean);
+      const base = segs.length > 0 ? segs[segs.length - 1] : '';
+      if (!base || /^[A-Za-z]:$/.test(base) || base.includes('@')) return '[external-workbook]';
+      return sliceCodepoints(base, 64);
+    }
+    if (restRaw.startsWith('//')) {
+      const afterSlashes = restRaw.slice(2);
+      const slashIdx = afterSlashes.indexOf('/');
+      if (slashIdx === -1) return `${scheme}://[redacted]`;
+      const segs = safePercentDecode(afterSlashes.slice(slashIdx + 1)).replace(/\\/g, '/').split('/').filter(Boolean);
+      const base = segs.length > 0 ? segs[segs.length - 1] : '';
+      return base && !base.includes('@') ? `${scheme}://.../${sliceCodepoints(base, 48)}` : `${scheme}://[redacted]`;
+    }
+    return `${scheme}://[redacted]`;
+  }
+
+  const segs = safePercentDecode(s.replace(/\\/g, '/')).replace(/\\/g, '/').split('/').filter(Boolean);
+  const base = segs.length > 0 ? segs[segs.length - 1] : '';
+  return base ? sliceCodepoints(base, 64) : '[external-workbook]';
+}
+
+export function collectExternalWorkbookLinks(partMap, stripInvisible = true) {
+  const linkParts = [...partMap.keys()]
+    .filter((p) => /^xl\/externallinks\/externallink\d+\.xml$/i.test(p))
+    .sort(compareCodepoints);
+  const links = [];
+  for (const part of linkParts.slice(0, 50)) {
+    const slash = part.lastIndexOf('/');
+    const relsPath = `${part.slice(0, slash)}/_rels/${part.slice(slash + 1)}.rels`;
+    const relsXml = getCleanXml(partMap, relsPath);
+    let preferredTarget = '';
+    let fallbackTarget = '';
+    if (relsXml) {
+      scanXmlLinear(relsXml, {
+        onOpen(local, attrs) {
+          if (local.toLowerCase() === 'relationship') {
+            const rawTarget = String(attrs.Target || attrs.target || '').trim();
+            if (!rawTarget) return;
+            const rtype = String(attrs.Type || attrs.type || '').toLowerCase();
+            if (!preferredTarget && rtype.includes('externallinkpath')) {
+              preferredTarget = rawTarget;
+            } else if (!fallbackTarget) {
+              fallbackTarget = rawTarget;
+            }
+          }
+        },
+      });
+    }
+    const chosen = preferredTarget || fallbackTarget;
+    const hint = chosen
+      ? sanitizeText(redactExternalWorkbookHint(chosen), stripInvisible)
+      : '[external-workbook]';
+    links.push({ part, target_hint: hint });
+  }
+  return links;
+}
+
+export function parseWorkbookDefinedNames(partMap, sheets, stripInvisible, includeHidden = false) {
+  const wbXml = getCleanXml(partMap, 'xl/workbook.xml');
+  if (!wbXml) return { definedNames: [], hiddenSkipped: 0 };
+
+  const allSheetNamesLower = new Map(sheets.map((s) => [s.name.toLowerCase(), s]));
+  const rawNames = [];
+  let cur = null;
+
+  scanXmlLinear(wbXml, {
+    onOpen(local, attrs, selfClosing) {
+      if (local === 'definedName') {
+        const name = sliceCodepoints(sanitizeText(attrs.name || '', stripInvisible).trim(), 120);
+        const hidden = attrs.hidden !== undefined && isAttrTruthy(attrs.hidden);
+        const localSheetId =
+          attrs.localSheetId !== undefined && /^\d+$/.test(String(attrs.localSheetId).trim())
+            ? Number(attrs.localSheetId)
+            : null;
+        if (name) {
+          cur = { name, hidden, localSheetId, chunks: [] };
+          if (selfClosing) {
+            rawNames.push(cur);
+            cur = null;
+          }
+        }
+      }
+    },
+    onText(raw) {
+      if (cur) cur.chunks.push(decodeXmlEntities(raw));
+    },
+    onClose(local) {
+      if (local === 'definedName' && cur) {
+        rawNames.push(cur);
+        cur = null;
+      }
+    },
+  });
+
+  const definedNames = [];
+  let hiddenSkipped = 0;
+
+  for (const dn of rawNames.slice(0, 500)) {
+    const formula = sanitizeText(dn.chunks.join('').trim(), stripInvisible).replace(/^=+/, '').trim();
+    const scopeSheet =
+      dn.localSheetId !== null && dn.localSheetId >= 0 && dn.localSheetId < sheets.length
+        ? sheets[dn.localSheetId]
+        : null;
+    const scope = scopeSheet ? scopeSheet.name : 'workbook';
+    const scrubbed = stripFormulaStringLiterals(formula);
+    const hasRefErr = /#REF!/i.test(scrubbed);
+    const isExternal = /\[[^\]]+\]/.test(scrubbed);
+    const refs = extractFormulaRefs(formula, scopeSheet ? scopeSheet.name : (sheets[0] ? sheets[0].name : 'Sheet1'));
+
+    let referencesHiddenSheet = false;
+    const missingSheets = [];
+    const resolvedRefs = [];
+
+    for (const r of refs) {
+      const targetSheets = [];
+      if (r.endSheet !== undefined && r.endSheet !== null) {
+        const s1 = allSheetNamesLower.get(r.sheet.toLowerCase());
+        const s2 = allSheetNamesLower.get(r.endSheet.toLowerCase());
+        if (!s1) missingSheets.push(r.sheet);
+        if (!s2) missingSheets.push(r.endSheet);
+        if (s1 && s2) {
+          const lo = Math.min(s1.index, s2.index);
+          const hi = Math.max(s1.index, s2.index);
+          for (let si = lo; si <= hi; si += 1) {
+            const tab = sheets[si];
+            if (tab.state !== 'visible') referencesHiddenSheet = true;
+            if (includeHidden || tab.state === 'visible') targetSheets.push(tab.name);
+          }
+        }
+      } else if (r.explicitSheet) {
+        const tab = allSheetNamesLower.get(r.sheet.toLowerCase());
+        if (!tab) {
+          missingSheets.push(r.sheet);
+        } else {
+          if (tab.state !== 'visible') referencesHiddenSheet = true;
+          if (includeHidden || tab.state === 'visible') targetSheets.push(tab.name);
+        }
+      } else if (scopeSheet) {
+        if (scopeSheet.state !== 'visible') referencesHiddenSheet = true;
+        if (includeHidden || scopeSheet.state === 'visible') targetSheets.push(scopeSheet.name);
+      }
+
+      for (const sh of targetSheets) {
+        const c1 = colNumToLetters(r.c1);
+        const c2 = colNumToLetters(r.c2);
+        if (!c1 || !c2) continue;
+        const rangeStr = r.r1 === r.r2 && r.c1 === r.c2 ? `${sh}!${c1}${r.r1}` : `${sh}!${c1}${r.r1}:${c2}${r.r2}`;
+        resolvedRefs.push({ sheet: sh, r1: r.r1, r2: r.r2, c1: r.c1, c2: r.c2, label: rangeStr });
+      }
+    }
+
+    const fenced = dn.hidden || Boolean(scopeSheet && scopeSheet.state !== 'visible') || referencesHiddenSheet;
+    if (!includeHidden && fenced) {
+      hiddenSkipped += 1;
+      definedNames.push({
+        name: dn.name,
+        scope,
+        hidden_fenced: true,
+        is_builtin: dn.name.startsWith('_xlnm.'),
+      });
+      continue;
+    }
+
+    let status = 'ok';
+    if (hasRefErr) status = 'broken_ref';
+    else if (missingSheets.length > 0) status = 'dangling_sheet';
+    else if (isExternal) status = 'external';
+
+    definedNames.push({
+      name: dn.name,
+      scope,
+      hidden_fenced: false,
+      is_builtin: dn.name.startsWith('_xlnm.'),
+      formula: formula ? `=${formula}` : '',
+      status,
+      missing_sheets: [...new Set(missingSheets)],
+      resolved_refs: resolvedRefs.slice(0, 20),
+    });
+  }
+
+  return { definedNames, hiddenSkipped };
+}
+
+export function extractFormulaIdentifierTokens(formula) {
+  const s = stripFormulaStringLiterals(String(formula || ''));
+  const len = s.length;
+  const tokens = [];
+  const seen = new Set();
+  const lastCloseBracket = s.lastIndexOf(']');
+  let i = 0;
+
+  while (i < len) {
+    const ch = s[i];
+    if (ch === '[') {
+      if (i < lastCloseBracket) {
+        const closeIdx = s.indexOf(']', i + 1);
+        if (closeIdx !== -1) {
+          i = closeIdx + 1;
+          continue;
+        }
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === "'") {
+      const q = parseQuotedSheetAt(s, i);
+      i = q.endPos;
+      continue;
+    }
+    const prev = charBefore(s, i);
+    if (!isFormulaIdentChar(prev) && prev !== '!' && prev !== '.') {
+      const firstCh = charAtCp(s, i);
+      if (firstCh && /^[\p{L}_]$/u.test(firstCh)) {
+        const span = parseUnquotedSheetSpanAt(s, i);
+        if (span) {
+          const nxt = charAtCp(s, span.endPos);
+          if (nxt !== '(' && nxt !== '!' && nxt !== ':') {
+            const rawTok = span.text;
+            const upper = rawTok.toUpperCase();
+            if (upper !== 'TRUE' && upper !== 'FALSE' && !parseA1At(rawTok, 0)) {
+              const key = rawTok.toLowerCase();
+              if (!seen.has(key)) {
+                seen.add(key);
+                tokens.push(rawTok);
+              }
+            }
+          }
+          i = span.endPos;
+          continue;
+        }
+      }
+    }
+    i += s.codePointAt(i) > 0xffff ? 2 : 1;
+  }
+  return tokens;
+}
+
+const DOCX_PAREN_DEF_RE =
+  /\((?:(?:the|a|an|each,?\s+(?:a|an)|collectively,?(?:\s+the)?)\s+)?(?:"|\u201c)([A-Z][A-Za-z0-9 -]{1,48})(?:"|\u201d)\)/g;
+const DOCX_INLINE_DEF_RE =
+  /(?:"|\u201c)([A-Z][A-Za-z0-9 -]{1,48})(?:"|\u201d)\s+(?:shall\s+mean|means|is\s+defined\s+as|refers\s+to)\b/g;
+
+function normalizeDefinedTermCandidate(raw) {
+  const t = String(raw || '').trim();
+  if (t.length < 2 || t.length > 48) return '';
+  if (t.includes('  ')) return '';
+  if (/^[0-9\s-]+$/.test(t)) return '';
+  const words = t.split(/\s+/);
+  if (words.length > 6) return '';
+  return t;
+}
+
+function tokenizeFieldInstr(instr) {
+  const s = String(instr || '').trim();
+  const toks = [];
+  let i = 0;
+  const len = s.length;
+  while (i < len && toks.length < 12) {
+    while (i < len && /\s/.test(s[i])) i += 1;
+    if (i >= len) break;
+    if (s[i] === '"') {
+      let j = i + 1;
+      while (j < len && s[j] !== '"') j += 1;
+      toks.push(s.slice(i + 1, j));
+      i = j < len ? j + 1 : len;
+    } else {
+      let j = i;
+      while (j < len && !/\s/.test(s[j])) j += 1;
+      toks.push(s.slice(i, j));
+      i = j;
+    }
+  }
+  return toks;
+}
+
+function parseRefFieldInstr(instr) {
+  const toks = tokenizeFieldInstr(instr);
+  if (toks.length < 2) return null;
+  const kind = toks[0].toUpperCase();
+  if (kind !== 'REF' && kind !== 'PAGEREF') return null;
+  for (let i = 1; i < toks.length; i += 1) {
+    const tk = toks[i].trim();
+    if (!tk || tk.startsWith('\\')) continue;
+    return { kind, target: tk };
+  }
+  return null;
+}
+
+export function extractDocxRefsAndTerms(partMap, doc, { stripInvisible, includeHidden }) {
+  const bookmarks = new Set();
+  const hyperlinkAnchors = [];
+  const fieldRefs = [];
+
+  const docXml = getCleanXml(partMap, 'word/document.xml');
+  if (docXml) {
+    let delDepth = 0;
+    let inRun = false;
+    let inRPr = false;
+    let runHidden = false;
+    let inInstrText = false;
+    const hlStack = [];
+    const simpleFldStack = [];
+    const fldStack = [];
+
+    scanXmlLinear(docXml, {
+      onOpen(local, attrs, selfClosing) {
+        if ((local === 'del' || local === 'moveFrom') && !selfClosing) {
+          delDepth += 1;
+          if (hlStack.length > 0) hlStack[hlStack.length - 1].hadAnyRunOrDel = true;
+          if (simpleFldStack.length > 0) simpleFldStack[simpleFldStack.length - 1].hadAnyRunOrDel = true;
+        } else if (local === 'bookmarkStart') {
+          if (includeHidden || delDepth === 0) {
+            const nm = sanitizeText(String(attrs['w:name'] || attrs.name || ''), stripInvisible).trim();
+            if (nm) bookmarks.add(nm);
+          }
+        } else if (local === 'hyperlink') {
+          const anc = sanitizeText(String(attrs['w:anchor'] || attrs.anchor || ''), stripInvisible).trim();
+          const entry = {
+            anchor: anc,
+            inDeleted: delDepth > 0,
+            hadAnyRunOrDel: false,
+            visibleRunCount: 0,
+          };
+          if (selfClosing) {
+            if (anc && anc.toLowerCase() !== '_top' && (includeHidden || !entry.inDeleted)) {
+              hyperlinkAnchors.push(anc);
+            }
+          } else {
+            hlStack.push(entry);
+          }
+        } else if (local === 'fldSimple') {
+          const instr = String(attrs['w:instr'] || attrs.instr || '');
+          const parsedRaw = parseRefFieldInstr(instr);
+          const cleanTarget = parsedRaw ? sanitizeText(parsedRaw.target, stripInvisible).trim() : '';
+          const parsed = parsedRaw && cleanTarget && cleanTarget.toLowerCase() !== '_top'
+            ? { kind: parsedRaw.kind, target: cleanTarget }
+            : null;
+          const entry = {
+            parsed,
+            inDeleted: delDepth > 0,
+            hadAnyRunOrDel: false,
+            visibleRunCount: 0,
+          };
+          if (selfClosing) {
+            if (parsed && (includeHidden || !entry.inDeleted)) {
+              fieldRefs.push(parsed);
+            }
+          } else {
+            simpleFldStack.push(entry);
+          }
+        } else if (local === 'r') {
+          inRun = !selfClosing;
+          runHidden = false;
+          if (hlStack.length > 0) {
+            const cur = hlStack[hlStack.length - 1];
+            cur.hadAnyRunOrDel = true;
+            if (selfClosing && delDepth === 0) cur.visibleRunCount += 1;
+          }
+          if (simpleFldStack.length > 0) {
+            const cur = simpleFldStack[simpleFldStack.length - 1];
+            cur.hadAnyRunOrDel = true;
+            if (selfClosing && delDepth === 0) cur.visibleRunCount += 1;
+          }
+        } else if (inRun && local === 'rPr' && !selfClosing) {
+          inRPr = true;
+        } else if (inRPr && (local === 'vanish' || local === 'webHidden')) {
+          const val = attrs['w:val'] !== undefined ? attrs['w:val'] : attrs.val;
+          if (isAttrTruthy(val)) runHidden = true;
+        } else if (local === 'fldChar') {
+          const ftype = String(attrs['w:fldCharType'] || attrs.fldCharType || '').trim().toLowerCase();
+          if (ftype === 'begin' && fldStack.length < 16) {
+            fldStack.push({
+              instrChunks: [],
+              inResult: false,
+              inDeleted: delDepth > 0,
+              hadInstrRun: false,
+              visibleInstrRun: false,
+            });
+          } else if (ftype === 'separate' && fldStack.length > 0) {
+            fldStack[fldStack.length - 1].inResult = true;
+          } else if (ftype === 'end' && fldStack.length > 0) {
+            const top = fldStack.pop();
+            if (includeHidden || (!top.inDeleted && (!top.hadInstrRun || top.visibleInstrRun))) {
+              const parsed = parseRefFieldInstr(top.instrChunks.join(''));
+              if (parsed) {
+                const cleanTarget = sanitizeText(parsed.target, stripInvisible).trim();
+                if (cleanTarget && cleanTarget.toLowerCase() !== '_top') {
+                  fieldRefs.push({ kind: parsed.kind, target: cleanTarget });
+                }
+              }
+            }
+          }
+        } else if (local === 'instrText' && !selfClosing && fldStack.length > 0) {
+          const top = fldStack[fldStack.length - 1];
+          if (!top.inResult) {
+            inInstrText = true;
+            top.hadInstrRun = true;
+            if (delDepth === 0 && !runHidden) top.visibleInstrRun = true;
+          }
+        }
+      },
+      onText(raw) {
+        if (inInstrText && fldStack.length > 0) {
+          fldStack[fldStack.length - 1].instrChunks.push(decodeXmlEntities(raw));
+        }
+      },
+      onClose(local) {
+        if (local === 'instrText') {
+          inInstrText = false;
+        } else if (local === 'rPr') {
+          inRPr = false;
+        } else if (local === 'r') {
+          if (inRun && delDepth === 0 && !runHidden) {
+            if (hlStack.length > 0) hlStack[hlStack.length - 1].visibleRunCount += 1;
+            if (simpleFldStack.length > 0) simpleFldStack[simpleFldStack.length - 1].visibleRunCount += 1;
+          }
+          inRun = false;
+          runHidden = false;
+        } else if (local === 'del' || local === 'moveFrom') {
+          if (delDepth > 0) delDepth -= 1;
+        } else if (local === 'hyperlink' && hlStack.length > 0) {
+          const entry = hlStack.pop();
+          if (entry.anchor && entry.anchor.toLowerCase() !== '_top') {
+            if (includeHidden || (!entry.inDeleted && (!entry.hadAnyRunOrDel || entry.visibleRunCount > 0))) {
+              hyperlinkAnchors.push(entry.anchor);
+            }
+          }
+        } else if (local === 'fldSimple' && simpleFldStack.length > 0) {
+          const entry = simpleFldStack.pop();
+          if (entry.parsed) {
+            if (includeHidden || (!entry.inDeleted && (!entry.hadAnyRunOrDel || entry.visibleRunCount > 0))) {
+              fieldRefs.push(entry.parsed);
+            }
+          }
+        }
+      },
+    });
+  }
+
+  // Extract quoted defined terms from visible paragraphs (strictly O(N), zero nested quantifiers)
+  const termMap = new Map();
+  for (const p of doc.paragraphs || []) {
+    const txt = String(p.text || '');
+    if (!txt) continue;
+    const seenInPara = new Set();
+    const scanRe = (re) => {
+      re.lastIndex = 0;
+      let m;
+      while ((m = re.exec(txt)) !== null) {
+        const term = normalizeDefinedTermCandidate(m[1]);
+        if (!term) continue;
+        const key = term.toLowerCase();
+        if (seenInPara.has(key)) continue;
+        seenInPara.add(key);
+        if (!termMap.has(key) && termMap.size < 200) {
+          termMap.set(key, {
+            term: sliceCodepoints(sanitizeText(term, stripInvisible), 60),
+            definitions: [],
+            usages: [],
+            usage_count: 0,
+            duplicate_definition: false,
+          });
+        }
+        const rec = termMap.get(key);
+        if (rec && rec.definitions.length < 20) {
+          rec.definitions.push(`para:${p.para_index}`);
+        }
+      }
+    };
+    scanRe(DOCX_PAREN_DEF_RE);
+    scanRe(DOCX_INLINE_DEF_RE);
+  }
+
+  // Single-pass combined regex scan across paragraphs & tables (O(N), accurate usage_count)
+  const definedTerms = [...termMap.values()].sort((a, b) => compareCodepoints(a.term, b.term));
+  if (definedTerms.length > 0) {
+    const byExactTerm = new Map();
+    const defSets = new Map();
+    for (const rec of definedTerms) {
+      byExactTerm.set(rec.term, rec);
+      defSets.set(rec.term, new Set(rec.definitions));
+      rec.duplicate_definition = rec.definitions.length > 1;
+    }
+    const orderedTerms = definedTerms
+      .map((r) => r.term)
+      .filter(Boolean)
+      .sort((a, b) => b.length - a.length || compareCodepoints(a, b));
+    if (orderedTerms.length > 0) {
+      const combined = orderedTerms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+      const allTermsRe = new RegExp(`(?<![A-Za-z0-9_])(?:${combined})(?![A-Za-z0-9_])`, 'g');
+
+      for (const p of doc.paragraphs || []) {
+        const txt = String(p.text || '');
+        if (!txt) continue;
+        const anchor = `para:${p.para_index}`;
+        const hitTerms = new Set();
+        allTermsRe.lastIndex = 0;
+        let m;
+        while ((m = allTermsRe.exec(txt)) !== null) {
+          hitTerms.add(m[0]);
+        }
+        for (const t of hitTerms) {
+          const rec = byExactTerm.get(t);
+          if (!rec || defSets.get(t).has(anchor)) continue;
+          rec.usage_count += 1;
+          if (rec.usages.length < 50) rec.usages.push(anchor);
+        }
+      }
+
+      for (const tbl of doc.tables || []) {
+        const anchor = `tbl:${tbl.table_index}`;
+        const hitTerms = new Set();
+        for (const row of tbl.rows || []) {
+          for (const cell of row) {
+            const cTxt = String(cell || '');
+            if (!cTxt) continue;
+            allTermsRe.lastIndex = 0;
+            let m;
+            while ((m = allTermsRe.exec(cTxt)) !== null) {
+              hitTerms.add(m[0]);
+            }
+          }
+        }
+        for (const t of hitTerms) {
+          const rec = byExactTerm.get(t);
+          if (!rec) continue;
+          rec.usage_count += 1;
+          if (rec.usages.length < 50) rec.usages.push(anchor);
+        }
+      }
+    }
+  }
+
+  // Footnotes / endnotes counts
+  const countNoteItems = (partPath, tagName) => {
+    const xml = getCleanXml(partMap, partPath);
+    if (!xml) return 0;
+    let cnt = 0;
+    scanXmlLinear(xml, {
+      onOpen(local, attrs) {
+        if (local === tagName) {
+          const tp = String(attrs['w:type'] || attrs.type || '').toLowerCase();
+          if (tp !== 'separator' && tp !== 'continuationseparator') cnt += 1;
+        }
+      },
+    });
+    return cnt;
+  };
+
+  return {
+    bookmarks,
+    hyperlinkAnchors,
+    fieldRefs,
+    definedTerms,
+    footnotesCount: countNoteItems('word/footnotes.xml', 'footnote'),
+    endnotesCount: countNoteItems('word/endnotes.xml', 'endnote'),
+  };
+}
+
+export function extractPptxSlideDiagnostics(partMap, deck, { stripInvisible, includeHidden }) {
+  const slideByPathLower = new Map();
+  for (const s of deck.slides || []) {
+    if (s.part_path) slideByPathLower.set(normalizeZipPath(s.part_path).toLowerCase(), s);
+  }
+  const eligibleSlides = (deck.slides || []).filter((s) => includeHidden || !s.hidden);
+  const allFontFamilies = new Set();
+  const slideGraph = [];
+  const slideDiagnostics = [];
+
+  for (const s of eligibleSlides) {
+    const slidePath = s.part_path || '';
+    const slideXml = getCleanXml(partMap, slidePath);
+    const slash = slidePath.lastIndexOf('/');
+    const relsPath =
+      slash === -1
+        ? `_rels/${slidePath}.rels`
+        : `${slidePath.slice(0, slash)}/_rels/${slidePath.slice(slash + 1)}.rels`;
+    const slideRels = parseRelsMap(partMap, relsPath);
+
+    let imageCount = 0;
+    let missingAltText = 0;
+    let microTextRuns = 0;
+    let minFontPt = null;
+    const slideFonts = new Set();
+
+    let inPic = false;
+    let picHasAlt = false;
+    let picDecorative = false;
+    let inRun = false;
+    let inRPr = false;
+    let runSz = null;
+    let runFont = '';
+    let runTextChunks = [];
+    let inT = false;
+
+    if (slideXml) {
+      scanXmlLinear(slideXml, {
+        onOpen(local, attrs, selfClosing) {
+          if (local === 'pic' && !selfClosing) {
+            inPic = true;
+            picHasAlt = false;
+            picDecorative = false;
+            imageCount += 1;
+          } else if (inPic && local === 'cNvPr') {
+            const descr = sanitizeText(String(attrs.descr || ''), stripInvisible).trim();
+            const title = sanitizeText(String(attrs.title || ''), stripInvisible).trim();
+            if (descr || title) picHasAlt = true;
+          } else if (inPic && local === 'decorative') {
+            const val = attrs.val;
+            if (val !== undefined && isAttrTruthy(val)) picDecorative = true;
+          } else if (local === 'r' && !selfClosing) {
+            inRun = true;
+            inRPr = false;
+            runSz = null;
+            runFont = '';
+            runTextChunks = [];
+          } else if (inRun && local === 'rPr') {
+            const szRaw = String(attrs.sz || '').trim();
+            if (/^\d+$/.test(szRaw)) {
+              const szVal = Number(szRaw);
+              if (szVal > 0 && szVal <= 400000) runSz = szVal;
+            }
+            if (!selfClosing) inRPr = true;
+          } else if (inRPr && local === 'latin') {
+            const tf = sanitizeText(String(attrs.typeface || ''), stripInvisible).trim();
+            if (tf && !tf.startsWith('+')) runFont = sliceCodepoints(tf, 64);
+          } else if (inRun && local === 't' && !selfClosing) {
+            inT = true;
+          }
+        },
+        onText(raw) {
+          if (inRun && inT) runTextChunks.push(decodeXmlEntities(raw));
+        },
+        onClose(local) {
+          if (local === 't') inT = false;
+          else if (local === 'rPr') inRPr = false;
+          else if (local === 'r' && inRun) {
+            const txt = runTextChunks.join('').trim();
+            if (txt.length > 0) {
+              if (runSz !== null) {
+                const pt = Math.round((runSz / 100) * 10) / 10;
+                if (minFontPt === null || pt < minFontPt) minFontPt = pt;
+                if (runSz < 1000) microTextRuns += 1;
+              }
+              if (runFont) {
+                slideFonts.add(runFont);
+                allFontFamilies.add(runFont);
+              }
+            }
+            inRun = false;
+            inRPr = false;
+          } else if (local === 'pic' && inPic) {
+            if (!picHasAlt && !picDecorative) missingAltText += 1;
+            inPic = false;
+          }
+        },
+      });
+    }
+
+    const outgoingLinks = [];
+    const seenSlideTargets = new Set();
+    for (const [, rel] of slideRels.entries()) {
+      const isSlideRel = /\/slide$/i.test(rel.type || '');
+      if (!isSlideRel) continue;
+      if (String(rel.targetMode || '').toLowerCase() === 'external') continue;
+      const targetNorm = normalizeZipPath(rel.target || '').toLowerCase();
+      if (!targetNorm || seenSlideTargets.has(targetNorm)) continue;
+      seenSlideTargets.add(targetNorm);
+      const targetSlide = slideByPathLower.get(targetNorm);
+      const resolved = Boolean(targetSlide) && partMap.has(targetNorm);
+      const cleanFallback = sliceCodepoints(sanitizeText(String(rel.rawTarget || rel.target || ''), stripInvisible), 64);
+      const edge = {
+        from_slide: s.slide_number,
+        from_anchor: s.anchor,
+        to_slide: targetSlide ? targetSlide.slide_number : null,
+        to_anchor: targetSlide ? targetSlide.anchor : cleanFallback,
+        resolved,
+      };
+      outgoingLinks.push(edge);
+      slideGraph.push(edge);
+    }
+
+    slideDiagnostics.push({
+      slide_number: s.slide_number,
+      anchor: s.anchor,
+      title: s.title,
+      image_count: imageCount,
+      missing_alt_text_images: missingAltText,
+      min_font_pt: minFontPt,
+      micro_text_runs: microTextRuns,
+      font_families: [...slideFonts].sort(compareCodepoints),
+      outgoing_links: outgoingLinks,
+    });
+  }
+
+  return {
+    eligibleSlides,
+    hiddenSlidesSkipped: (deck.slides || []).length - eligibleSlides.length,
+    fontFamilies: [...allFontFamilies].sort(compareCodepoints),
+    slideGraph,
+    slideDiagnostics,
+  };
 }
 
 function findCircularCycles(adj) {
@@ -1019,6 +1821,11 @@ function verifyXlsx(partMap, { stripInvisible, includeHidden }) {
                   },
                 });
               }
+              continue;
+            }
+            const targetIdx = sheetIndexLower.get(targetLower);
+            const targetTab = targetIdx !== undefined ? wb.sheets[targetIdx] : null;
+            if (r.explicitSheet && targetTab && !includeHidden && targetTab.state !== 'visible') {
               continue;
             }
             targetSheets.push(allSheetNamesLower.get(targetLower) || r.sheet);
@@ -1210,6 +2017,47 @@ function verifyXlsx(partMap, { stripInvisible, includeHidden }) {
     });
   }
 
+  // SOPHON-VERIFY-011: Broken <definedNames> & External Workbook Links
+  const { definedNames } = parseWorkbookDefinedNames(partMap, wb.sheets, stripInvisible, includeHidden);
+  const externalWorkbooks = collectExternalWorkbookLinks(partMap, stripInvisible);
+  let brokenDefinedNamesCount = 0;
+
+  for (const dn of definedNames) {
+    if (dn.hidden_fenced) continue;
+    if (dn.status === 'broken_ref' || dn.status === 'dangling_sheet') {
+      brokenDefinedNamesCount += 1;
+      pushCheck({
+        rule_id: 'SOPHON-VERIFY-011',
+        severity: 'error',
+        category: 'formula_graph',
+        anchor: `name:${dn.name}`,
+        message:
+          dn.status === 'broken_ref'
+            ? `Defined name "${dn.name}" (${dn.scope}) contains a broken #REF! reference.`
+            : `Defined name "${dn.name}" (${dn.scope}) references non-existent worksheet(s): ${(dn.missing_sheets || []).join(', ')}.`,
+        evidence: {
+          defined_name: dn.name,
+          scope: dn.scope,
+          status: dn.status,
+          formula: truncateTextByTokens(dn.formula || '', 40).text,
+        },
+      });
+    }
+  }
+  if (externalWorkbooks.length > 0) {
+    pushCheck({
+      rule_id: 'SOPHON-VERIFY-011',
+      severity: 'warning',
+      category: 'formula_integrity',
+      anchor: 'all',
+      message: `Workbook links to ${externalWorkbooks.length} external workbook(s) (fragile offline / broken-link risk).`,
+      evidence: {
+        external_workbooks_count: externalWorkbooks.length,
+        targets: externalWorkbooks.slice(0, 8).map((x) => x.target_hint),
+      },
+    });
+  }
+
   return {
     summary: {
       sheets_inspected: eligibleSheets.length,
@@ -1224,6 +2072,8 @@ function verifyXlsx(partMap, { stripInvisible, includeHidden }) {
       hardcoded_plug_overrides: hardcodedOverridesCount,
       formula_pattern_breaks: patternBreaksCount,
       volatile_formulas: volatileFormulasCount,
+      broken_defined_names: brokenDefinedNamesCount,
+      external_workbooks: externalWorkbooks.length,
     },
     checks,
   };
@@ -1347,92 +2197,60 @@ function verifyDocx(partMap, audit, { stripInvisible, includeHidden }) {
     }
   }
 
-  // Internal bookmark hyperlink check on word/document.xml (P0-1: respect del/moveFrom & vanish/webHidden fencing)
-  const docXml = getCleanXml(partMap, 'word/document.xml');
-  if (docXml) {
-    const bookmarks = new Set();
-    const anchors = [];
-    let delDepth = 0;
-    let inRun = false;
-    let inRPr = false;
-    let runHidden = false;
-    const hlStack = [];
+  // Internal bookmark hyperlink, REF/PAGEREF field & quoted defined-term consistency checks (SOPHON-VERIFY-008 & 012)
+  const docRefs = extractDocxRefsAndTerms(partMap, doc, { stripInvisible, includeHidden });
+  const bookmarksLower = new Set([...docRefs.bookmarks].map((b) => b.toLowerCase()));
+  const reportedBroken = new Set();
+  for (const anc of docRefs.hyperlinkAnchors) {
+    const ancLow = anc.toLowerCase();
+    if (!bookmarksLower.has(ancLow) && !reportedBroken.has(ancLow)) {
+      reportedBroken.add(ancLow);
+      brokenBookmarksCount += 1;
+      pushCheck({
+        rule_id: 'SOPHON-VERIFY-008',
+        severity: 'error',
+        category: 'structure',
+        anchor: 'all',
+        message: `Internal hyperlink references missing bookmark "${sliceCodepoints(sanitizeText(anc, stripInvisible), 64)}".`,
+        evidence: { missing_bookmark: sliceCodepoints(sanitizeText(anc, stripInvisible), 64) },
+      });
+    }
+  }
 
-    scanXmlLinear(docXml, {
-      onOpen(local, attrs, selfClosing) {
-        if ((local === 'del' || local === 'moveFrom') && !selfClosing) {
-          delDepth += 1;
-          if (hlStack.length > 0) hlStack[hlStack.length - 1].hadAnyRunOrDel = true;
-        } else if (local === 'bookmarkStart') {
-          if (includeHidden || delDepth === 0) {
-            const nm = String(attrs['w:name'] || attrs.name || '').trim();
-            if (nm) bookmarks.add(nm);
-          }
-        } else if (local === 'hyperlink') {
-          const anc = String(attrs['w:anchor'] || attrs.anchor || '').trim();
-          const entry = {
-            anchor: anc,
-            inDeleted: delDepth > 0,
-            hadAnyRunOrDel: false,
-            visibleRunCount: 0,
-          };
-          if (selfClosing) {
-            if (anc && anc.toLowerCase() !== '_top' && (includeHidden || !entry.inDeleted)) {
-              anchors.push(anc);
-            }
-          } else {
-            hlStack.push(entry);
-          }
-        } else if (local === 'r') {
-          inRun = !selfClosing;
-          runHidden = false;
-          if (hlStack.length > 0) {
-            const cur = hlStack[hlStack.length - 1];
-            cur.hadAnyRunOrDel = true;
-            if (selfClosing && delDepth === 0) cur.visibleRunCount += 1;
-          }
-        } else if (inRun && local === 'rPr' && !selfClosing) {
-          inRPr = true;
-        } else if (inRPr && (local === 'vanish' || local === 'webHidden')) {
-          const val = attrs['w:val'] !== undefined ? attrs['w:val'] : attrs.val;
-          if (isAttrTruthy(val)) runHidden = true;
-        }
-      },
-      onClose(local) {
-        if (local === 'rPr') {
-          inRPr = false;
-        } else if (local === 'r') {
-          if (inRun && hlStack.length > 0 && delDepth === 0 && !runHidden) {
-            hlStack[hlStack.length - 1].visibleRunCount += 1;
-          }
-          inRun = false;
-          runHidden = false;
-        } else if (local === 'del' || local === 'moveFrom') {
-          if (delDepth > 0) delDepth -= 1;
-        } else if (local === 'hyperlink' && hlStack.length > 0) {
-          const entry = hlStack.pop();
-          if (entry.anchor && entry.anchor.toLowerCase() !== '_top') {
-            if (includeHidden || (!entry.inDeleted && (!entry.hadAnyRunOrDel || entry.visibleRunCount > 0))) {
-              anchors.push(entry.anchor);
-            }
-          }
-        }
-      },
-    });
-    const reportedBroken = new Set();
-    for (const anc of anchors) {
-      if (!bookmarks.has(anc) && !reportedBroken.has(anc)) {
-        reportedBroken.add(anc);
-        brokenBookmarksCount += 1;
+  let brokenFieldRefsCount = 0;
+  const reportedBrokenFields = new Set();
+  for (const fr of docRefs.fieldRefs) {
+    const targetLow = fr.target.toLowerCase();
+    if (!bookmarksLower.has(targetLow)) {
+      const fKey = `${fr.kind}:${targetLow}`;
+      if (!reportedBrokenFields.has(fKey)) {
+        reportedBrokenFields.add(fKey);
+        brokenFieldRefsCount += 1;
+        const cleanTarget = sliceCodepoints(sanitizeText(fr.target, stripInvisible), 64);
         pushCheck({
-          rule_id: 'SOPHON-VERIFY-008',
+          rule_id: 'SOPHON-VERIFY-012',
           severity: 'error',
           category: 'structure',
           anchor: 'all',
-          message: `Internal hyperlink references missing bookmark "${sliceCodepoints(sanitizeText(anc, stripInvisible), 64)}".`,
-          evidence: { missing_bookmark: sliceCodepoints(sanitizeText(anc, stripInvisible), 64) },
+          message: `Word ${fr.kind} cross-reference field targets missing bookmark "${cleanTarget}".`,
+          evidence: { field_type: fr.kind, missing_bookmark: cleanTarget },
         });
       }
+    }
+  }
+
+  let duplicateDefinedTermsCount = 0;
+  for (const rec of docRefs.definedTerms) {
+    if (rec.duplicate_definition) {
+      duplicateDefinedTermsCount += 1;
+      pushCheck({
+        rule_id: 'SOPHON-VERIFY-012',
+        severity: 'warning',
+        category: 'consistency',
+        anchor: rec.definitions[1] || 'all',
+        message: `Duplicate definition for quoted term "${rec.term}" (defined at ${rec.definitions.slice(0, 4).join(', ')}).`,
+        evidence: { term: rec.term, definitions: rec.definitions.slice(0, 6) },
+      });
     }
   }
 
@@ -1470,6 +2288,8 @@ function verifyDocx(partMap, audit, { stripInvisible, includeHidden }) {
       unresolved_placeholders: placeholderCount,
       heading_skips: headingSkipsCount,
       broken_bookmarks: brokenBookmarksCount,
+      broken_field_refs: brokenFieldRefsCount,
+      duplicate_defined_terms: duplicateDefinedTermsCount,
       ragged_or_empty_tables: raggedTablesCount,
       tracked_deletions: delCnt,
       tracked_insertions: insCnt,
@@ -1573,6 +2393,60 @@ function verifyPptx(partMap, audit, { stripInvisible, includeHidden, maxWordsPer
     }
   }
 
+  // SOPHON-VERIFY-013 & 014: Accessibility (WCAG alt-text, <10pt micro-text), brand font sprawl & broken slide-jump links
+  const pptxDiag = extractPptxSlideDiagnostics(partMap, deck, { stripInvisible, includeHidden });
+  let missingAltTextTotal = 0;
+  let microTextSlidesCount = 0;
+  let brokenSlideLinksCount = 0;
+
+  for (const sd of pptxDiag.slideDiagnostics) {
+    if (sd.missing_alt_text_images > 0) {
+      missingAltTextTotal += sd.missing_alt_text_images;
+      pushCheck({
+        rule_id: 'SOPHON-VERIFY-013',
+        severity: 'warning',
+        category: 'accessibility',
+        anchor: sd.anchor,
+        message: `Slide ${sd.slide_number} has ${sd.missing_alt_text_images} image(s) missing WCAG alt-text (descr/title).`,
+        evidence: { slide_number: sd.slide_number, missing_alt_text_images: sd.missing_alt_text_images, image_count: sd.image_count },
+      });
+    }
+    if (sd.micro_text_runs > 0) {
+      microTextSlidesCount += 1;
+      pushCheck({
+        rule_id: 'SOPHON-VERIFY-013',
+        severity: 'warning',
+        category: 'accessibility',
+        anchor: sd.anchor,
+        message: `Slide ${sd.slide_number} contains ${sd.micro_text_runs} unreadable micro-text run(s) below 10pt (min=${sd.min_font_pt}pt).`,
+        evidence: { slide_number: sd.slide_number, micro_text_runs: sd.micro_text_runs, min_font_pt: sd.min_font_pt },
+      });
+    }
+    for (const edge of sd.outgoing_links) {
+      if (!edge.resolved) {
+        brokenSlideLinksCount += 1;
+        pushCheck({
+          rule_id: 'SOPHON-VERIFY-014',
+          severity: 'error',
+          category: 'structure',
+          anchor: sd.anchor,
+          message: `Slide ${sd.slide_number} has a broken internal slide-jump hyperlink to "${edge.to_anchor}".`,
+          evidence: { slide_number: sd.slide_number, broken_target: edge.to_anchor },
+        });
+      }
+    }
+  }
+  if (pptxDiag.fontFamilies.length > 3) {
+    pushCheck({
+      rule_id: 'SOPHON-VERIFY-014',
+      severity: 'warning',
+      category: 'brand',
+      anchor: 'all',
+      message: `Excessive font proliferation: ${pptxDiag.fontFamilies.length} distinct explicit font families across visible slides (recommended <= 3).`,
+      evidence: { distinct_font_families: pptxDiag.fontFamilies.length, font_families: pptxDiag.fontFamilies.slice(0, 10) },
+    });
+  }
+
   const sig = audit.signals || {};
   const hiddenCnt = Number(sig.hidden_slides_count || 0);
   const notesCnt = Number(sig.speaker_notes_slides_count || 0);
@@ -1595,6 +2469,10 @@ function verifyPptx(partMap, audit, { stripInvisible, includeHidden, maxWordsPer
       missing_titles: missingTitleCount,
       empty_slides: emptySlidesCount,
       dense_slides: denseSlidesCount,
+      missing_alt_text_images: missingAltTextTotal,
+      micro_text_slides: microTextSlidesCount,
+      distinct_font_families: pptxDiag.fontFamilies.length,
+      broken_slide_links: brokenSlideLinksCount,
       speaker_notes_slides: notesCnt,
     },
     checks,
@@ -1651,17 +2529,19 @@ function applyChecksTokenBudget(rawChecks, maxTokens) {
 
 function clampIntOption(raw, fallback, minVal, maxVal) {
   if (raw === undefined || raw === null || raw === '') return fallback;
+  if (typeof raw !== 'number' && typeof raw !== 'string') return fallback;
   const n = Number(raw);
   if (!Number.isFinite(n)) return fallback;
   return Math.min(Math.max(Math.floor(n), minVal), maxVal);
 }
 
 export function verifyOoxmlBuffer(buf, options = {}) {
-  const maxTokens = clampMaxTokens('L2', options.max_tokens);
-  const stripInvisible = options.strip_invisible_unicode !== false;
-  const includeHidden = Boolean(options.include_hidden);
-  const maxWordsPerSlide = clampIntOption(options.max_words_per_slide, DEFAULT_MAX_WORDS_PER_SLIDE, 30, 1000);
-  const maxBulletsPerSlide = clampIntOption(options.max_bullets_per_slide, DEFAULT_MAX_BULLETS_PER_SLIDE, 3, 50);
+  const safeOpts = options && typeof options === 'object' ? options : {};
+  const maxTokens = clampMaxTokens('L2', safeOpts.max_tokens);
+  const stripInvisible = safeOpts.strip_invisible_unicode !== false;
+  const includeHidden = Boolean(safeOpts.include_hidden);
+  const maxWordsPerSlide = clampIntOption(safeOpts.max_words_per_slide, DEFAULT_MAX_WORDS_PER_SLIDE, 30, 1000);
+  const maxBulletsPerSlide = clampIntOption(safeOpts.max_bullets_per_slide, DEFAULT_MAX_BULLETS_PER_SLIDE, 3, 50);
 
   const etag = sha256Hex(buf);
   const audit = auditOoxmlBuffer(buf, {});
@@ -1759,4 +2639,19 @@ export function verifyOoxmlBuffer(buf, options = {}) {
   };
 }
 
-export { MAX_OOXML_BYTES, normalizeFormulaToR1C1, shiftSharedFormula, extractFormulaRefs };
+export {
+  MAX_OOXML_BYTES,
+  normalizeFormulaToR1C1,
+  shiftSharedFormula,
+  extractFormulaRefs,
+  parseXlsxForVerify,
+  compareCodepoints,
+  colNumToLetters,
+  parseCellRef,
+  stripFormulaStringLiterals,
+  getCleanXml,
+  sanitizeText,
+  sha256Hex,
+  isAttrTruthy,
+  FORMULA_ERR_RE,
+};

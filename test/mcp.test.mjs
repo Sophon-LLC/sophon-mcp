@@ -16,10 +16,10 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ENTRY = path.resolve(__dirname, '../src/index.mjs');
 const OOXML_CLI = path.resolve(__dirname, '../bin/audit-ooxml.mjs');
 
-test('initialize negotiates MCP protocolVersion and exposes 10 read-only tools, 4 resources (incl. SEP-1865 + OpenAI Apps SDK MCP App), and 5 prompts', () => {
+test('initialize negotiates MCP protocolVersion and exposes 11 read-only tools, 4 resources (incl. SEP-1865 + OpenAI Apps SDK MCP App), and 6 prompts', () => {
   const initDefault = handleJsonRpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
   assert.equal(initDefault.result.serverInfo.name, 'sophon-mcp');
-  assert.equal(initDefault.result.serverInfo.version, '1.6.0');
+  assert.equal(initDefault.result.serverInfo.version, '1.7.0');
   assert.equal(initDefault.result.protocolVersion, '2025-06-18');
   assert.ok(initDefault.result.capabilities.resources);
   assert.ok(initDefault.result.capabilities.prompts);
@@ -33,13 +33,13 @@ test('initialize negotiates MCP protocolVersion and exposes 10 read-only tools, 
   assert.equal(initLegacy.result.protocolVersion, '2025-03-26');
 
   const list = handleJsonRpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
-  assert.equal(list.result.tools.length, 10);
+  assert.equal(list.result.tools.length, 11);
   for (const t of list.result.tools) {
     assert.ok(t.name.length <= 64);
     assert.equal(t.annotations.readOnlyHint, true);
     assert.equal(t.annotations.destructiveHint, false);
   }
-  assert.equal(TOOLS.length, 10);
+  assert.equal(TOOLS.length, 11);
   const inspectorTool = list.result.tools.find((t) => t.name === 'open_cue_office_inspector');
   assert.equal(inspectorTool._meta.ui.resourceUri, 'ui://cue-office/inspector.html');
   assert.equal(inspectorTool._meta['openai/outputTemplate'], 'ui://cue-office/inspector.html');
@@ -48,6 +48,12 @@ test('initialize negotiates MCP protocolVersion and exposes 10 read-only tools, 
   assert.equal(typeof inspectorTool._meta['openai/toolInvocation/invoked'], 'string');
   assert.equal(inspectorTool._meta['com.google.antigravity/ui'].entrypoints.length, 2);
 
+  const traceTool = list.result.tools.find((t) => t.name === 'trace_ooxml_lineage');
+  assert.ok(traceTool, 'trace_ooxml_lineage tool must be registered');
+  assert.equal(traceTool._meta.ui.resourceUri, 'ui://cue-office/inspector.html');
+  assert.equal(traceTool._meta['openai/outputTemplate'], 'ui://cue-office/inspector.html');
+  assert.equal(traceTool._meta['openai/widgetAccessible'], true);
+
   const openRes = handleJsonRpc({
     jsonrpc: '2.0',
     id: 200,
@@ -55,7 +61,7 @@ test('initialize negotiates MCP protocolVersion and exposes 10 read-only tools, 
     params: { name: 'open_cue_office_inspector', arguments: {} },
   });
   assert.equal(openRes.result.structuredContent.view, 'cue_office_inspector_home');
-  assert.equal(openRes.result.structuredContent.version, '1.6.0');
+  assert.equal(openRes.result.structuredContent.version, '1.7.0');
 
   const resList = handleJsonRpc({ jsonrpc: '2.0', id: 201, method: 'resources/list' });
   assert.equal(resList.result.resources.length, 4);
@@ -74,6 +80,7 @@ test('initialize negotiates MCP protocolVersion and exposes 10 read-only tools, 
   assert.ok(!appRead.result.contents[0].text.includes('innerHTML'));
   assert.ok(!/(?<!\.)\bFunction\b(?!\.prototype\b)/.test(appRead.result.contents[0].text));
   assert.ok(appRead.result.contents[0].text.includes('Run Quality Demo'));
+  assert.ok(appRead.result.contents[0].text.includes('Run Lineage Demo'));
 
   // QA-GATE-01 P1-1 regressions: strict JSON-RPC 2.0 validation, §4.1 notifications & non-string DoS safety
   assert.equal(handleJsonRpc({ jsonrpc: '2.0', method: 'ping' }), null, 'Notification without id must return null');
@@ -96,10 +103,11 @@ test('initialize negotiates MCP protocolVersion and exposes 10 read-only tools, 
   assert.match(resRead.result.contents[0].text, /inspect_ooxml_context/);
   assert.match(resRead.result.contents[0].text, /diff_ooxml_documents/);
   assert.match(resRead.result.contents[0].text, /verify_ooxml_quality/);
+  assert.match(resRead.result.contents[0].text, /trace_ooxml_lineage/);
 
   const promptList = handleJsonRpc({ jsonrpc: '2.0', id: 203, method: 'prompts/list' });
-  assert.equal(promptList.result.prompts.length, 5);
-  assert.equal(PROMPTS.length, 5);
+  assert.equal(promptList.result.prompts.length, 6);
+  assert.equal(PROMPTS.length, 6);
   const promptGet = handleJsonRpc({
     jsonrpc: '2.0',
     id: 204,
@@ -128,6 +136,14 @@ test('initialize negotiates MCP protocolVersion and exposes 10 read-only tools, 
     params: { name: 'verify-office-deliverable-before-delivery', arguments: { file_path: 'board-model.xlsx' } },
   });
   assert.match(promptVerify.result.messages[0].content.text, /verify_ooxml_quality/);
+  const promptTrace = handleJsonRpc({
+    jsonrpc: '2.0',
+    id: 208,
+    method: 'prompts/get',
+    params: { name: 'trace-office-impact-and-lineage', arguments: { file_path: 'board-model.xlsx', target: 'Summary!B4' } },
+  });
+  assert.match(promptTrace.result.messages[0].content.text, /trace_ooxml_lineage/);
+  assert.match(promptTrace.result.messages[0].content.text, /Summary!B4/);
 });
 
 test('scan_invisible_unicode detects hidden Unicode Tag payloads & Bidi overrides and blocks file_path over HTTP', () => {
@@ -186,6 +202,17 @@ test('scan_invisible_unicode detects hidden Unicode Tag payloads & Bidi override
     { transport: 'http' }
   );
   assert.equal(blockedVerify.result.isError, true);
+
+  const blockedTrace = handleJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 3051,
+      method: 'tools/call',
+      params: { name: 'trace_ooxml_lineage', arguments: { file_path: '/etc/passwd' } },
+    },
+    { transport: 'http' }
+  );
+  assert.equal(blockedTrace.result.isError, true);
 
   // P2-1: HTTP transport must reject file_path even when base64/text is also provided
   const blockedBoth = handleJsonRpc(
@@ -475,7 +502,7 @@ test('stdio transport responds cleanly to initialize + tools/list', async () => 
   await new Promise((resolve) => proc.on('close', resolve));
   assert.equal(lines.length, 2);
   assert.equal(lines[0].result.serverInfo.name, 'sophon-mcp');
-  assert.equal(lines[1].result.tools.length, 10);
+  assert.equal(lines[1].result.tools.length, 11);
 });
 
 test('Streamable HTTP transport serves /health, POST /mcp, and enforces P1-2 DNS-rebinding & Origin protection', async () => {
@@ -498,9 +525,9 @@ test('Streamable HTTP transport serves /health, POST /mcp, and enforces P1-2 DNS
     assert.equal(hRes.headers.get('access-control-allow-origin'), null, 'Local HTTP daemon must not emit wildcard CORS');
     const h = await hRes.json();
     assert.equal(h.status, 'ok');
-    assert.equal(h.tools.length, 10);
+    assert.equal(h.tools.length, 11);
     assert.equal(h.resources.length, 4);
-    assert.equal(h.prompts.length, 5);
+    assert.equal(h.prompts.length, 6);
 
     // Loopback Origin is echoed cleanly; non-loopback Origin is rejected 403
     const loopRes = await fetch(`http://127.0.0.1:${port}/health`, { headers: { Origin: 'http://localhost:3000' } });
@@ -522,9 +549,9 @@ test('Streamable HTTP transport serves /health, POST /mcp, and enforces P1-2 DNS
     assert.equal(badHostStatus, 403);
 
     const card = await fetch(`http://127.0.0.1:${port}/.well-known/mcp/server-card.json`).then((r) => r.json());
-    assert.equal(card.serverInfo.version, '1.6.0');
+    assert.equal(card.serverInfo.version, '1.7.0');
     assert.equal(card.transport.endpoint, `http://127.0.0.1:${port}/mcp`);
-    assert.equal(card.tools.length, 10);
+    assert.equal(card.tools.length, 11);
 
     const headHealth = await fetch(`http://127.0.0.1:${port}/health`, { method: 'HEAD' });
     assert.equal(headHealth.status, 200);
@@ -637,6 +664,15 @@ test('Carbon High P1-1 & P1-4 hardening: stdio file_path sandboxing, sensitive-p
     });
     assert.equal(wrongExtVerify.result.isError, true);
     assert.match(wrongExtVerify.result.content[0].text, /Unsupported file extension/i);
+
+    const wrongExtTrace = handleJsonRpc({
+      jsonrpc: '2.0',
+      id: 7042,
+      method: 'tools/call',
+      params: { name: 'trace_ooxml_lineage', arguments: { file_path: safeTxt } },
+    });
+    assert.equal(wrongExtTrace.result.isError, true);
+    assert.match(wrongExtTrace.result.content[0].text, /Unsupported file extension/i);
 
     // 3. SOPHON_MCP_ALLOWED_ROOTS confines reads and blocks symlink escape
     process.env.SOPHON_MCP_ALLOWED_ROOTS = allowedDir;

@@ -5,7 +5,7 @@ license: MIT
 compatibility: Node.js >=20 (zero external dependencies) or Python >=3.9 stdlib
 metadata:
   author: Sophon LLC
-  version: "1.6.0"
+  version: "1.7.0"
   homepage: "https://cueoffice.ai/docs/mcp"
   repository: "https://github.com/Sophon-LLC/sophon-mcp"
 ---
@@ -26,7 +26,7 @@ Use this skill whenever the user wants to verify that a `.docx`, `.xlsx`, `.pptx
    Call `audit_ooxml_locally` with `file_path` (stdio) or `ooxml_base64` (stdio/HTTP), plus optional `canary` string to verify deleted secrets are completely gone.
 2. **Via CLI (Node.js >=20, zero dependencies)**:
    ```bash
-   npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.6.0 sophon-ooxml-audit --fail-on high --json path/to/file.docx
+   npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.7.0 sophon-ooxml-audit --fail-on high --json path/to/file.docx
    ```
    Optional flags:
    - `--canary "SECRET-TOKEN"` — fail if the string appears anywhere in XML parts or properties

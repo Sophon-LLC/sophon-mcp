@@ -2,8 +2,8 @@
   "manifest_version": "0.3",
   "name": "sophon-mcp",
   "display_name": "Sophon MCP",
-  "version": "1.6.0",
-  "description": "Zero-dependency read-only MIT MCP server (MCP 2025-06-18) for local PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security auditing, Progressive OOXML Context (L0-L2), L3 Semantic Diffing, OOXML Quality & Excel Formula-Graph Verification, invisible Unicode scanning, and 17 open voice-agent benchmarks + 25 PDF/OOXML fidelity fixtures.",
+  "version": "1.7.0",
+  "description": "Zero-dependency read-only MIT MCP server (MCP 2025-06-18 + SEP-1865 + OpenAI ChatGPT Apps SDK) for local PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security auditing, Progressive OOXML Context (L0-L2), L3 Semantic Diffing, OOXML Quality & Excel Formula-Graph Verification, OOXML Lineage & Impact Tracing, invisible Unicode scanning, and 17 open voice-agent benchmarks + 25 PDF/OOXML fidelity fixtures.",
   "author": {
     "name": "Sophon LLC",
     "url": "https://sophoninc.com/"
@@ -43,7 +43,11 @@
     },
     {
       "name": "verify_ooxml_quality",
-      "description": "Deterministically verify an authored or edited DOCX/XLSX/PPTX deliverable offline before delivery — detecting Excel circular formula references, missing cached formula values (<v>), dangling sheet refs, hardcoded formula plugs/pattern breaks, DOCX unresolved placeholders and broken internal bookmark links, and PPTX missing titles, empty slides, and text density overflow."
+      "description": "Deterministically verify an authored or edited DOCX/XLSX/PPTX deliverable offline before delivery — detecting Excel circular formula references, missing cached formula values (<v>), dangling sheet refs, hardcoded formula plugs/pattern breaks, broken <definedNames> & external links, DOCX unresolved placeholders, broken bookmark/REF links & duplicate defined terms, and PPTX missing titles, empty slides, density overflow, WCAG alt-text, <10pt micro-text & brand font drift (14 SARIF 2.1.0 rules)."
+    },
+    {
+      "name": "trace_ooxml_lineage",
+      "description": "Trace deterministic multi-hop Excel formula precedents, downstream impact blast radius & <definedName> bindings, Word defined-term & REF/PAGEREF cross-reference lineage, and PowerPoint slide-jump links, font families & WCAG accessibility offline."
     },
     {
       "name": "scan_invisible_unicode",

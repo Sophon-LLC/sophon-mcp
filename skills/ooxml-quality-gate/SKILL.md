@@ -34,16 +34,16 @@ Optional arguments:
 
 ```bash
 # Node.js CLI (OASIS SARIF 2.1.0 + JSON + Markdown step summary)
-npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.6.0 sophon-ooxml-verify \
+npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.7.0 sophon-ooxml-verify \
   ./q4-model.xlsx ./msa-final.docx ./board-deck.pptx \
   --fail-on error --sarif ooxml-verify.sarif
 
 # Strict mode (fail on warnings such as hardcoded plug overrides or slide density overflow)
-npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.6.0 sophon-ooxml-verify \
+npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.7.0 sophon-ooxml-verify \
   ./q4-model.xlsx --fail-on warning --json
 ```
 
-## Deterministic Rule Codes (`SOPHON-VERIFY-001` .. `010`)
+## Deterministic Rule Codes (`SOPHON-VERIFY-001` .. `014`)
 
 - `SOPHON-VERIFY-001` (`error`): Cached Excel formula error (`#REF!`, `#DIV/0!`, `#VALUE!`, `#NAME?`, `#N/A`, `#NUM!`, `#NULL!`) with precedent trace.
 - `SOPHON-VERIFY-002` (`error`): Circular formula reference cycle across intra-sheet or cross-sheet references.
@@ -55,6 +55,10 @@ npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.6.0 sophon-ooxml-verify \
 - `SOPHON-VERIFY-008` (`error`): Broken DOCX internal bookmark hyperlink.
 - `SOPHON-VERIFY-009` (`warning`): Heading hierarchy skip (`H1 -> H3`), ragged/empty table, missing slide title, empty slide, or slide density overflow.
 - `SOPHON-VERIFY-010` (`warning`): Outbound readiness reminder (unaccepted tracked changes, comments, hidden slides, or speaker notes).
+- `SOPHON-VERIFY-011` (`error`/`warning`): Broken Excel defined name (`#REF!` or dangling worksheet) or external workbook link dependency (`xl/externalLinks/`).
+- `SOPHON-VERIFY-012` (`error`/`warning`): Broken Word `REF`/`PAGEREF` cross-reference field or duplicate quoted Defined Term (`("Term")` / `"Term" means ...`).
+- `SOPHON-VERIFY-013` (`warning`): PowerPoint `<p:pic>` image missing WCAG alt-text (`descr`/`title`, ignoring decorative images) or unreadable `<10pt` micro-text run.
+- `SOPHON-VERIFY-014` (`warning`/`error`): Excessive explicit Latin font proliferation (`>3` non-theme families) or broken internal slide-jump relationship in PowerPoint.
 
 ## Safety Contract
 

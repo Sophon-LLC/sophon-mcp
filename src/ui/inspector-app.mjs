@@ -5,7 +5,7 @@ import {
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
 
-const APP_VERSION = '1.6.0';
+const APP_VERSION = '1.7.0';
 const MAX_SINGLE_FILE_BYTES = 5 * 1024 * 1024;
 const MAX_DIFF_FILE_BYTES = 3 * 1024 * 1024;
 
@@ -191,6 +191,60 @@ function buildDemoBrokenFinancialXlsxBase64() {
   return uint8ToBase64(makeDemoXlsx(xml, 'PnL'));
 }
 
+function buildDemoLineageModelXlsxBase64() {
+  const assumptionsXml =
+    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' +
+    '<row r="1"><c r="A1" t="inlineStr"><is><t>Input</t></is></c><c r="B1" t="inlineStr"><is><t>Value</t></is></c></row>' +
+    '<row r="2"><c r="A2" t="inlineStr"><is><t>TaxRate</t></is></c><c r="B2"><v>0.25</v></c></row>' +
+    '<row r="3"><c r="A3" t="inlineStr"><is><t>Units</t></is></c><c r="B3"><v>1200</v></c></row>' +
+    '<row r="4"><c r="A4" t="inlineStr"><is><t>UnitPrice</t></is></c><c r="B4"><v>85</v></c></row>' +
+    '</sheetData></worksheet>';
+  const modelXml =
+    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' +
+    '<row r="1"><c r="A1" t="inlineStr"><is><t>LineItem</t></is></c><c r="B1" t="inlineStr"><is><t>Amount</t></is></c></row>' +
+    '<row r="2"><c r="A2" t="inlineStr"><is><t>Revenue</t></is></c><c r="B2"><f>Assumptions!B3*Assumptions!B4</f><v>102000</v></c></row>' +
+    '<row r="3"><c r="A3" t="inlineStr"><is><t>COGS</t></is></c><c r="B3"><f>B2*0.35</f><v>35700</v></c></row>' +
+    '<row r="4"><c r="A4" t="inlineStr"><is><t>EBITDA</t></is></c><c r="B4"><f>B2-B3</f><v>66300</v></c></row>' +
+    '</sheetData></worksheet>';
+  const summaryXml =
+    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' +
+    '<row r="1"><c r="A1" t="inlineStr"><is><t>KPI</t></is></c><c r="B1" t="inlineStr"><is><t>FY26</t></is></c></row>' +
+    '<row r="2"><c r="A2" t="inlineStr"><is><t>Revenue</t></is></c><c r="B2"><f>Model!B2</f><v>102000</v></c></row>' +
+    '<row r="3"><c r="A3" t="inlineStr"><is><t>EBITDA</t></is></c><c r="B3"><f>Model!B4</f><v>66300</v></c></row>' +
+    '<row r="4"><c r="A4" t="inlineStr"><is><t>NetIncome</t></is></c><c r="B4"><f>B3*(1-TaxRate)</f><v>49725</v></c></row>' +
+    '</sheetData></worksheet>';
+  return uint8ToBase64(
+    buildStoredZip([
+      { name: '[Content_Types].xml', data: '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>' },
+      { name: '_rels/.rels', data: '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>' },
+      {
+        name: 'xl/workbook.xml',
+        data:
+          '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+          '<sheets>' +
+          '<sheet name="Assumptions" sheetId="1" r:id="rId1"/>' +
+          '<sheet name="Model" sheetId="2" r:id="rId2"/>' +
+          '<sheet name="Summary" sheetId="3" r:id="rId3"/>' +
+          '</sheets>' +
+          '<definedNames><definedName name="TaxRate">Assumptions!$B$2</definedName></definedNames>' +
+          '</workbook>',
+      },
+      {
+        name: 'xl/_rels/workbook.xml.rels',
+        data:
+          '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+          '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>' +
+          '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>' +
+          '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet3.xml"/>' +
+          '</Relationships>',
+      },
+      { name: 'xl/worksheets/sheet1.xml', data: assumptionsXml },
+      { name: 'xl/worksheets/sheet2.xml', data: modelXml },
+      { name: 'xl/worksheets/sheet3.xml', data: summaryXml },
+    ])
+  );
+}
+
 function buildDemoDiffPairBase64() {
   const beforeXml =
     '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' +
@@ -336,7 +390,7 @@ function parsePayload(result) {
       }
     }
   }
-  if (result.view || result.checks || result.security_delta || result.signals || result.budget || typeof result.total_hidden === 'number') {
+  if (result.view || result.checks || result.lineage || result.security_delta || result.signals || result.budget || typeof result.total_hidden === 'number') {
     return result;
   }
   return null;
@@ -346,6 +400,7 @@ function detectMode(payload) {
   if (!payload || typeof payload !== 'object') return 'empty';
   if (payload.view === 'cue_office_inspector_home') return 'welcome';
   if (Array.isArray(payload.checks) && typeof payload.score === 'number') return 'quality';
+  if (payload.lineage && (payload.mode === 'summary' || payload.mode === 'target')) return 'trace';
   if (payload.level === 'L3' && payload.security_delta) return 'diff';
   if ((payload.level === 'L0' || payload.level === 'L1' || payload.level === 'L2') && payload.budget) return 'context';
   if (typeof payload.valid_ooxml_package === 'boolean' && payload.signals) return 'ooxml_audit';
@@ -420,6 +475,16 @@ function buildCompactSummary(payload, mode) {
       `errors=${s.error_count || 0}, warnings=${s.warning_count || 0}` +
       (s.circular_cycles ? `, circular_cycles=${s.circular_cycles}` : '') +
       (s.hardcoded_plug_overrides ? `, hardcoded_plugs=${s.hardcoded_plug_overrides}` : '')
+    );
+  }
+  if (mode === 'trace') {
+    const s = payload.summary || {};
+    return (
+      `Cue Office Lineage (${String(payload.format || '').toUpperCase()} ${String(payload.mode || 'summary')}): ` +
+      (payload.target ? `target=${payload.target}, ` : '') +
+      (typeof s.upstream_count === 'number'
+        ? `upstream=${s.upstream_count}, downstream=${s.downstream_count || 0}`
+        : `formula_cells=${s.formula_cells || 0}, defined_names=${s.defined_names_count || 0}`)
     );
   }
   if (mode === 'diff') {
@@ -532,9 +597,14 @@ function buildLoadedFileBar(activeMode) {
     cBtn.type = 'button';
     cBtn.disabled = busy;
     cBtn.addEventListener('click', () => invokeServerTool('inspect_ooxml_context', { ooxml_base64: loadedFile.base64, level: 'L1' }, 'Extracting L1 OOXML outline & schema...', 'upload'));
+    const tBtn = el('button', 'chip' + (activeMode === 'trace' ? ' chip-active' : ''), 'Lineage Trace');
+    tBtn.type = 'button';
+    tBtn.disabled = busy;
+    tBtn.addEventListener('click', () => invokeServerTool('trace_ooxml_lineage', { ooxml_base64: loadedFile.base64 }, 'Tracing OOXML formula lineage & impact...', 'upload'));
     actions.appendChild(qBtn);
     actions.appendChild(aBtn);
     actions.appendChild(cBtn);
+    actions.appendChild(tBtn);
   }
   bar.appendChild(actions);
   return bar;
@@ -590,6 +660,19 @@ function renderWelcome(payload) {
       desc: 'Run live against a synthetic .xlsx model with a circular cycle (D2<->D3), #DIV/0!, missing cache, and hardcoded R1C1 plug (C4=999).',
       btn: 'Run Quality Demo',
       run: () => invokeServerTool('verify_ooxml_quality', { ooxml_base64: buildDemoBrokenFinancialXlsxBase64() }, 'Verifying demo Excel formula graph...'),
+    },
+    {
+      id: 'demo-lineage',
+      title: 'Excel EBITDA Lineage & Impact',
+      tool: 'trace_ooxml_lineage',
+      desc: 'Trace multi-hop precedents & TaxRate named-range binding across a 3-sheet model (Assumptions -> Model -> Summary!B4 NetIncome).',
+      btn: 'Run Lineage Demo',
+      run: () =>
+        invokeServerTool(
+          'trace_ooxml_lineage',
+          { ooxml_base64: buildDemoLineageModelXlsxBase64(), target: 'Summary!B4', direction: 'both', max_depth: 4 },
+          'Tracing Excel EBITDA -> NetIncome lineage...'
+        ),
     },
     {
       id: 'demo-diff',
@@ -1127,6 +1210,171 @@ function renderUnicode(payload) {
   return wrap;
 }
 
+async function traceTarget(targetStr) {
+  if (busy || !canCallServerTools() || !lastInputArgs) return;
+  const baseArgs = {};
+  if (typeof lastInputArgs.file_path === 'string' && lastInputArgs.file_path) baseArgs.file_path = lastInputArgs.file_path;
+  else if (typeof lastInputArgs.ooxml_base64 === 'string' && lastInputArgs.ooxml_base64) baseArgs.ooxml_base64 = lastInputArgs.ooxml_base64;
+  else return;
+  if (targetStr) baseArgs.target = targetStr;
+  baseArgs.direction = 'both';
+  baseArgs.max_depth = 4;
+  if (lastInputArgs.max_tokens) baseArgs.max_tokens = lastInputArgs.max_tokens;
+  if (lastInputArgs.include_hidden) baseArgs.include_hidden = true;
+  await invokeServerTool(
+    'trace_ooxml_lineage',
+    baseArgs,
+    targetStr ? 'Tracing lineage for ' + targetStr + '...' : 'Tracing full document lineage...',
+    activeSource || 'host'
+  );
+}
+
+function renderTrace(payload) {
+  const wrap = el('div', 'stack');
+  const s = payload.summary || {};
+  const lin = payload.lineage || {};
+  const fmt = String(payload.format || 'ooxml').toUpperCase();
+  const badge = payload.target ? String(payload.target) : 'OVERVIEW';
+  const badgeTone = s.cycle_involved || s.broken_defined_names || s.broken_refs_count || s.broken_slide_links ? 'danger' : 'info';
+
+  wrap.appendChild(
+    buildHeader(
+      'OOXML Lineage & Impact Tracer',
+      fmt + (payload.etag_sha256 ? ' · SHA-256 ' + payload.etag_sha256.slice(0, 12) : ''),
+      badge,
+      badgeTone
+    )
+  );
+  const fBar = buildLoadedFileBar('trace');
+  if (fBar) wrap.appendChild(fBar);
+  const errNode = buildErrorBanner();
+  if (errNode) wrap.appendChild(errNode);
+
+  const canDrill = canCallServerTools() && lastInputArgs && (lastInputArgs.file_path || lastInputArgs.ooxml_base64);
+  if (canDrill) {
+    const tBar = el('div', 'panel-row');
+    const tInput = el('input', 'file-input-sm');
+    tInput.type = 'text';
+    tInput.value = payload.target ? String(payload.target) : '';
+    tInput.placeholder =
+      fmt === 'XLSX'
+        ? 'Target cell or defined name (e.g. Summary!B4, Model!B2, TaxRate)'
+        : fmt === 'DOCX'
+          ? 'Target defined term or bookmark (e.g. Effective Date, bookmark:sec1)'
+          : 'Target slide (e.g. slide:2)';
+    tInput.setAttribute('aria-label', 'Lineage trace target');
+    const goBtn = el('button', 'btn btn-primary', 'Trace Target');
+    goBtn.type = 'button';
+    goBtn.disabled = busy;
+    goBtn.addEventListener('click', () => traceTarget(tInput.value.trim()));
+    const ovBtn = el('button', 'btn btn-subtle', 'Overview');
+    ovBtn.type = 'button';
+    ovBtn.disabled = busy;
+    ovBtn.addEventListener('click', () => traceTarget(''));
+    tBar.appendChild(tInput);
+    tBar.appendChild(goBtn);
+    tBar.appendChild(ovBtn);
+    wrap.appendChild(tBar);
+  }
+
+  const kpis = el('div', 'kpi-grid');
+  if (fmt === 'XLSX' && payload.mode === 'target') {
+    kpis.appendChild(kpi('Target Kind', String(s.target_kind || 'cell'), 'info'));
+    kpis.appendChild(kpi('Upstream Precedents', String(s.upstream_count || 0), 'info'));
+    kpis.appendChild(kpi('Downstream Impact', String(s.downstream_count || 0), (s.downstream_count || 0) > 0 ? 'warn' : 'ok'));
+    kpis.appendChild(kpi('Cycle Involved', s.cycle_involved ? 'YES' : 'No', s.cycle_involved ? 'danger' : 'ok'));
+  } else if (fmt === 'XLSX') {
+    kpis.appendChild(kpi('Formula Cells', String(s.formula_cells || 0), 'info'));
+    kpis.appendChild(kpi('Defined Names', String(s.defined_names_count || 0), (s.broken_defined_names || 0) > 0 ? 'danger' : 'ok'));
+    kpis.appendChild(kpi('Cross-Sheet Edges', String(s.cross_sheet_edges || 0), 'info'));
+    kpis.appendChild(kpi('External Links', String(s.external_workbooks || 0), (s.external_workbooks || 0) > 0 ? 'warn' : 'ok'));
+  } else if (fmt === 'DOCX') {
+    kpis.appendChild(kpi('Defined Terms', String(s.defined_terms_count !== undefined ? s.defined_terms_count : s.definitions_count || 0), (s.duplicate_definitions_count || s.duplicate_definition) ? 'warn' : 'ok'));
+    kpis.appendChild(kpi('Internal Refs', String(s.internal_links_count !== undefined ? s.internal_links_count : s.incoming_refs_count || 0), 'info'));
+    kpis.appendChild(kpi('Broken Refs', String(s.broken_refs_count || 0), (s.broken_refs_count || 0) > 0 ? 'danger' : 'ok'));
+    kpis.appendChild(kpi('Footnotes / Endnotes', String((s.footnotes_count || 0) + (s.endnotes_count || 0)), 'info'));
+  } else {
+    kpis.appendChild(kpi('Slides', String(s.slides_inspected || (s.slide_number ? 1 : 0)), 'info'));
+    kpis.appendChild(kpi('Slide Links', String(s.internal_slide_links !== undefined ? s.internal_slide_links : (s.outgoing_links_count || 0) + (s.incoming_links_count || 0)), (s.broken_slide_links || 0) > 0 ? 'danger' : 'ok'));
+    kpis.appendChild(kpi('Missing Alt-Text', String(s.missing_alt_text_images || 0), (s.missing_alt_text_images || 0) > 0 ? 'warn' : 'ok'));
+    kpis.appendChild(kpi('Font Families', String(s.distinct_font_families || 0), (s.distinct_font_families || 0) > 3 ? 'warn' : 'ok'));
+  }
+  wrap.appendChild(kpis);
+
+  const renderNodeListSection = (title, items, emptyMsg) => {
+    const sec = el('div', 'section');
+    sec.appendChild(el('div', 'section-title', title + ' (' + String(items.length) + ')'));
+    if (items.length === 0) {
+      const okBox = el('div', 'item item-info');
+      okBox.appendChild(el('div', 'item-title', emptyMsg));
+      sec.appendChild(okBox);
+    } else {
+      for (const it of items) {
+        const box = el('div', 'item item-' + (it.is_error ? 'danger' : 'info'));
+        const head = el('div', 'chip-bar');
+        const label = (it.depth !== undefined ? 'Hop ' + String(it.depth) + ' · ' : '') + String(it.node || it.name || it.term || it.anchor || '');
+        if (canDrill && (it.node || it.name || it.term || it.anchor)) {
+          const btn = el('button', 'chip', label);
+          btn.type = 'button';
+          btn.dataset.traceNode = String(it.node || (it.name ? 'name:' + it.name : it.term ? 'term:' + it.term : it.anchor));
+          btn.disabled = busy;
+          btn.addEventListener('click', () => traceTarget(btn.dataset.traceNode));
+          head.appendChild(btn);
+        } else {
+          head.appendChild(el('span', 'item-title', label));
+        }
+        if (it.formula) head.appendChild(pill(String(it.formula), 'info'));
+        if (it.value !== undefined && it.value !== null) head.appendChild(pill('= ' + String(it.value), it.is_error ? 'danger' : 'ok'));
+        if (typeof it.total_impact_cells === 'number') head.appendChild(pill('impact: ' + String(it.total_impact_cells), 'warn'));
+        if (typeof it.total_upstream_cells === 'number') head.appendChild(pill('upstream: ' + String(it.total_upstream_cells), 'info'));
+        if (Array.isArray(it.defined_name_refs)) {
+          for (const dn of it.defined_name_refs) {
+            if (canDrill) {
+              const dbtn = el('button', 'chip', 'name:' + dn);
+              dbtn.type = 'button';
+              dbtn.disabled = busy;
+              dbtn.addEventListener('click', () => traceTarget('name:' + dn));
+              head.appendChild(dbtn);
+            } else {
+              head.appendChild(pill('name:' + dn, 'warn'));
+            }
+          }
+        }
+        box.appendChild(head);
+        sec.appendChild(box);
+      }
+    }
+    wrap.appendChild(sec);
+  };
+
+  if (fmt === 'XLSX' && payload.mode === 'target') {
+    if (lin.target_node) {
+      renderNodeListSection('Target Node', [lin.target_node], 'Target node');
+    }
+    renderNodeListSection('Upstream Precedents (Click any node to drill in)', Array.isArray(lin.upstream_precedents) ? lin.upstream_precedents : [], 'No upstream precedents (input cell).');
+    renderNodeListSection('Downstream Impact Dependents (Click any node to drill in)', Array.isArray(lin.downstream_dependents) ? lin.downstream_dependents : [], 'No downstream dependents (leaf output cell).');
+  } else if (fmt === 'XLSX') {
+    if (Array.isArray(lin.defined_names) && lin.defined_names.length > 0) {
+      renderNodeListSection('Defined Names', lin.defined_names, 'None');
+    }
+    renderNodeListSection('Top Input Drivers (Highest Blast Radius)', Array.isArray(lin.top_drivers) ? lin.top_drivers : [], 'No formula drivers detected.');
+    renderNodeListSection('Top KPI Outputs (Deepest Formula Chains)', Array.isArray(lin.top_outputs) ? lin.top_outputs : [], 'No formula outputs detected.');
+    if (Array.isArray(lin.sheet_dependency_graph) && lin.sheet_dependency_graph.length > 0) {
+      const sgSec = el('div', 'section');
+      sgSec.appendChild(el('div', 'section-title', 'Cross-Sheet Dependency Graph (' + String(lin.sheet_dependency_graph.length) + ')'));
+      for (const e of lin.sheet_dependency_graph) {
+        sgSec.appendChild(el('div', 'item item-info', String(e.from_sheet) + ' -> ' + String(e.to_sheet) + ' (' + String(e.edge_count) + ' refs)'));
+      }
+      wrap.appendChild(sgSec);
+    }
+  } else {
+    wrap.appendChild(el('pre', 'json-box', JSON.stringify(lin, null, 2)));
+  }
+
+  wrap.appendChild(buildFooter());
+  return wrap;
+}
+
 function render() {
   clear(root);
   if (busy) {
@@ -1139,6 +1387,7 @@ function render() {
   const mode = detectMode(lastPayload);
   if (mode === 'welcome') root.appendChild(renderWelcome(lastPayload));
   else if (mode === 'quality') root.appendChild(renderQuality(lastPayload));
+  else if (mode === 'trace') root.appendChild(renderTrace(lastPayload));
   else if (mode === 'diff') root.appendChild(renderDiff(lastPayload));
   else if (mode === 'context') root.appendChild(renderContext(lastPayload));
   else if (mode === 'ooxml_audit') root.appendChild(renderAudit(lastPayload, false));

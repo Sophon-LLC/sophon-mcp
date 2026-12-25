@@ -1,7 +1,7 @@
 {
   "name": "@sophon-llc/sophon-mcp",
-  "version": "1.6.0",
-  "description": "Zero-dependency MIT MCP server (stdio + Streamable HTTP, MCP 2025-06-18) for local PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security auditing, Progressive OOXML Context (L0-L2), L3 Semantic Diffing, Deterministic OOXML Quality & Formula-Graph Verification, invisible Unicode scanning, and 17 open voice-agent benchmarks + 25 PDF/OOXML fixtures.",
+  "version": "1.7.0",
+  "description": "Zero-dependency MIT MCP server (stdio + Streamable HTTP, MCP 2025-06-18 + SEP-1865 + OpenAI ChatGPT Apps SDK) for local PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security auditing, Progressive OOXML Context (L0-L2), L3 Semantic Diffing, Deterministic OOXML Quality & Formula-Graph Verification, OOXML Lineage & Impact Tracing, invisible Unicode scanning, and 17 open voice-agent benchmarks + 25 PDF/OOXML fixtures.",
   "license": "MIT",
   "type": "module",
   "main": "src/index.mjs",
@@ -11,7 +11,8 @@
     "sophon-ooxml-audit": "bin/audit-ooxml.mjs",
     "sophon-ooxml-context": "bin/ooxml-context.mjs",
     "sophon-ooxml-diff": "bin/ooxml-diff.mjs",
-    "sophon-ooxml-verify": "bin/ooxml-verify.mjs"
+    "sophon-ooxml-verify": "bin/ooxml-verify.mjs",
+    "sophon-ooxml-trace": "bin/ooxml-trace.mjs"
   },
   "scripts": {
     "start": "node src/index.mjs",

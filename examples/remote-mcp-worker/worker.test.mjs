@@ -60,15 +60,15 @@ function makeTinyDocx(bodyXml) {
   return Buffer.concat([...localParts, cdBuf, eocd]);
 }
 
-test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return stateless discovery metadata for v1.6.0', async () => {
+test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return stateless discovery metadata for v1.7.0', async () => {
   const healthRes = await worker.fetch(new Request('https://mcp.example.com/health'));
   assert.equal(healthRes.status, 200);
   const health = await healthRes.json();
   assert.equal(health.ok, true);
   assert.equal(health.stateless, true);
-  assert.equal(health.tools.length, 10);
+  assert.equal(health.tools.length, 11);
   assert.equal(health.resources.length, 4);
-  assert.equal(health.prompts.length, 5);
+  assert.equal(health.prompts.length, 6);
 
   const headHealth = await worker.fetch(new Request('https://mcp.example.com/health', { method: 'HEAD' }));
   assert.equal(headHealth.status, 200);
@@ -95,7 +95,7 @@ test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return state
   assert.equal(wellKnownRes.status, 200);
   const wk = await wellKnownRes.json();
   assert.equal(wk.name, 'io.github.Sophon-LLC/sophon-mcp');
-  assert.equal(wk.version, '1.6.0');
+  assert.equal(wk.version, '1.7.0');
   assert.equal(wk.endpoint, 'https://mcp.example.com/mcp');
   assert.equal(wk.serverCard, 'https://mcp.example.com/.well-known/mcp/server-card.json');
 
@@ -104,12 +104,12 @@ test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return state
   const card = await cardRes.json();
   assert.equal(card.version, '1.0');
   assert.equal(card.protocolVersion, '2025-06-18');
-  assert.equal(card.serverInfo.version, '1.6.0');
+  assert.equal(card.serverInfo.version, '1.7.0');
   assert.equal(card.transport.type, 'streamable-http');
   assert.equal(card.transport.endpoint, 'https://mcp.example.com/mcp');
-  assert.equal(card.tools.length, 10);
+  assert.equal(card.tools.length, 11);
   assert.equal(card.resources.length, 4);
-  assert.equal(card.prompts.length, 5);
+  assert.equal(card.prompts.length, 6);
   assert.equal(card.mcpApps.resourceUri, 'ui://cue-office/inspector.html');
   assert.ok(card.tools.every((t) => typeof t.title === 'string' && typeof t.inputSchema === 'object'));
   const openCardTool = card.tools.find((t) => t.name === 'open_cue_office_inspector');
@@ -249,7 +249,7 @@ test('POST /mcp negotiates protocolVersion and serves tools, resources, and prom
       })
     )
     .then((r) => r.json());
-  assert.equal(listJson.result.tools.length, 10);
+  assert.equal(listJson.result.tools.length, 11);
 
   const appRead = await worker
     .fetch(
@@ -437,12 +437,39 @@ test('POST /mcp audits base64 PDF, base64 OOXML, and invisible Unicode while rej
   assert.equal(verifyJson.result.structuredContent.content_trust, 'untrusted_document_data');
   assert.ok(verifyJson.result.structuredContent.checks.some((c) => c.rule_id === 'SOPHON-VERIFY-007'));
 
+  const traceDocxB64 = makeTinyDocx(
+    '<w:p><w:r><w:t>This agreement defines ("Confidential Information") as trade secrets.</w:t></w:r></w:p>' +
+      '<w:p><w:r><w:t>"Confidential Information" means only written materials.</w:t></w:r></w:p>'
+  ).toString('base64');
+  const traceJson = await worker
+    .fetch(
+      new Request('https://mcp.example.com/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 36,
+          method: 'tools/call',
+          params: {
+            name: 'trace_ooxml_lineage',
+            arguments: { ooxml_base64: traceDocxB64 },
+          },
+        }),
+      })
+    )
+    .then((r) => r.json());
+  assert.equal(traceJson.result.structuredContent.valid_ooxml_package, true);
+  assert.equal(traceJson.result.structuredContent.format, 'docx');
+  assert.equal(traceJson.result.structuredContent.content_trust, 'untrusted_document_data');
+  assert.equal(traceJson.result.structuredContent.summary.duplicate_definitions_count, 1);
+
   for (const [tool, toolArgs] of [
     ['audit_pdf_bytes_locally', { file_path: '/etc/passwd' }],
     ['audit_ooxml_locally', { file_path: '/etc/passwd' }],
     ['inspect_ooxml_context', { file_path: '/etc/passwd' }],
     ['diff_ooxml_documents', { before_file_path: '/etc/passwd', after_file_path: '/etc/passwd' }],
     ['verify_ooxml_quality', { file_path: '/etc/passwd' }],
+    ['trace_ooxml_lineage', { file_path: '/etc/passwd' }],
     ['scan_invisible_unicode', { file_path: '/etc/passwd' }],
   ]) {
     const blockedJson = await worker

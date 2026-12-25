@@ -1,4 +1,4 @@
-"""Zero-dependency Python stdlib Deterministic OOXML Quality & Formula-Graph Verifier (v1.4.0).
+"""Zero-dependency Python stdlib Deterministic OOXML Quality & Formula-Graph Verifier (v1.5.0).
 
 Exact 1:1 mirror of src/ooxml-verify.mjs & bin/ooxml-verify.mjs:
   - XLSX: shared-formula expansion, directed precedent graph + iterative 3-color DFS cycle detection,
@@ -108,6 +108,30 @@ SARIF_VERIFY_RULES: list[dict[str, Any]] = [
         "shortDescription": {"text": "Unaccepted tracked changes, comments, hidden slides, or speaker notes present before delivery"},
         "defaultConfiguration": {"level": "warning"},
     },
+    {
+        "id": "SOPHON-VERIFY-011",
+        "name": "BrokenDefinedNameOrExternalWorkbookLink",
+        "shortDescription": {"text": "Excel <definedName> contains #REF!/dangling worksheet target, or workbook links to external workbooks"},
+        "defaultConfiguration": {"level": "error"},
+    },
+    {
+        "id": "SOPHON-VERIFY-012",
+        "name": "BrokenFieldCrossReferenceOrDuplicateDefinedTerm",
+        "shortDescription": {"text": "DOCX REF/PAGEREF field targets a missing bookmark or defines the same quoted term multiple times"},
+        "defaultConfiguration": {"level": "error"},
+    },
+    {
+        "id": "SOPHON-VERIFY-013",
+        "name": "PresentationAccessibilityOrMicroTextIssue",
+        "shortDescription": {"text": "PPTX image missing WCAG alt-text (descr) or slide contains unreadable micro-text (<10pt)"},
+        "defaultConfiguration": {"level": "warning"},
+    },
+    {
+        "id": "SOPHON-VERIFY-014",
+        "name": "PresentationBrandFontDriftOrBrokenSlideLink",
+        "shortDescription": {"text": "PPTX exceeds 3 explicit font families or contains a broken internal slide-jump hyperlink"},
+        "defaultConfiguration": {"level": "warning"},
+    },
 ]
 
 _JS_WS_CH = r"[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]"
@@ -116,8 +140,10 @@ _ASCII_INT_RE = re.compile(r"^[0-9]+$")
 
 _FORMULA_ERR_RE = re.compile(r"^#(?:REF!|DIV/0!|VALUE!|NAME\?|N/A|NUM!|NULL!)$")
 _VOLATILE_FUNC_RE = re.compile(rf"(INDIRECT|OFFSET|NOW|TODAY|RAND|RANDBETWEEN|INFO|CELL){_JS_WS_CH}*\(", re.IGNORECASE)
+_JS_NON_WS_IN_BRACKET = r"[^\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff\]\r\n]"
+_JS_NON_WS_OR_SEP_IN_BRACKET = r"[^\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff:\-\]\r\n]"
 _PLACEHOLDER_RE = re.compile(
-    rf"(\{{\{{[^{{}}\r\n]{{1,80}}\}}\}}|\[{_JS_WS_CH}*(?:TBD|TODO|FIXME|INSERT(?:{_JS_WS_CH}+[^\]\r\n]{{1,60}})?|PLACEHOLDER(?:{_JS_WS_CH}*[:\-]?{_JS_WS_CH}*[^\]\r\n]{{0,40}})?){_JS_WS_CH}*\]|<<[^<>\r\n]{{1,60}}>>|(?<![A-Za-z0-9_])Lorem{_JS_WS_CH}+ipsum(?![A-Za-z0-9_]))",
+    rf"(\{{\{{[^{{}}\r\n]{{1,80}}\}}\}}|\[{_JS_WS_CH}*(?:TBD|TODO|FIXME|INSERT(?:{_JS_WS_CH}+{_JS_NON_WS_IN_BRACKET}(?:[^\]\r\n]{{0,58}}{_JS_NON_WS_IN_BRACKET})?)?|PLACEHOLDER(?:{_JS_WS_CH}*[:\-](?:{_JS_WS_CH}*{_JS_NON_WS_IN_BRACKET}(?:[^\]\r\n]{{0,38}}{_JS_NON_WS_IN_BRACKET})?)?|{_JS_WS_CH}+{_JS_NON_WS_OR_SEP_IN_BRACKET}(?:[^\]\r\n]{{0,38}}{_JS_NON_WS_IN_BRACKET})?)?){_JS_WS_CH}*\]|<<[^<>\r\n]{{1,60}}>>|(?<![A-Za-z0-9_])Lorem{_JS_WS_CH}+ipsum(?![A-Za-z0-9_]))",
     re.IGNORECASE,
 )
 _PPTX_DEFAULT_PLACEHOLDER_RE = re.compile(
@@ -632,10 +658,8 @@ def _parse_xlsx_for_verify(part_map: dict[str, str], strip_invisible: bool, incl
         def on_ws_open(local: str, attrs: dict[str, str], sc: bool) -> None:
             nonlocal parsed_cell_total
             if local == "row":
-                try:
-                    r_num = int(attrs.get("r") or 0)
-                except ValueError:
-                    r_num = 0
+                r_raw = str(attrs.get("r") or "").strip()
+                r_num = int(r_raw) if _ASCII_INT_RE.match(r_raw) else 0
                 state_box["row"] = r_num if r_num > 0 else state_box["row"] + 1
                 state_box["row_cell_idx"] = 0
             elif local == "c" and parsed_cell_total < _MAX_XLSX_CELLS_VERIFY:
@@ -777,6 +801,752 @@ def _parse_xlsx_for_verify(part_map: dict[str, str], strip_invisible: bool, incl
     return {"sheets": sheets, "fullCalcOnLoad": full_calc_on_load}
 
 
+def _safe_percent_decode(text: str) -> str:
+    try:
+        # Match JS decodeURIComponent strict UTF-8 behavior first
+        raw = urllib.parse.unquote_to_bytes(text)
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        def _rep(m: re.Match[str]) -> str:
+            code = int(m.group(1), 16)
+            return chr(code) if 0x20 <= code <= 0x7E else m.group(0)
+        return re.sub(r"%([0-9a-fA-F]{2})", _rep, text)
+
+
+def _redact_external_workbook_hint(raw_target: str) -> str:
+    s = re.sub(r"[\x00-\x1f\x7f]", "", str(raw_target or "")).strip()
+    if not s:
+        return "[external-workbook]"
+    s = re.split(r"[?#]", s, maxsplit=1)[0].strip()
+    if not s:
+        return "[external-workbook]"
+
+    if s.startswith("\\\\") or s.startswith("//"):
+        norm_unc = _safe_percent_decode(s.replace("\\", "/")).replace("\\", "/")
+        parts = [p for p in norm_unc.split("/") if p]
+        if len(parts) >= 3:
+            return f"UNC://.../{_slice_cp(parts[-1], 48)}"
+        return "UNC://[redacted]"
+
+    sm = re.match(r"^([a-zA-Z][a-zA-Z0-9+.-]*):(.*)$", s)
+    if sm:
+        scheme = sm.group(1).lower()
+        rest_raw = sm.group(2).replace("\\", "/")
+        if scheme in ("http", "https"):
+            if not rest_raw.startswith("//"):
+                return f"{scheme}://[redacted]"
+            after = rest_raw[2:]
+            slash = after.find("/")
+            raw_auth = after if slash == -1 else after[:slash]
+            raw_path = "" if slash == -1 else after[slash + 1 :]
+            at_idx = raw_auth.rfind("@")
+            host_port = raw_auth if at_idx == -1 else raw_auth[at_idx + 1 :]
+            if host_port.startswith("["):
+                cb = host_port.find("]")
+                host = "" if cb == -1 else host_port[: cb + 1].lower()
+            else:
+                ci = host_port.find(":")
+                host = (host_port if ci == -1 else host_port[:ci]).lower()
+            if not host:
+                return f"{scheme}://[redacted]"
+            segs = [p for p in _safe_percent_decode(raw_path).replace("\\", "/").split("/") if p]
+            base = segs[-1] if segs else ""
+            return f"{scheme}://{_slice_cp(host, 64)}" + (f"/.../{_slice_cp(base, 48)}" if base else "")
+        if scheme == "file":
+            decoded_rest = _safe_percent_decode(rest_raw).replace("\\", "/")
+            lm = re.match(r"^/+", decoded_rest)
+            lead_slashes = len(lm.group(0)) if lm else 0
+            segs = [p for p in decoded_rest.split("/") if p]
+            if lead_slashes == 2 or lead_slashes >= 4:
+                if not segs:
+                    return "UNC://[redacted]"
+                if segs[0].lower() == "localhost":
+                    segs = segs[1:]
+                else:
+                    tail = segs[-1] if len(segs) >= 3 else ""
+                    if tail and "@" not in tail:
+                        return f"UNC://.../{_slice_cp(tail, 48)}"
+                    return "UNC://[redacted]"
+            base = segs[-1] if segs else ""
+            if not base or re.fullmatch(r"[A-Za-z]:", base) or "@" in base:
+                return "[external-workbook]"
+            return _slice_cp(base, 64)
+        if len(scheme) == 1:
+            segs = [p for p in _safe_percent_decode(s.replace("\\", "/")).replace("\\", "/").split("/") if p]
+            base = segs[-1] if segs else ""
+            if not base or re.fullmatch(r"[A-Za-z]:", base) or "@" in base:
+                return "[external-workbook]"
+            return _slice_cp(base, 64)
+        if rest_raw.startswith("//"):
+            after = rest_raw[2:]
+            slash = after.find("/")
+            if slash == -1:
+                return f"{scheme}://[redacted]"
+            segs = [p for p in _safe_percent_decode(after[slash + 1 :]).replace("\\", "/").split("/") if p]
+            base = segs[-1] if segs else ""
+            return f"{scheme}://.../{_slice_cp(base, 48)}" if (base and "@" not in base) else f"{scheme}://[redacted]"
+        return f"{scheme}://[redacted]"
+
+    segs = [p for p in _safe_percent_decode(s.replace("\\", "/")).replace("\\", "/").split("/") if p]
+    base = segs[-1] if segs else ""
+    return _slice_cp(base, 64) if base else "[external-workbook]"
+
+
+def _collect_external_workbook_links(part_map: dict[str, str], strip_invisible: bool = True) -> list[dict[str, str]]:
+    link_parts = sorted(p for p in part_map if re.match(r"^xl/externallinks/externallink\d+\.xml$", p, re.IGNORECASE))
+    links: list[dict[str, str]] = []
+    for part in link_parts[:50]:
+        slash = part.rfind("/")
+        rels_path = f"{part[:slash]}/_rels/{part[slash + 1:]}.rels"
+        rels_xml = _get_clean_xml(part_map, rels_path)
+        preferred_target = [""]
+        fallback_target = [""]
+
+        def on_rel_open(local: str, attrs: dict[str, str], _sc: bool) -> None:
+            if local.lower() == "relationship":
+                raw_target = str(attrs.get("Target") or attrs.get("target") or "").strip()
+                if not raw_target:
+                    return
+                rtype = str(attrs.get("Type") or attrs.get("type") or "").lower()
+                if not preferred_target[0] and "externallinkpath" in rtype:
+                    preferred_target[0] = raw_target
+                elif not fallback_target[0]:
+                    fallback_target[0] = raw_target
+
+        if rels_xml:
+            scan_xml_linear(rels_xml, on_open=on_rel_open)
+        chosen = preferred_target[0] or fallback_target[0]
+        hint = (
+            _sanitize_text(_redact_external_workbook_hint(chosen), strip_invisible)
+            if chosen
+            else "[external-workbook]"
+        )
+        links.append({"part": part, "target_hint": hint})
+    return links
+
+
+def _parse_workbook_defined_names(
+    part_map: dict[str, str],
+    sheets: list[dict[str, Any]],
+    strip_invisible: bool,
+    include_hidden: bool = False,
+) -> tuple[list[dict[str, Any]], int]:
+    wb_xml = _get_clean_xml(part_map, "xl/workbook.xml")
+    if not wb_xml:
+        return [], 0
+
+    all_sheets_lower = {s["name"].lower(): s for s in sheets}
+    raw_names: list[dict[str, Any]] = []
+    cur: list[dict[str, Any] | None] = [None]
+
+    def on_open(local: str, attrs: dict[str, str], sc: bool) -> None:
+        if local == "definedName":
+            nm = _slice_cp(_js_trim(_sanitize_text(attrs.get("name") or "", strip_invisible)), 120)
+            hid = "hidden" in attrs and _is_attr_truthy(attrs.get("hidden"))
+            ls_raw = str(attrs.get("localSheetId") or "").strip() if "localSheetId" in attrs else ""
+            ls_id = int(ls_raw) if _ASCII_INT_RE.match(ls_raw) else None
+            if nm:
+                rec = {"name": nm, "hidden": hid, "localSheetId": ls_id, "chunks": []}
+                if sc:
+                    raw_names.append(rec)
+                else:
+                    cur[0] = rec
+
+    def on_text(raw: str) -> None:
+        if cur[0] is not None:
+            cur[0]["chunks"].append(decode_xml_entities(raw))
+
+    def on_close(local: str) -> None:
+        if local == "definedName" and cur[0] is not None:
+            raw_names.append(cur[0])
+            cur[0] = None
+
+    scan_xml_linear(wb_xml, on_open=on_open, on_text=on_text, on_close=on_close)
+
+    defined_names: list[dict[str, Any]] = []
+    hidden_skipped = 0
+
+    for dn in raw_names[:500]:
+        formula = _js_trim(_sanitize_text(_js_trim("".join(dn["chunks"])), strip_invisible)).lstrip("=").strip()
+        ls_id = dn["localSheetId"]
+        scope_sheet = sheets[ls_id] if (ls_id is not None and 0 <= ls_id < len(sheets)) else None
+        scope = scope_sheet["name"] if scope_sheet else "workbook"
+        scrubbed = _strip_formula_strings(formula)
+        has_ref_err = bool(re.search(r"#REF!", scrubbed, re.IGNORECASE))
+        is_external = bool(re.search(r"\[[^\]]+\]", scrubbed))
+        default_sh = scope_sheet["name"] if scope_sheet else (sheets[0]["name"] if sheets else "Sheet1")
+        refs = extract_formula_refs(formula, default_sh)
+
+        refs_hidden = False
+        missing_sheets: list[str] = []
+        resolved_refs: list[dict[str, Any]] = []
+
+        for r in refs:
+            target_sheets: list[str] = []
+            if "endSheet" in r and r["endSheet"] is not None:
+                s1 = all_sheets_lower.get(r["sheet"].lower())
+                s2 = all_sheets_lower.get(r["endSheet"].lower())
+                if not s1:
+                    missing_sheets.append(r["sheet"])
+                if not s2:
+                    missing_sheets.append(r["endSheet"])
+                if s1 and s2:
+                    lo, hi = min(s1["index"], s2["index"]), max(s1["index"], s2["index"])
+                    for si in range(lo, hi + 1):
+                        tab = sheets[si]
+                        if tab["state"] != "visible":
+                            refs_hidden = True
+                        if include_hidden or tab["state"] == "visible":
+                            target_sheets.append(tab["name"])
+            elif r["explicitSheet"]:
+                tab = all_sheets_lower.get(r["sheet"].lower())
+                if not tab:
+                    missing_sheets.append(r["sheet"])
+                else:
+                    if tab["state"] != "visible":
+                        refs_hidden = True
+                    if include_hidden or tab["state"] == "visible":
+                        target_sheets.append(tab["name"])
+            elif scope_sheet is not None:
+                if scope_sheet["state"] != "visible":
+                    refs_hidden = True
+                if include_hidden or scope_sheet["state"] == "visible":
+                    target_sheets.append(scope_sheet["name"])
+
+            for sh in target_sheets:
+                c1 = _col_num_to_letters(r["c1"])
+                c2 = _col_num_to_letters(r["c2"])
+                if not c1 or not c2:
+                    continue
+                lbl = f"{sh}!{c1}{r['r1']}" if (r["r1"] == r["r2"] and r["c1"] == r["c2"]) else f"{sh}!{c1}{r['r1']}:{c2}{r['r2']}"
+                resolved_refs.append({"sheet": sh, "r1": r["r1"], "r2": r["r2"], "c1": r["c1"], "c2": r["c2"], "label": lbl})
+
+        fenced = dn["hidden"] or bool(scope_sheet and scope_sheet["state"] != "visible") or refs_hidden
+        if not include_hidden and fenced:
+            hidden_skipped += 1
+            defined_names.append({
+                "name": dn["name"],
+                "scope": scope,
+                "hidden_fenced": True,
+                "is_builtin": dn["name"].startswith("_xlnm."),
+            })
+            continue
+
+        status = "ok"
+        if has_ref_err:
+            status = "broken_ref"
+        elif missing_sheets:
+            status = "dangling_sheet"
+        elif is_external:
+            status = "external"
+
+        dedup_missing = list(dict.fromkeys(missing_sheets))
+        defined_names.append({
+            "name": dn["name"],
+            "scope": scope,
+            "hidden_fenced": False,
+            "is_builtin": dn["name"].startswith("_xlnm."),
+            "formula": f"={formula}" if formula else "",
+            "status": status,
+            "missing_sheets": dedup_missing,
+            "resolved_refs": resolved_refs[:20],
+        })
+
+    return defined_names, hidden_skipped
+
+
+def _extract_formula_identifier_tokens(formula: str) -> list[str]:
+    s = _strip_formula_strings(str(formula or ""))
+    n = len(s)
+    tokens: list[str] = []
+    seen: set[str] = set()
+    last_close = s.rfind("]")
+    i = 0
+    while i < n:
+        ch = s[i]
+        if ch == "[":
+            if i < last_close:
+                close_idx = s.find("]", i + 1)
+                if close_idx != -1:
+                    i = close_idx + 1
+                    continue
+            i += 1
+            continue
+        if ch == "'":
+            _, _, i = _parse_quoted_sheet_at(s, i)
+            continue
+        prev = s[i - 1] if i > 0 else ""
+        if not _is_formula_ident_char(prev) and prev not in ("!", "."):
+            if ch == "_" or unicodedata.category(ch)[0] == "L":
+                span = _parse_unquoted_sheet_span_at(s, i)
+                if span is not None:
+                    raw_tok, end_pos = span
+                    nxt = s[end_pos] if end_pos < n else ""
+                    if nxt not in ("(", "!", ":"):
+                        up = raw_tok.upper()
+                        if up not in ("TRUE", "FALSE") and _parse_a1_at(raw_tok, 0) is None:
+                            key = raw_tok.lower()
+                            if key not in seen:
+                                seen.add(key)
+                                tokens.append(raw_tok)
+                    i = end_pos
+                    continue
+        i += 1
+    return tokens
+
+
+_DOCX_PAREN_DEF_RE = re.compile(
+    rf"\((?:(?:the|a|an|each,?{_JS_WS_CH}+(?:a|an)|collectively,?(?:{_JS_WS_CH}+the)?){_JS_WS_CH}+)?(?:\"|\u201c)([A-Z][A-Za-z0-9 -]{{1,48}})(?:\"|\u201d)\)"
+)
+_DOCX_INLINE_DEF_RE = re.compile(
+    rf"(?:\"|\u201c)([A-Z][A-Za-z0-9 -]{{1,48}})(?:\"|\u201d){_JS_WS_CH}+(?:shall{_JS_WS_CH}+mean|means|is{_JS_WS_CH}+defined{_JS_WS_CH}+as|refers{_JS_WS_CH}+to)\b"
+)
+
+
+def _norm_defined_term(raw: str) -> str:
+    t = _js_trim(str(raw or ""))
+    if len(t) < 2 or len(t) > 48:
+        return ""
+    if "  " in t or re.match(r"^[0-9\s-]+$", t):
+        return ""
+    if len(t.split()) > 6:
+        return ""
+    return t
+
+
+def _tokenize_field_instr(instr: str) -> list[str]:
+    s = _js_trim(str(instr or ""))
+    toks: list[str] = []
+    i = 0
+    n = len(s)
+    while i < n and len(toks) < 12:
+        while i < n and _JS_WS_RE.match(s[i]):
+            i += 1
+        if i >= n:
+            break
+        if s[i] == '"':
+            j = i + 1
+            while j < n and s[j] != '"':
+                j += 1
+            toks.append(s[i + 1 : j])
+            i = j + 1 if j < n else n
+        else:
+            j = i
+            while j < n and not _JS_WS_RE.match(s[j]):
+                j += 1
+            toks.append(s[i:j])
+            i = j
+    return toks
+
+
+def _parse_ref_field_instr(instr: str) -> dict[str, str] | None:
+    toks = _tokenize_field_instr(instr)
+    if len(toks) < 2:
+        return None
+    kind = toks[0].upper()
+    if kind not in ("REF", "PAGEREF"):
+        return None
+    for tk in toks[1:]:
+        clean = _js_trim(tk)
+        if not clean or clean.startswith("\\"):
+            continue
+        return {"kind": kind, "target": clean}
+    return None
+
+
+def _extract_docx_refs_and_terms(
+    part_map: dict[str, str],
+    doc: dict[str, Any],
+    strip_invisible: bool,
+    include_hidden: bool,
+) -> dict[str, Any]:
+    bookmarks: set[str] = set()
+    hyperlink_anchors: list[str] = []
+    field_refs: list[dict[str, str]] = []
+
+    doc_xml = _get_clean_xml(part_map, "word/document.xml")
+    if doc_xml:
+        st: dict[str, Any] = {
+            "del_depth": 0,
+            "in_run": False,
+            "in_rpr": False,
+            "run_hidden": False,
+            "in_instr": False,
+            "hl_stack": [],
+            "simple_fld_stack": [],
+            "fld_stack": [],
+        }
+
+        def on_open(local: str, attrs: dict[str, str], sc: bool) -> None:
+            if local in ("del", "moveFrom") and not sc:
+                st["del_depth"] += 1
+                if st["hl_stack"]:
+                    st["hl_stack"][-1]["hadAnyRunOrDel"] = True
+                if st["simple_fld_stack"]:
+                    st["simple_fld_stack"][-1]["hadAnyRunOrDel"] = True
+            elif local == "bookmarkStart":
+                if include_hidden or st["del_depth"] == 0:
+                    nm = _js_trim(_sanitize_text(str(attrs.get("w:name") or attrs.get("name") or ""), strip_invisible))
+                    if nm:
+                        bookmarks.add(nm)
+            elif local == "hyperlink":
+                anc = _js_trim(_sanitize_text(str(attrs.get("w:anchor") or attrs.get("anchor") or ""), strip_invisible))
+                entry = {
+                    "anchor": anc,
+                    "inDeleted": st["del_depth"] > 0,
+                    "hadAnyRunOrDel": False,
+                    "visibleRunCount": 0,
+                }
+                if sc:
+                    if anc and anc.lower() != "_top" and (include_hidden or not entry["inDeleted"]):
+                        hyperlink_anchors.append(anc)
+                else:
+                    st["hl_stack"].append(entry)
+            elif local == "fldSimple":
+                instr = str(attrs.get("w:instr") or attrs.get("instr") or "")
+                parsed_raw = _parse_ref_field_instr(instr)
+                clean_target = _js_trim(_sanitize_text(parsed_raw["target"], strip_invisible)) if parsed_raw else ""
+                parsed = (
+                    {"kind": parsed_raw["kind"], "target": clean_target}
+                    if parsed_raw and clean_target and clean_target.lower() != "_top"
+                    else None
+                )
+                entry = {
+                    "parsed": parsed,
+                    "inDeleted": st["del_depth"] > 0,
+                    "hadAnyRunOrDel": False,
+                    "visibleRunCount": 0,
+                }
+                if sc:
+                    if parsed and (include_hidden or not entry["inDeleted"]):
+                        field_refs.append(parsed)
+                else:
+                    st["simple_fld_stack"].append(entry)
+            elif local == "r":
+                st["in_run"] = not sc
+                st["run_hidden"] = False
+                if st["hl_stack"]:
+                    cur = st["hl_stack"][-1]
+                    cur["hadAnyRunOrDel"] = True
+                    if sc and st["del_depth"] == 0:
+                        cur["visibleRunCount"] += 1
+                if st["simple_fld_stack"]:
+                    cur = st["simple_fld_stack"][-1]
+                    cur["hadAnyRunOrDel"] = True
+                    if sc and st["del_depth"] == 0:
+                        cur["visibleRunCount"] += 1
+            elif st["in_run"] and local == "rPr" and not sc:
+                st["in_rpr"] = True
+            elif st["in_rpr"] and local in ("vanish", "webHidden"):
+                val = attrs.get("w:val") if "w:val" in attrs else attrs.get("val")
+                if _is_attr_truthy(val):
+                    st["run_hidden"] = True
+            elif local == "fldChar":
+                ftype = str(attrs.get("w:fldCharType") or attrs.get("fldCharType") or "").strip().lower()
+                if ftype == "begin" and len(st["fld_stack"]) < 16:
+                    st["fld_stack"].append({
+                        "instrChunks": [],
+                        "inResult": False,
+                        "inDeleted": st["del_depth"] > 0,
+                        "hadInstrRun": False,
+                        "visibleInstrRun": False,
+                    })
+                elif ftype == "separate" and st["fld_stack"]:
+                    st["fld_stack"][-1]["inResult"] = True
+                elif ftype == "end" and st["fld_stack"]:
+                    top = st["fld_stack"].pop()
+                    if include_hidden or (not top["inDeleted"] and (not top["hadInstrRun"] or top["visibleInstrRun"])):
+                        parsed = _parse_ref_field_instr("".join(top["instrChunks"]))
+                        if parsed:
+                            clean_t = _js_trim(_sanitize_text(parsed["target"], strip_invisible))
+                            if clean_t and clean_t.lower() != "_top":
+                                field_refs.append({"kind": parsed["kind"], "target": clean_t})
+            elif local == "instrText" and not sc and st["fld_stack"]:
+                top = st["fld_stack"][-1]
+                if not top["inResult"]:
+                    st["in_instr"] = True
+                    top["hadInstrRun"] = True
+                    if st["del_depth"] == 0 and not st["run_hidden"]:
+                        top["visibleInstrRun"] = True
+
+        def on_text(raw: str) -> None:
+            if st["in_instr"] and st["fld_stack"]:
+                st["fld_stack"][-1]["instrChunks"].append(decode_xml_entities(raw))
+
+        def on_close(local: str) -> None:
+            if local == "instrText":
+                st["in_instr"] = False
+            elif local == "rPr":
+                st["in_rpr"] = False
+            elif local == "r":
+                if st["in_run"] and st["del_depth"] == 0 and not st["run_hidden"]:
+                    if st["hl_stack"]:
+                        st["hl_stack"][-1]["visibleRunCount"] += 1
+                    if st["simple_fld_stack"]:
+                        st["simple_fld_stack"][-1]["visibleRunCount"] += 1
+                st["in_run"] = False
+                st["run_hidden"] = False
+            elif local in ("del", "moveFrom"):
+                if st["del_depth"] > 0:
+                    st["del_depth"] -= 1
+            elif local == "hyperlink" and st["hl_stack"]:
+                entry = st["hl_stack"].pop()
+                anc = entry["anchor"]
+                if anc and anc.lower() != "_top":
+                    if include_hidden or (not entry["inDeleted"] and (not entry["hadAnyRunOrDel"] or entry["visibleRunCount"] > 0)):
+                        hyperlink_anchors.append(anc)
+            elif local == "fldSimple" and st["simple_fld_stack"]:
+                entry = st["simple_fld_stack"].pop()
+                if entry["parsed"]:
+                    if include_hidden or (not entry["inDeleted"] and (not entry["hadAnyRunOrDel"] or entry["visibleRunCount"] > 0)):
+                        field_refs.append(entry["parsed"])
+
+        scan_xml_linear(doc_xml, on_open=on_open, on_text=on_text, on_close=on_close)
+
+    term_map: dict[str, dict[str, Any]] = {}
+    for p in doc.get("paragraphs") or []:
+        txt = str(p.get("text") or "")
+        if not txt:
+            continue
+        seen_in_para: set[str] = set()
+        for pat in (_DOCX_PAREN_DEF_RE, _DOCX_INLINE_DEF_RE):
+            for m in pat.finditer(txt):
+                term = _norm_defined_term(m.group(1))
+                if not term:
+                    continue
+                key = term.lower()
+                if key in seen_in_para:
+                    continue
+                seen_in_para.add(key)
+                if key not in term_map and len(term_map) < 200:
+                    term_map[key] = {
+                        "term": _slice_cp(_sanitize_text(term, strip_invisible), 60),
+                        "definitions": [],
+                        "usages": [],
+                        "usage_count": 0,
+                        "duplicate_definition": False,
+                    }
+                rec = term_map.get(key)
+                if rec is not None and len(rec["definitions"]) < 20:
+                    rec["definitions"].append(f"para:{p['para_index']}")
+
+    defined_terms = sorted(term_map.values(), key=lambda x: x["term"])
+    if defined_terms:
+        by_exact = {rec["term"]: rec for rec in defined_terms}
+        def_sets = {rec["term"]: set(rec["definitions"]) for rec in defined_terms}
+        for rec in defined_terms:
+            rec["duplicate_definition"] = len(rec["definitions"]) > 1
+        ordered_terms = sorted((r["term"] for r in defined_terms if r["term"]), key=lambda s: (-len(s), s))
+        if ordered_terms:
+            combined = "|".join(re.escape(t) for t in ordered_terms)
+            all_terms_re = re.compile(rf"(?<![A-Za-z0-9_])(?:{combined})(?![A-Za-z0-9_])")
+            for p in doc.get("paragraphs") or []:
+                txt = str(p.get("text") or "")
+                if not txt:
+                    continue
+                anc = f"para:{p['para_index']}"
+                hits = {m.group(0) for m in all_terms_re.finditer(txt)}
+                for t in hits:
+                    rec = by_exact.get(t)
+                    if rec is None or anc in def_sets[t]:
+                        continue
+                    rec["usage_count"] += 1
+                    if len(rec["usages"]) < 50:
+                        rec["usages"].append(anc)
+            for tbl in doc.get("tables") or []:
+                anc = f"tbl:{tbl['table_index']}"
+                hits: set[str] = set()
+                for row in tbl.get("rows") or []:
+                    for cell in row:
+                        ctxt = str(cell or "")
+                        if ctxt:
+                            for m in all_terms_re.finditer(ctxt):
+                                hits.add(m.group(0))
+                for t in hits:
+                    rec = by_exact.get(t)
+                    if rec is None:
+                        continue
+                    rec["usage_count"] += 1
+                    if len(rec["usages"]) < 50:
+                        rec["usages"].append(anc)
+
+    def count_note_items(part_path: str, tag_name: str) -> int:
+        xml = _get_clean_xml(part_map, part_path)
+        if not xml:
+            return 0
+        cnt = [0]
+
+        def n_open(local: str, attrs: dict[str, str], _sc: bool) -> None:
+            if local == tag_name:
+                tp = str(attrs.get("w:type") or attrs.get("type") or "").lower()
+                if tp not in ("separator", "continuationseparator"):
+                    cnt[0] += 1
+
+        scan_xml_linear(xml, on_open=n_open)
+        return cnt[0]
+
+    return {
+        "bookmarks": bookmarks,
+        "hyperlink_anchors": hyperlink_anchors,
+        "field_refs": field_refs,
+        "defined_terms": defined_terms,
+        "footnotes_count": count_note_items("word/footnotes.xml", "footnote"),
+        "endnotes_count": count_note_items("word/endnotes.xml", "endnote"),
+    }
+
+
+def _extract_pptx_slide_diagnostics(
+    part_map: dict[str, str],
+    deck: dict[str, Any],
+    strip_invisible: bool,
+    include_hidden: bool,
+) -> dict[str, Any]:
+    slide_by_path: dict[str, dict[str, Any]] = {}
+    for s in deck.get("slides") or []:
+        if s.get("part_path"):
+            slide_by_path[s["part_path"].lstrip("/").lower()] = s
+    eligible = [s for s in (deck.get("slides") or []) if include_hidden or not s["hidden"]]
+    all_fonts: set[str] = set()
+    slide_graph: list[dict[str, Any]] = []
+    slide_diags: list[dict[str, Any]] = []
+
+    for s in eligible:
+        sp = s.get("part_path") or ""
+        slide_xml = _get_clean_xml(part_map, sp)
+        slash = sp.rfind("/")
+        rels_path = f"_rels/{sp}.rels" if slash == -1 else f"{sp[:slash]}/_rels/{sp[slash + 1:]}.rels"
+        slide_rels = _parse_rels_map(part_map, rels_path)
+
+        st: dict[str, Any] = {
+            "image_count": 0,
+            "missing_alt": 0,
+            "micro_runs": 0,
+            "min_pt": None,
+            "in_pic": False,
+            "pic_alt": False,
+            "pic_dec": False,
+            "in_run": False,
+            "in_rpr": False,
+            "run_sz": None,
+            "run_font": "",
+            "run_chunks": [],
+            "in_t": False,
+        }
+        slide_fonts: set[str] = set()
+
+        if slide_xml:
+            def on_open(local: str, attrs: dict[str, str], sc: bool) -> None:
+                if local == "pic" and not sc:
+                    st["in_pic"] = True
+                    st["pic_alt"] = False
+                    st["pic_dec"] = False
+                    st["image_count"] += 1
+                elif st["in_pic"] and local == "cNvPr":
+                    descr = _js_trim(_sanitize_text(str(attrs.get("descr") or ""), strip_invisible))
+                    title = _js_trim(_sanitize_text(str(attrs.get("title") or ""), strip_invisible))
+                    if descr or title:
+                        st["pic_alt"] = True
+                elif st["in_pic"] and local == "decorative":
+                    if "val" in attrs and _is_attr_truthy(attrs.get("val")):
+                        st["pic_dec"] = True
+                elif local == "r" and not sc:
+                    st["in_run"] = True
+                    st["in_rpr"] = False
+                    st["run_sz"] = None
+                    st["run_font"] = ""
+                    st["run_chunks"] = []
+                elif st["in_run"] and local == "rPr":
+                    sz_raw = str(attrs.get("sz") or "").strip()
+                    if _ASCII_INT_RE.match(sz_raw):
+                        sz_val = int(sz_raw)
+                        if 0 < sz_val <= 400000:
+                            st["run_sz"] = sz_val
+                    if not sc:
+                        st["in_rpr"] = True
+                elif st["in_rpr"] and local == "latin":
+                    tf = _js_trim(_sanitize_text(str(attrs.get("typeface") or ""), strip_invisible))
+                    if tf and not tf.startswith("+"):
+                        st["run_font"] = _slice_cp(tf, 64)
+                elif st["in_run"] and local == "t" and not sc:
+                    st["in_t"] = True
+
+            def on_text(raw: str) -> None:
+                if st["in_run"] and st["in_t"]:
+                    st["run_chunks"].append(decode_xml_entities(raw))
+
+            def on_close(local: str) -> None:
+                if local == "t":
+                    st["in_t"] = False
+                elif local == "rPr":
+                    st["in_rpr"] = False
+                elif local == "r" and st["in_run"]:
+                    txt = _js_trim("".join(st["run_chunks"]))
+                    if txt:
+                        if st["run_sz"] is not None:
+                            tenths = (st["run_sz"] + 5) // 10
+                            pt: int | float = tenths // 10 if tenths % 10 == 0 else tenths / 10.0
+                            if st["min_pt"] is None or pt < st["min_pt"]:
+                                st["min_pt"] = pt
+                            if st["run_sz"] < 1000:
+                                st["micro_runs"] += 1
+                        if st["run_font"]:
+                            slide_fonts.add(st["run_font"])
+                            all_fonts.add(st["run_font"])
+                    st["in_run"] = False
+                    st["in_rpr"] = False
+                elif local == "pic" and st["in_pic"]:
+                    if not st["pic_alt"] and not st["pic_dec"]:
+                        st["missing_alt"] += 1
+                    st["in_pic"] = False
+
+            scan_xml_linear(slide_xml, on_open=on_open, on_text=on_text, on_close=on_close)
+
+        outgoing: list[dict[str, Any]] = []
+        seen_targets: set[str] = set()
+        for rid, rel in slide_rels.items():
+            is_slide_rel = bool(re.search(r"/slide$", rel.get("type") or "", re.IGNORECASE))
+            if not is_slide_rel:
+                continue
+            if str(rel.get("targetMode") or "").lower() == "external":
+                continue
+            t_norm = str(rel.get("target") or "").lstrip("/").lower()
+            if not t_norm or t_norm in seen_targets:
+                continue
+            seen_targets.add(t_norm)
+            t_slide = slide_by_path.get(t_norm)
+            resolved = bool(t_slide) and (t_norm in part_map)
+            clean_fallback = _slice_cp(_sanitize_text(str(rel.get("rawTarget") or rel.get("target") or ""), strip_invisible), 64)
+            edge = {
+                "from_slide": s["slide_number"],
+                "from_anchor": s["anchor"],
+                "to_slide": t_slide["slide_number"] if t_slide else None,
+                "to_anchor": t_slide["anchor"] if t_slide else clean_fallback,
+                "resolved": resolved,
+            }
+            outgoing.append(edge)
+            slide_graph.append(edge)
+
+        slide_diags.append({
+            "slide_number": s["slide_number"],
+            "anchor": s["anchor"],
+            "title": s["title"],
+            "image_count": st["image_count"],
+            "missing_alt_text_images": st["missing_alt"],
+            "min_font_pt": st["min_pt"],
+            "micro_text_runs": st["micro_runs"],
+            "font_families": sorted(slide_fonts),
+            "outgoing_links": outgoing,
+        })
+
+    return {
+        "eligible_slides": eligible,
+        "hidden_slides_skipped": len(deck.get("slides") or []) - len(eligible),
+        "font_families": sorted(all_fonts),
+        "slide_graph": slide_graph,
+        "slide_diagnostics": slide_diags,
+    }
+
+
 def _find_circular_cycles(adj: dict[str, list[str]]) -> list[list[str]]:
     color: dict[str, int] = {}
     cycles: list[list[str]] = []
@@ -916,6 +1686,10 @@ def _verify_xlsx(part_map: dict[str, str], strip_invisible: bool, include_hidden
                                         "missing_sheet": _slice_cp(r["sheet"], 80),
                                     },
                                 })
+                            continue
+                        t_idx = sheet_index_lower.get(target_low)
+                        t_tab = wb["sheets"][t_idx] if t_idx is not None else None
+                        if r["explicitSheet"] and t_tab is not None and not include_hidden and t_tab["state"] != "visible":
                             continue
                         target_sheets.append(all_sheet_names_lower.get(target_low, r["sheet"]))
 
@@ -1090,6 +1864,44 @@ def _verify_xlsx(part_map: dict[str, str], strip_invisible: bool, include_hidden
             },
         })
 
+    defined_names, _ = _parse_workbook_defined_names(part_map, wb["sheets"], strip_invisible, include_hidden)
+    external_workbooks = _collect_external_workbook_links(part_map, strip_invisible)
+    broken_defined_names = 0
+    for dn in defined_names:
+        if dn.get("hidden_fenced"):
+            continue
+        if dn.get("status") in ("broken_ref", "dangling_sheet"):
+            broken_defined_names += 1
+            push_check({
+                "rule_id": "SOPHON-VERIFY-011",
+                "severity": "error",
+                "category": "formula_graph",
+                "anchor": f"name:{dn['name']}",
+                "message": (
+                    f'Defined name "{dn["name"]}" ({dn["scope"]}) contains a broken #REF! reference.'
+                    if dn["status"] == "broken_ref"
+                    else f'Defined name "{dn["name"]}" ({dn["scope"]}) references non-existent worksheet(s): {", ".join(dn.get("missing_sheets") or [])}.'
+                ),
+                "evidence": {
+                    "defined_name": dn["name"],
+                    "scope": dn["scope"],
+                    "status": dn["status"],
+                    "formula": _truncate_by_tokens(dn.get("formula") or "", 40)[0],
+                },
+            })
+    if external_workbooks:
+        push_check({
+            "rule_id": "SOPHON-VERIFY-011",
+            "severity": "warning",
+            "category": "formula_integrity",
+            "anchor": "all",
+            "message": f"Workbook links to {len(external_workbooks)} external workbook(s) (fragile offline / broken-link risk).",
+            "evidence": {
+                "external_workbooks_count": len(external_workbooks),
+                "targets": [x["target_hint"] for x in external_workbooks[:8]],
+            },
+        })
+
     return {
         "summary": {
             "sheets_inspected": len(eligible_sheets),
@@ -1104,6 +1916,8 @@ def _verify_xlsx(part_map: dict[str, str], strip_invisible: bool, include_hidden
             "hardcoded_plug_overrides": hardcoded_overrides_count,
             "formula_pattern_breaks": pattern_breaks_count,
             "volatile_formulas": volatile_formulas_count,
+            "broken_defined_names": broken_defined_names,
+            "external_workbooks": len(external_workbooks),
         },
         "checks": checks,
     }
@@ -1212,89 +2026,55 @@ def _verify_docx(part_map: dict[str, str], audit: dict[str, Any], strip_invisibl
                 "evidence": {"row": ragged_row, "expected_cols": expected_cols, "actual_cols": len(rows[ragged_row])},
             })
 
-    doc_xml = _get_clean_xml(part_map, "word/document.xml")
-    if doc_xml:
-        bookmarks: set[str] = set()
-        anchors: list[str] = []
-        bm_st: dict[str, Any] = {
-            "del_depth": 0,
-            "in_run": False,
-            "in_rpr": False,
-            "run_hidden": False,
-            "hl_stack": [],
-        }
+    doc_refs = _extract_docx_refs_and_terms(part_map, doc, strip_invisible, include_hidden)
+    bookmarks_lower = {b.lower() for b in doc_refs["bookmarks"]}
+    reported: set[str] = set()
+    for anc in doc_refs["hyperlink_anchors"]:
+        anc_low = anc.lower()
+        if anc_low not in bookmarks_lower and anc_low not in reported:
+            reported.add(anc_low)
+            broken_bookmarks += 1
+            clean_anc = _slice_cp(_sanitize_text(anc, strip_invisible), 64)
+            push_check({
+                "rule_id": "SOPHON-VERIFY-008",
+                "severity": "error",
+                "category": "structure",
+                "anchor": "all",
+                "message": f'Internal hyperlink references missing bookmark "{clean_anc}".',
+                "evidence": {"missing_bookmark": clean_anc},
+            })
 
-        def on_doc_open(local: str, attrs: dict[str, str], sc: bool) -> None:
-            if local in ("del", "moveFrom") and not sc:
-                bm_st["del_depth"] += 1
-                if bm_st["hl_stack"]:
-                    bm_st["hl_stack"][-1]["hadAnyRunOrDel"] = True
-            elif local == "bookmarkStart":
-                if include_hidden or bm_st["del_depth"] == 0:
-                    nm = str(attrs.get("w:name") or attrs.get("name") or "").strip()
-                    if nm:
-                        bookmarks.add(nm)
-            elif local == "hyperlink":
-                anc = str(attrs.get("w:anchor") or attrs.get("anchor") or "").strip()
-                entry = {
-                    "anchor": anc,
-                    "inDeleted": bm_st["del_depth"] > 0,
-                    "hadAnyRunOrDel": False,
-                    "visibleRunCount": 0,
-                }
-                if sc:
-                    if anc and anc.lower() != "_top" and (include_hidden or not entry["inDeleted"]):
-                        anchors.append(anc)
-                else:
-                    bm_st["hl_stack"].append(entry)
-            elif local == "r":
-                bm_st["in_run"] = not sc
-                bm_st["run_hidden"] = False
-                if bm_st["hl_stack"]:
-                    cur = bm_st["hl_stack"][-1]
-                    cur["hadAnyRunOrDel"] = True
-                    if sc and bm_st["del_depth"] == 0:
-                        cur["visibleRunCount"] += 1
-            elif bm_st["in_run"] and local == "rPr" and not sc:
-                bm_st["in_rpr"] = True
-            elif bm_st["in_rpr"] and local in ("vanish", "webHidden"):
-                val = attrs.get("w:val") if "w:val" in attrs else attrs.get("val")
-                if _is_attr_truthy(val):
-                    bm_st["run_hidden"] = True
-
-        def on_doc_close(local: str) -> None:
-            if local == "rPr":
-                bm_st["in_rpr"] = False
-            elif local == "r":
-                if bm_st["in_run"] and bm_st["hl_stack"] and bm_st["del_depth"] == 0 and not bm_st["run_hidden"]:
-                    bm_st["hl_stack"][-1]["visibleRunCount"] += 1
-                bm_st["in_run"] = False
-                bm_st["run_hidden"] = False
-            elif local in ("del", "moveFrom"):
-                if bm_st["del_depth"] > 0:
-                    bm_st["del_depth"] -= 1
-            elif local == "hyperlink" and bm_st["hl_stack"]:
-                entry = bm_st["hl_stack"].pop()
-                anc = entry["anchor"]
-                if anc and anc.lower() != "_top":
-                    if include_hidden or (not entry["inDeleted"] and (not entry["hadAnyRunOrDel"] or entry["visibleRunCount"] > 0)):
-                        anchors.append(anc)
-
-        scan_xml_linear(doc_xml, on_open=on_doc_open, on_close=on_doc_close)
-        reported: set[str] = set()
-        for anc in anchors:
-            if anc not in bookmarks and anc not in reported:
-                reported.add(anc)
-                broken_bookmarks += 1
-                clean_anc = _slice_cp(_sanitize_text(anc, strip_invisible), 64)
+    broken_field_refs = 0
+    reported_fields: set[str] = set()
+    for fr in doc_refs["field_refs"]:
+        t_low = fr["target"].lower()
+        if t_low not in bookmarks_lower:
+            fkey = f"{fr['kind']}:{t_low}"
+            if fkey not in reported_fields:
+                reported_fields.add(fkey)
+                broken_field_refs += 1
+                clean_t = _slice_cp(_sanitize_text(fr["target"], strip_invisible), 64)
                 push_check({
-                    "rule_id": "SOPHON-VERIFY-008",
+                    "rule_id": "SOPHON-VERIFY-012",
                     "severity": "error",
                     "category": "structure",
                     "anchor": "all",
-                    "message": f'Internal hyperlink references missing bookmark "{clean_anc}".',
-                    "evidence": {"missing_bookmark": clean_anc},
+                    "message": f'Word {fr["kind"]} cross-reference field targets missing bookmark "{clean_t}".',
+                    "evidence": {"field_type": fr["kind"], "missing_bookmark": clean_t},
                 })
+
+    dup_terms = 0
+    for rec in doc_refs["defined_terms"]:
+        if rec["duplicate_definition"]:
+            dup_terms += 1
+            push_check({
+                "rule_id": "SOPHON-VERIFY-012",
+                "severity": "warning",
+                "category": "consistency",
+                "anchor": rec["definitions"][1] if len(rec["definitions"]) > 1 else "all",
+                "message": f'Duplicate definition for quoted term "{rec["term"]}" (defined at {", ".join(rec["definitions"][:4])}).',
+                "evidence": {"term": rec["term"], "definitions": rec["definitions"][:6]},
+            })
 
     sig = audit.get("signals") or {}
     del_cnt = int(sig.get("tracked_deletions_count") or 0)
@@ -1328,6 +2108,8 @@ def _verify_docx(part_map: dict[str, str], audit: dict[str, Any], strip_invisibl
             "unresolved_placeholders": placeholder_count,
             "heading_skips": heading_skips,
             "broken_bookmarks": broken_bookmarks,
+            "broken_field_refs": broken_field_refs,
+            "duplicate_defined_terms": dup_terms,
             "ragged_or_empty_tables": ragged_tables,
             "tracked_deletions": del_cnt,
             "tracked_insertions": ins_cnt,
@@ -1432,6 +2214,64 @@ def _verify_pptx(
                             },
                         })
 
+    pptx_diag = _extract_pptx_slide_diagnostics(part_map, deck, strip_invisible, include_hidden)
+    missing_alt_total = 0
+    micro_slides = 0
+    broken_slide_links = 0
+
+    for sd in pptx_diag["slide_diagnostics"]:
+        if sd["missing_alt_text_images"] > 0:
+            missing_alt_total += sd["missing_alt_text_images"]
+            push_check({
+                "rule_id": "SOPHON-VERIFY-013",
+                "severity": "warning",
+                "category": "accessibility",
+                "anchor": sd["anchor"],
+                "message": f"Slide {sd['slide_number']} has {sd['missing_alt_text_images']} image(s) missing WCAG alt-text (descr/title).",
+                "evidence": {
+                    "slide_number": sd["slide_number"],
+                    "missing_alt_text_images": sd["missing_alt_text_images"],
+                    "image_count": sd["image_count"],
+                },
+            })
+        if sd["micro_text_runs"] > 0:
+            micro_slides += 1
+            push_check({
+                "rule_id": "SOPHON-VERIFY-013",
+                "severity": "warning",
+                "category": "accessibility",
+                "anchor": sd["anchor"],
+                "message": f"Slide {sd['slide_number']} contains {sd['micro_text_runs']} unreadable micro-text run(s) below 10pt (min={sd['min_font_pt']}pt).",
+                "evidence": {
+                    "slide_number": sd["slide_number"],
+                    "micro_text_runs": sd["micro_text_runs"],
+                    "min_font_pt": sd["min_font_pt"],
+                },
+            })
+        for edge in sd["outgoing_links"]:
+            if not edge["resolved"]:
+                broken_slide_links += 1
+                push_check({
+                    "rule_id": "SOPHON-VERIFY-014",
+                    "severity": "error",
+                    "category": "structure",
+                    "anchor": sd["anchor"],
+                    "message": f'Slide {sd["slide_number"]} has a broken internal slide-jump hyperlink to "{edge["to_anchor"]}".',
+                    "evidence": {"slide_number": sd["slide_number"], "broken_target": edge["to_anchor"]},
+                })
+    if len(pptx_diag["font_families"]) > 3:
+        push_check({
+            "rule_id": "SOPHON-VERIFY-014",
+            "severity": "warning",
+            "category": "brand",
+            "anchor": "all",
+            "message": f"Excessive font proliferation: {len(pptx_diag['font_families'])} distinct explicit font families across visible slides (recommended <= 3).",
+            "evidence": {
+                "distinct_font_families": len(pptx_diag["font_families"]),
+                "font_families": pptx_diag["font_families"][:10],
+            },
+        })
+
     sig = audit.get("signals") or {}
     hidden_cnt = int(sig.get("hidden_slides_count") or 0)
     notes_cnt = int(sig.get("speaker_notes_slides_count") or 0)
@@ -1453,6 +2293,10 @@ def _verify_pptx(
             "missing_titles": missing_titles,
             "empty_slides": empty_slides,
             "dense_slides": dense_slides,
+            "missing_alt_text_images": missing_alt_total,
+            "micro_text_slides": micro_slides,
+            "distinct_font_families": len(pptx_diag["font_families"]),
+            "broken_slide_links": broken_slide_links,
             "speaker_notes_slides": notes_cnt,
         },
         "checks": checks,

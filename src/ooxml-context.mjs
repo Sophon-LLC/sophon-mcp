@@ -80,6 +80,7 @@ export function estimateTokens(input) {
 function clampMaxTokens(level, raw) {
   const fallback = DEFAULT_MAX_TOKENS[level] || 1200;
   if (raw === undefined || raw === null || raw === '') return fallback;
+  if (typeof raw !== 'number' && typeof raw !== 'string') return fallback;
   const n = Number(raw);
   if (!Number.isFinite(n)) return fallback;
   return Math.min(Math.max(Math.floor(n), MIN_MAX_TOKENS), MAX_MAX_TOKENS);

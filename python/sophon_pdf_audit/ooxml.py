@@ -23,7 +23,7 @@ import zipfile
 import zlib
 from typing import Any
 
-OOXML_ENGINE_VERSION = "1.4.0"
+OOXML_ENGINE_VERSION = "1.5.0"
 MAX_OOXML_BYTES = 10 * 1024 * 1024
 MAX_ZIP_ENTRIES = 2000
 MAX_ENTRY_UNCOMPRESSED = 4 * 1024 * 1024
@@ -272,11 +272,43 @@ def _resolve_internal_rel(rels_path: str, target: str) -> tuple[str | None, bool
     return "/".join(stack), False
 
 
+_XML_ENTITY_RE = re.compile(r"&(#x[0-9a-fA-F]{1,6}|#[0-9]{1,7}|amp|lt|gt|quot|apos);")
+
+
+def _decode_xml_entities_strict(text: str) -> str:
+    if not text or "&" not in text:
+        return text or ""
+
+    def _repl(m: re.Match[str]) -> str:
+        ent = m.group(1)
+        if ent == "amp":
+            return "&"
+        if ent == "lt":
+            return "<"
+        if ent == "gt":
+            return ">"
+        if ent == "quot":
+            return '"'
+        if ent == "apos":
+            return "'"
+        if ent.startswith("#x"):
+            cp = int(ent[2:], 16)
+        elif ent.startswith("#"):
+            cp = int(ent[1:], 10)
+        else:
+            return m.group(0)
+        if cp < 0 or cp > 0x10FFFF or (0xD800 <= cp <= 0xDFFF):
+            return m.group(0)
+        return chr(cp)
+
+    return _XML_ENTITY_RE.sub(_repl, text)
+
+
 def _parse_attrs(tag: str) -> dict[str, str]:
     attrs: dict[str, str] = {}
     for m in ATTR_RE.finditer(tag):
         val = m.group(2) if m.group(2) is not None else m.group(3)
-        attrs[m.group(1)] = html.unescape(val or "")
+        attrs[m.group(1)] = _decode_xml_entities_strict(val or "")
     return attrs
 
 
@@ -286,7 +318,7 @@ def _simple_tag_text(xml: str, local_name: str) -> str:
         xml,
         re.IGNORECASE,
     )
-    return html.unescape(m.group(1)).strip() if m else ""
+    return _decode_xml_entities_strict(m.group(1)).strip() if m else ""
 
 
 def _extract_word_fields(xml: str) -> list[str]:
@@ -301,7 +333,7 @@ def _extract_word_fields(xml: str) -> list[str]:
     buf: list[str] = []
     for m in WORD_FIELD_TOKEN_RE.finditer(xml):
         if m.group(1) is not None:
-            piece = html.unescape(m.group(1))
+            piece = _decode_xml_entities_strict(m.group(1))
             if in_field:
                 buf.append(piece)
             elif piece.strip():
@@ -375,14 +407,14 @@ def _extract_text_runs(part_name: str, xml: str) -> str:
             for rm in re.finditer(r'\br=(?:"([^"<]{1,512})"|\'([^\'<]{1,512})\')', xml, re.IGNORECASE):
                 val = rm.group(1) if rm.group(1) is not None else rm.group(2)
                 if val and not re.match(r"^[A-Za-z]{1,3}\d{1,7}$", val):
-                    chunks.append(html.unescape(val))
+                    chunks.append(_decode_xml_entities_strict(val))
     elif low.startswith("docprops/") or low.startswith("customxml/"):
         rx = re.compile(r">([^<]+)<")
     else:
         return ""
     for m in rx.finditer(xml):
         if m.group(1):
-            chunks.append(html.unescape(m.group(1)))
+            chunks.append(_decode_xml_entities_strict(m.group(1)))
     return "\n".join(chunks)
 
 
@@ -612,7 +644,7 @@ def audit_ooxml_bytes(data: bytes, canary: str | None = None) -> dict[str, Any]:
         if re.search(r"<!(?:DOCTYPE|ENTITY)\b", xml, re.I):
             has_xml_dtd = True
         if canary_needle and not canary_found:
-            if canary_needle in raw_xml or canary_needle in html.unescape(raw_xml):
+            if canary_needle in raw_xml or canary_needle in _decode_xml_entities_strict(raw_xml):
                 canary_found = True
 
         if low.endswith(".rels"):
@@ -694,7 +726,7 @@ def audit_ooxml_bytes(data: bytes, canary: str | None = None) -> dict[str, Any]:
                 comments_count += len(re.findall(r"<(?:[A-Za-z0-9_-]+:)?comment\b", xml, re.I))
             if re.search(r"<(?:[A-Za-z0-9_-]+:)?(?:worksheet|sheetData|f)\b", xml, re.I):
                 for fm in FORMULA_TAG_RE.finditer(xml):
-                    formula = html.unescape(fm.group(1)).strip()
+                    formula = _decode_xml_entities_strict(fm.group(1)).strip()
                     if DANGEROUS_EXCEL_DDE_RE.search(formula) or DANGEROUS_EXCEL_FUNC_RE.search(formula):
                         has_dde = True
                         if len(dde_matches) < 20:
@@ -709,7 +741,7 @@ def audit_ooxml_bytes(data: bytes, canary: str | None = None) -> dict[str, Any]:
                     hidden_slides += 1
             if NOTES_ROOT_RE.search(xml) or "notesslide" in low:
                 no_num = _strip_slidenum_fields(xml)
-                if any(html.unescape(tm.group(1)).strip() for tm in TEXT_T_RE.finditer(no_num)):
+                if any(_decode_xml_entities_strict(tm.group(1)).strip() for tm in TEXT_T_RE.finditer(no_num)):
                     speaker_notes_slides += 1
             if "comment" in low:
                 comments_count += len(re.findall(r"<(?:[A-Za-z0-9_-]+:)?cm\b", xml, re.I))
