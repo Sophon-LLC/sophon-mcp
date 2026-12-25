@@ -14,8 +14,9 @@ from .ooxml_diff import diff_ooxml_bytes
 from .ooxml_verify import verify_ooxml_bytes
 from .ooxml_trace import trace_ooxml_bytes
 from .ooxml_reconcile import reconcile_ooxml_bytes
+from .doc_pii import scan_document_pii_bytes
 
-__version__ = "1.8.0"
+__version__ = "1.9.0"
 __all__ = [
     "__version__",
     "PdfRedactionLeakError",
@@ -30,5 +31,6 @@ __all__ = [
     "verify_ooxml_bytes",
     "trace_ooxml_bytes",
     "reconcile_ooxml_bytes",
+    "scan_document_pii_bytes",
     "filter_safe_pdfs",
 ]

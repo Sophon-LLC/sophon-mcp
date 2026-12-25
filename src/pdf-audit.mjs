@@ -1322,3 +1322,13 @@ export function auditPdfBuffer(buf, opts = {}) {
         ],
   };
 }
+
+export {
+  INFO_KEYS,
+  MAX_PDF_BYTES,
+  inspectPdfStreams,
+  extractContentSpansAndDarkRects,
+  extractDarkAnnotationRects,
+  extractKeyStringValues,
+  spanOverlapsRect,
+};

@@ -5,7 +5,7 @@ import {
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
 
-const APP_VERSION = '1.8.0';
+const APP_VERSION = '1.9.0';
 const MAX_SINGLE_FILE_BYTES = 5 * 1024 * 1024;
 const MAX_DIFF_FILE_BYTES = 3 * 1024 * 1024;
 
@@ -22,6 +22,7 @@ let reconcileSourceFile = null; // { name, ext, bytes, base64 }
 let reconcileTargetFile = null; // { name, ext, bytes, base64 }
 let reconcileTolerance = 0.5;
 let reconcileFilter = 'all';
+let piiFilter = 'all';
 let statusError = '';
 let unicodeDraft = '';
 let busy = false;
@@ -181,6 +182,44 @@ function makeDemoXlsx(sheetXml, sheetName = 'Model') {
     },
     { name: 'xl/worksheets/sheet1.xml', data: sheetXml },
   ]);
+}
+
+function buildDemoPiiLeakyDocxBase64() {
+  const visa = ['4532', '0151', '1283', '0366'].join('-');
+  const ssn = ['123', '45', '6789'].join('-');
+  const aws = ['AKIA', 'IOSFODNN7', 'EXAMPL9'].join('');
+  const iban = 'DE89 3704 0044 0532 0130 00';
+  const cnId = '11010519491231002X';
+  const b64u = (str) => btoa(str).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const jwt = [
+    b64u('{"alg":"HS256","typ":"JWT"}'),
+    b64u('{"sub":"acct-991","role":"admin"}'),
+    'SflKxwRJSMeKKF2QT4' + 'fwpMeJf36POk6yJV_adQssw5c',
+  ].join('.');
+  return uint8ToBase64(
+    buildStoredZip([
+      { name: '[Content_Types].xml', data: '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>' },
+      { name: '_rels/.rels', data: '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>' },
+      {
+        name: 'word/document.xml',
+        data:
+          '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+          '<w:p><w:r><w:t>Board wire: card ' + visa + ', SSN ' + ssn + ', IBAN ' + iban + ', ID ' + cnId + '.</w:t></w:r></w:p>' +
+          '<w:p><w:r><w:t>Executive contact: cfo.patel@northstar-holdings.co · +1 (415) 890-4321.</w:t></w:r></w:p>' +
+          '<w:p><w:del><w:r><w:delText>Deleted secret AWS key ' + aws + '</w:delText></w:r></w:del></w:p>' +
+          '<w:p><w:r><w:rPr><w:vanish/></w:rPr><w:t>Hidden session JWT ' + jwt + '</w:t></w:r></w:p>' +
+          '</w:body></w:document>',
+      },
+      {
+        name: 'word/comments.xml',
+        data: '<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:comment w:id="1" w:author="Counsel"><w:p><w:r><w:t>Internal server 192.168.14.88 at /Users/jpatel/Documents/board.xlsx</w:t></w:r></w:p></w:comment></w:comments>',
+      },
+      {
+        name: 'docProps/core.xml',
+        data: '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:creator>treasury.lead@northstar-holdings.co</dc:creator></cp:coreProperties>',
+      },
+    ])
+  );
 }
 
 function buildDemoBrokenFinancialXlsxBase64() {
@@ -469,7 +508,7 @@ function parsePayload(result) {
       }
     }
   }
-  if (result.view || result.checks || result.reconciliations || result.lineage || result.security_delta || result.signals || result.budget || typeof result.total_hidden === 'number') {
+  if (result.view || result.checks || result.reconciliations || result.zero_echo_masked || result.lineage || result.security_delta || result.signals || result.budget || typeof result.total_hidden === 'number') {
     return result;
   }
   return null;
@@ -478,6 +517,7 @@ function parsePayload(result) {
 function detectMode(payload) {
   if (!payload || typeof payload !== 'object') return 'empty';
   if (payload.view === 'cue_office_inspector_home') return 'welcome';
+  if (payload.zero_echo_masked === true && Array.isArray(payload.findings)) return 'pii';
   if (Array.isArray(payload.reconciliations) && typeof payload.score === 'number') return 'reconcile';
   if (Array.isArray(payload.checks) && typeof payload.score === 'number') return 'quality';
   if (payload.lineage && (payload.mode === 'summary' || payload.mode === 'target')) return 'trace';
@@ -547,6 +587,15 @@ function readLocalFile(file, maxBytes) {
 }
 
 function buildCompactSummary(payload, mode) {
+  if (mode === 'pii') {
+    const s = payload.summary || {};
+    return (
+      `Cue Office PII & Secret Scan (${String(payload.format || '').toUpperCase()}): ` +
+      `risk_level=${payload.risk_level}, score=${payload.score}/100, ` +
+      `total=${s.total_findings || 0} (high=${s.high_count || 0}, med=${s.medium_count || 0}, low=${s.low_count || 0}), ` +
+      `hidden_layers=${s.hidden_layer_findings || 0}, under_pdf_overlay=${s.under_redaction_overlay_findings || 0} [zero-echo masked]`
+    );
+  }
   if (mode === 'reconcile') {
     const s = payload.summary || {};
     return (
@@ -672,7 +721,15 @@ function buildLoadedFileBar(activeMode) {
     pdfBtn.type = 'button';
     pdfBtn.disabled = busy;
     pdfBtn.addEventListener('click', () => invokeServerTool('audit_pdf_bytes_locally', { pdf_base64: loadedFile.base64 }, 'Auditing PDF redaction & metadata...', 'upload'));
+    const piiPdfBtn = el('button', 'chip' + (activeMode === 'pii' ? ' chip-active' : ''), 'PII & Secrets');
+    piiPdfBtn.type = 'button';
+    piiPdfBtn.disabled = busy;
+    piiPdfBtn.addEventListener('click', () => {
+      piiFilter = 'all';
+      return invokeServerTool('scan_document_pii_and_secrets', { document_base64: loadedFile.base64 }, 'Scanning PDF visible, overlay & metadata layers for PII...', 'upload');
+    });
     actions.appendChild(pdfBtn);
+    actions.appendChild(piiPdfBtn);
   } else {
     const qBtn = el('button', 'chip' + (activeMode === 'quality' ? ' chip-active' : ''), 'Quality Gate');
     qBtn.type = 'button';
@@ -682,6 +739,13 @@ function buildLoadedFileBar(activeMode) {
     aBtn.type = 'button';
     aBtn.disabled = busy;
     aBtn.addEventListener('click', () => invokeServerTool('audit_ooxml_locally', { ooxml_base64: loadedFile.base64 }, 'Auditing OOXML security & outbound leaks...', 'upload'));
+    const piiBtn = el('button', 'chip' + (activeMode === 'pii' ? ' chip-active' : ''), 'PII & Secrets');
+    piiBtn.type = 'button';
+    piiBtn.disabled = busy;
+    piiBtn.addEventListener('click', () => {
+      piiFilter = 'all';
+      return invokeServerTool('scan_document_pii_and_secrets', { document_base64: loadedFile.base64 }, 'Scanning visible & hidden layers for PII & secrets...', 'upload');
+    });
     const cBtn = el('button', 'chip' + (activeMode === 'context' ? ' chip-active' : ''), 'Progressive L0-L2');
     cBtn.type = 'button';
     cBtn.disabled = busy;
@@ -692,6 +756,7 @@ function buildLoadedFileBar(activeMode) {
     tBtn.addEventListener('click', () => invokeServerTool('trace_ooxml_lineage', { ooxml_base64: loadedFile.base64 }, 'Tracing OOXML formula lineage & impact...', 'upload'));
     actions.appendChild(qBtn);
     actions.appendChild(aBtn);
+    actions.appendChild(piiBtn);
     actions.appendChild(cBtn);
     actions.appendChild(tBtn);
   }
@@ -742,6 +807,17 @@ function renderWelcome(payload) {
   demoSec.appendChild(el('div', 'section-title', '1-Click Live Interactive Diagnostics'));
   const demoGrid = el('div', 'card-grid');
   const demos = [
+    {
+      id: 'demo-pii',
+      title: 'Layer-Aware PII & Secret Leak Audit',
+      tool: 'scan_document_pii_and_secrets',
+      desc: 'Scan visible & hidden Word layers (<w:del> AWS key, <w:vanish> JWT, Luhn Visa, SSN, IBAN, CN ID, comments & docProps) with zero-echo masked previews.',
+      btn: 'Run PII Leak Demo',
+      run: () => {
+        piiFilter = 'all';
+        return invokeServerTool('scan_document_pii_and_secrets', { document_base64: buildDemoPiiLeakyDocxBase64() }, 'Scanning visible & hidden layers for PII & secrets...', 'demo');
+      },
+    },
     {
       id: 'demo-reconcile',
       title: 'Reconcile Model -> Board Deck',
@@ -1668,6 +1744,123 @@ function renderReconcile(payload) {
   return wrap;
 }
 
+function renderPiiScan(payload) {
+  const wrap = el('div', 'stack');
+  const s = payload.summary || {};
+  const tone = riskTone(payload.risk_level || payload.status);
+  const fmt = String(payload.format || 'document').toUpperCase();
+  wrap.appendChild(
+    buildHeader(
+      'Layer-Aware PII & Secret Leak Scanner',
+      fmt + ' · Zero-Echo Masked Previews (SOPHON-PII-001..008)',
+      String(payload.risk_level || 'unknown').toUpperCase() + ' · ' + String(payload.score) + '/100',
+      tone
+    )
+  );
+  const errNode = buildErrorBanner();
+  if (errNode) wrap.appendChild(errNode);
+  const fBar = buildLoadedFileBar('pii');
+  if (fBar) wrap.appendChild(fBar);
+
+  if ((s.under_redaction_overlay_findings || 0) > 0) {
+    wrap.appendChild(
+      el(
+        'div',
+        'banner banner-danger',
+        'CRITICAL: ' +
+          String(s.under_redaction_overlay_findings) +
+          ' PII/secret finding(s) remain live UNDERNEATH a black PDF redaction rectangle!'
+      )
+    );
+  } else if ((s.hidden_layer_findings || 0) > 0) {
+    wrap.appendChild(
+      el(
+        'div',
+        'banner banner-warn',
+        String(s.hidden_layer_findings) +
+          ' finding(s) trapped inside hidden/residual document layers (deleted revisions, vanished text, veryHidden sheets, speaker notes, comments, or metadata).'
+      )
+    );
+  }
+
+  const kpis = el('div', 'kpi-grid');
+  kpis.appendChild(kpi('Privacy Score', String(payload.score) + ' / 100', tone));
+  kpis.appendChild(kpi('High (Creds/PAN/ID)', String(s.high_count || 0), (s.high_count || 0) > 0 ? 'danger' : 'ok'));
+  kpis.appendChild(kpi('Hidden-Layer Leaks', String(s.hidden_layer_findings || 0), (s.hidden_layer_findings || 0) > 0 ? 'danger' : 'ok'));
+  kpis.appendChild(kpi('Medium (JWT/Email/Tel)', String(s.medium_count || 0), (s.medium_count || 0) > 0 ? 'warn' : 'ok'));
+  kpis.appendChild(kpi('Low (IP/User Path)', String(s.low_count || 0), (s.low_count || 0) > 0 ? 'info' : 'ok'));
+  kpis.appendChild(kpi('Zero-Echo Masking', 'ENFORCED', 'ok'));
+  wrap.appendChild(kpis);
+
+  const items = Array.isArray(payload.findings) ? payload.findings : [];
+  if (payload.budget && payload.budget.truncated) {
+    wrap.appendChild(
+      el(
+        'div',
+        'banner banner-warn',
+        'Budget truncated: showing ' +
+          String(items.length) +
+          ' of ' +
+          String(s.total_findings || items.length) +
+          ' findings (increase max_tokens to inspect the full list).'
+      )
+    );
+  }
+  const filterBar = el('div', 'chip-bar');
+  const filters = [
+    ['all', 'All (' + String(items.length) + ')'],
+    ['hidden', 'Hidden Layers (' + String(items.filter((x) => x.hidden_layer).length) + ')'],
+    ['high', 'High (' + String(items.filter((x) => x.severity === 'high').length) + ')'],
+    ['medium', 'Medium (' + String(items.filter((x) => x.severity === 'medium').length) + ')'],
+    ['low', 'Low (' + String(items.filter((x) => x.severity === 'low').length) + ')'],
+  ];
+  for (const [key, lbl] of filters) {
+    const fBtn = el('button', 'chip' + (piiFilter === key ? ' chip-active' : ''), lbl);
+    fBtn.type = 'button';
+    fBtn.dataset.piiFilter = key;
+    fBtn.addEventListener('click', () => {
+      piiFilter = key;
+      render();
+    });
+    filterBar.appendChild(fBtn);
+  }
+  wrap.appendChild(filterBar);
+
+  const filtered = items.filter((it) => {
+    if (piiFilter === 'all') return true;
+    if (piiFilter === 'hidden') return Boolean(it.hidden_layer);
+    return it.severity === piiFilter;
+  });
+
+  const sec = el('div', 'section');
+  sec.appendChild(el('div', 'section-title', 'Masked PII & Secret Findings (' + String(filtered.length) + ')'));
+  if (filtered.length === 0) {
+    const okBox = el('div', 'item item-ok');
+    okBox.appendChild(el('div', 'item-title', 'No PII or secret findings in this filter.'));
+    sec.appendChild(okBox);
+  } else {
+    for (const it of filtered) {
+      const cls = it.severity === 'high' ? 'danger' : it.severity === 'medium' ? 'warn' : 'info';
+      const box = el('div', 'item item-' + cls);
+      const topRow = el('div', 'chip-bar');
+      topRow.appendChild(pill(String(it.rule_id || ''), cls));
+      topRow.appendChild(pill(String(it.severity || '').toUpperCase(), cls));
+      if (it.hidden_layer) {
+        topRow.appendChild(pill('HIDDEN: ' + String(it.layer || ''), 'danger'));
+      } else {
+        topRow.appendChild(pill(String(it.layer || 'visible'), 'info'));
+      }
+      topRow.appendChild(el('span', 'item-title', String(it.kind || '') + ' · ' + String(it.masked_preview || '')));
+      box.appendChild(topRow);
+      box.appendChild(el('div', 'subtitle', 'Anchor: ' + String(it.anchor || '') + (it.context_snippet ? ' · ' + String(it.context_snippet) : '')));
+      sec.appendChild(box);
+    }
+  }
+  wrap.appendChild(sec);
+  wrap.appendChild(buildFooter());
+  return wrap;
+}
+
 function render() {
   clear(root);
   if (busy) {
@@ -1679,6 +1872,7 @@ function render() {
   }
   const mode = detectMode(lastPayload);
   if (mode === 'welcome') root.appendChild(renderWelcome(lastPayload));
+  else if (mode === 'pii') root.appendChild(renderPiiScan(lastPayload));
   else if (mode === 'reconcile') root.appendChild(renderReconcile(lastPayload));
   else if (mode === 'quality') root.appendChild(renderQuality(lastPayload));
   else if (mode === 'trace') root.appendChild(renderTrace(lastPayload));
@@ -1726,6 +1920,7 @@ app.ontoolresult = (result) => {
   const parsed = parsePayload(result);
   if (parsed) {
     reconcileFilter = 'all';
+    piiFilter = 'all';
     lastPayload = parsed;
   }
   render();
@@ -1755,6 +1950,7 @@ function hydrateFromOpenAiGlobals(globals) {
       if (parsed) {
         statusError = '';
         reconcileFilter = 'all';
+        piiFilter = 'all';
         lastPayload = parsed;
       }
     }

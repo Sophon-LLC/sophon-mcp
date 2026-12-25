@@ -174,7 +174,7 @@ def _run_node(src_path: str, tgt_path: str, opts: dict) -> dict:
 
 class TestOoxmlReconcilePythonParity(unittest.TestCase):
     def test_exact_node_python_json_parity_and_cli(self) -> None:
-        self.assertEqual(RECONCILE_ENGINE_VERSION, "1.6.0")
+        self.assertEqual(RECONCILE_ENGINE_VERSION, "1.7.0")
         self.assertEqual(len(SARIF_RECONCILE_RULES), 3)
 
         with tempfile.TemporaryDirectory() as td:

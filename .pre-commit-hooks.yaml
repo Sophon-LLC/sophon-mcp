@@ -18,3 +18,10 @@
   entry: sophon-ooxml-verify --fail-on error
   language: node
   files: (?i)\.(docx|xlsx|pptx|docm|xlsm|pptm)$
+
+- id: sophon-doc-pii-secret-scan
+  name: Sophon Layer-Aware OOXML & PDF PII/Secret Scanner
+  description: Offline zero-dependency zero-echo scan for API keys, PEM keys, credentialed URIs, Luhn cards, SSN/China ID, IBAN, JWT, emails, phones, and local paths across visible and hidden layers of DOCX, XLSX, PPTX, and PDF files.
+  entry: sophon-doc-pii-scan --fail-on high
+  language: node
+  files: (?i)\.(docx|xlsx|pptx|docm|xlsm|pptm|pdf)$
