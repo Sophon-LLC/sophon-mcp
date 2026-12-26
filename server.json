@@ -3,7 +3,7 @@
   "name": "io.github.Sophon-LLC/sophon-mcp",
   "title": "Sophon MCP",
   "description": "Read-only MIT MCP: OOXML/PDF prompt-injection firewall, PII, reconcile, lineage, quality, L0-L3.",
-  "version": "1.10.0",
+  "version": "1.10.1",
   "repository": {
     "url": "https://github.com/Sophon-LLC/sophon-mcp",
     "source": "github"
@@ -12,7 +12,7 @@
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/Sophon-LLC/sophon-mcp/releases/download/v1.10.0/sophon-mcp.mcpb",
+      "identifier": "https://github.com/Sophon-LLC/sophon-mcp/releases/download/v1.10.1/sophon-mcp.mcpb",
       "transport": {
         "type": "stdio"
       },

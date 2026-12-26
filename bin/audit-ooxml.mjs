@@ -54,9 +54,15 @@ function displayRelPath(filePath) {
   return rel.split(path.sep).join('/');
 }
 
+const INVISIBLE_DISPLAY_RE =
+  /[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufe00-\ufe0f]|[\udb40][\udc00-\udc7f]/g;
+
+function stripInvisibleForDisplay(str) {
+  return String(str || '').replace(INVISIBLE_DISPLAY_RE, '');
+}
+
 function escapeMarkdownCell(str) {
-  return String(str || '')
-    .replace(/[\x00-\x1f\x7f]/g, ' ')
+  return stripInvisibleForDisplay(str)
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/&/g, '&amp;')
@@ -69,7 +75,7 @@ function escapeMarkdownCell(str) {
 }
 
 function escapeMarkdownCode(str) {
-  return String(str || '').replace(/[\x00-\x1f\x7f`|<>\[\]&]/g, '_');
+  return stripInvisibleForDisplay(str).replace(/[`|<>\[\]&]/g, '_');
 }
 
 function safeSarifUri(filePath) {
@@ -88,7 +94,7 @@ function buildSarifLog(results) {
       sarifResults.push({
         ruleId,
         level,
-        message: { text },
+        message: { text: stripInvisibleForDisplay(text) },
         locations: [{ physicalLocation: { artifactLocation: { uri } } }],
       });
     };
@@ -209,12 +215,22 @@ function parseArgs(argv) {
       opts.summaryFile = requireFlagValue(argv, i, '--summary-file');
       i += 1;
     } else if (a.startsWith('--summary-file=')) {
-      opts.summaryFile = a.slice('--summary-file='.length);
+      const val = a.slice('--summary-file='.length);
+      if (!val) {
+        console.error('Missing value for option: --summary-file');
+        process.exit(2);
+      }
+      opts.summaryFile = val;
     } else if (a === '--sarif') {
       opts.sarifFile = requireFlagValue(argv, i, '--sarif');
       i += 1;
     } else if (a.startsWith('--sarif=')) {
-      opts.sarifFile = a.slice('--sarif='.length);
+      const val = a.slice('--sarif='.length);
+      if (!val) {
+        console.error('Missing value for option: --sarif');
+        process.exit(2);
+      }
+      opts.sarifFile = val;
     } else if (a === '--json') {
       opts.json = true;
     } else if (a === '--allow-empty') {
@@ -275,7 +291,15 @@ function collectOoxml(targetPath, out, isExplicitTarget = false) {
     }
     return;
   }
-  for (const entry of fs.readdirSync(targetPath, { withFileTypes: true })) {
+  let entries;
+  try {
+    entries = fs.readdirSync(targetPath, { withFileTypes: true });
+  } catch (err) {
+    console.error(`Cannot read directory '${targetPath}': ${err.message}`);
+    process.exit(2);
+  }
+  for (const entry of entries) {
+    if (entry.isSymbolicLink()) continue;
     if (entry.isDirectory()) {
       if (SKIP_DIRS.has(entry.name)) continue;
       collectOoxml(path.join(targetPath, entry.name), out, false);
@@ -375,11 +399,21 @@ function main() {
       }
       lines.push('');
     }
-    fs.appendFileSync(opts.summaryFile, lines.join('\n') + '\n', 'utf8');
+    try {
+      fs.appendFileSync(opts.summaryFile, lines.join('\n') + '\n', 'utf8');
+    } catch (err) {
+      console.error(`Failed to write --summary-file '${opts.summaryFile}': ${err.message}`);
+      process.exit(2);
+    }
   }
 
   if (opts.sarifFile) {
-    fs.writeFileSync(opts.sarifFile, JSON.stringify(buildSarifLog(results), null, 2) + '\n', 'utf8');
+    try {
+      fs.writeFileSync(opts.sarifFile, JSON.stringify(buildSarifLog(results), null, 2) + '\n', 'utf8');
+    } catch (err) {
+      console.error(`Failed to write --sarif '${opts.sarifFile}': ${err.message}`);
+      process.exit(2);
+    }
   }
 
   if (process.env.GITHUB_OUTPUT) {

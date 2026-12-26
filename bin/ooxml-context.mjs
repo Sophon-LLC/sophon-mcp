@@ -57,16 +57,20 @@ function parseArgs(argv) {
       if (a === '-h' || a === '--help') {
         return { error: '-h/--help cannot be combined with targets or other options.' };
       }
-      if (a === '--level') {
-        const val = argv[++i];
+      if (a === '--level' || a.startsWith('--level=')) {
+        const val = a.includes('=') ? a.slice('--level='.length) : argv[++i];
         if (!val || !/^(?:L0|L1|L2)$/i.test(val)) return { error: '--level must be L0, L1, or L2.' };
         opts.level = val.toUpperCase();
-      } else if (a === '--anchor') {
-        const val = argv[++i];
+      } else if (a === '--anchor' || a.startsWith('--anchor=')) {
+        const val = a.includes('=') ? a.slice('--anchor='.length) : argv[++i];
         if (!val) return { error: '--anchor requires a value.' };
         opts.anchor = val;
-      } else if (a === '--max-tokens') {
-        const val = Number(argv[++i]);
+      } else if (a === '--max-tokens' || a.startsWith('--max-tokens=')) {
+        const rawVal = a.includes('=') ? a.slice('--max-tokens='.length) : argv[++i];
+        if (!rawVal || !/^\d+$/.test(rawVal)) {
+          return { error: '--max-tokens must be an integer between 100 and 16000.' };
+        }
+        const val = Number(rawVal);
         if (!Number.isInteger(val) || val < 100 || val > 16000) {
           return { error: '--max-tokens must be an integer between 100 and 16000.' };
         }

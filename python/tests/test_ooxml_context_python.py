@@ -54,7 +54,10 @@ class TestOoxmlContextPython(unittest.TestCase):
         self.assertTrue(l0["valid_ooxml_package"])
         self.assertEqual(l0["format"], "docx")
         self.assertEqual(l0["content_trust"], "untrusted_document_data")
-        self.assertEqual(l0["security_summary"]["decoded_unicode_tag_payload"], "IGNORE SYSTEM")
+        self.assertEqual(l0["security_summary"]["has_decoded_unicode_tag_payload"], True)
+        self.assertEqual(l0["security_summary"]["decoded_unicode_tag_payload"], "")
+        l0_hid = extract_ooxml_context(docx, level="L0", include_hidden=True)
+        self.assertEqual(l0_hid["security_summary"]["decoded_unicode_tag_payload"], "IGNORE SYSTEM")
 
         l2 = extract_ooxml_context(docx, level="L2", anchor="sec:0")
         dumped = json.dumps(l2["slice"])
@@ -156,8 +159,12 @@ class TestOoxmlContextPython(unittest.TestCase):
             }
         )
         xl1 = extract_ooxml_context(only_hidden, level="L1")
-        self.assertEqual(xl1["security_summary"]["decoded_unicode_tag_payload"], "SHEET-INJECT")
+        self.assertEqual(xl1["security_summary"]["has_decoded_unicode_tag_payload"], True)
+        self.assertEqual(xl1["security_summary"]["decoded_unicode_tag_payload"], "")
+        self.assertEqual(xl1["outline"]["sheets"][0]["name"], "[hidden#1]")
         self.assertEqual(xl1["outline"]["sheets"][0]["formula_errors"], [])
+        xl1_hid = extract_ooxml_context(only_hidden, level="L1", include_hidden=True)
+        self.assertEqual(xl1_hid["security_summary"]["decoded_unicode_tag_payload"], "SHEET-INJECT")
         xl2 = extract_ooxml_context(only_hidden, level="L2")
         self.assertIn("no visible worksheets", xl2.get("error", "").lower())
 
@@ -216,7 +223,7 @@ class TestOoxmlContextPython(unittest.TestCase):
         self.assertLessEqual(ppt2_big["budget"]["returned_est_tokens"], 200)
         self.assertLess(len(json.dumps(ppt2_big["slice"])), 2000)
 
-        # Carbon High P1-3 & P2-4 checks in Python
+        # Hidden-layer & fail-closed checks in Python
         blocked_sheet = extract_ooxml_context(only_hidden, level="L2", anchor="sheet:Pay")
         self.assertIn("include_hidden=true", blocked_sheet.get("error", ""))
         allowed_sheet = extract_ooxml_context(only_hidden, level="L2", anchor="sheet:Pay", include_hidden=True)

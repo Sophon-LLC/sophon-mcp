@@ -3822,7 +3822,10 @@ export function scanDocumentPromptInjectionBuffer(buffer, options = {}) {
     }
     const audit = auditOoxmlBuffer(buf);
     format = audit.format || 'unknown';
-    docSecuritySummary = buildSecuritySummary(audit);
+    docSecuritySummary = buildSecuritySummary(audit, {
+      includeHidden,
+      sanitizeTag: (raw) => defangUntrustedText(raw, 200),
+    });
     if (
       !audit.valid_ooxml_package ||
       audit.signals?.has_zip_slip ||

@@ -334,7 +334,10 @@ test('P2-4 fail-closed on duplicate ZIP & Zip-Slip, strict max_tokens on giant a
     assert.ok(estimateTokens(nEmoji.changes) <= 100);
     assert.equal(JSON.stringify(nEmoji.changes).isWellFormed(), true);
     assert.ok(!JSON.stringify(nEmoji.changes).includes('\u202E'));
-    assert.equal(nEmoji.security_delta.after.decoded_unicode_tag_payload, 'ID-LEAK');
+    assert.equal(nEmoji.security_delta.after.has_decoded_unicode_tag_payload, true);
+    assert.equal(nEmoji.security_delta.after.decoded_unicode_tag_payload, '');
+    const nEmojiHid = diffOoxmlBuffers(emojiBefore, emojiAfter, { max_tokens: 100, include_hidden: true });
+    assert.equal(nEmojiHid.security_delta.after.decoded_unicode_tag_payload, 'ID-LEAK');
 
     // 40KB <c r> + 120-CJK sheet_name stays <= 100 actual tokens in L3 diff
     const x1 = buildZip([

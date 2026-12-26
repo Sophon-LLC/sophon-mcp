@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "sophon-mcp",
   "display_name": "Sophon MCP",
-  "version": "1.10.0",
+  "version": "1.10.1",
   "description": "Zero-dependency read-only MIT MCP server (MCP 2025-06-18 + SEP-1865 + OpenAI ChatGPT Apps SDK) for Layer-Aware OOXML & PDF Prompt-Injection Firewalling, Layer-Aware OOXML & PDF PII/Secret Scanning, local PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security auditing, Progressive OOXML Context (L0-L2), L3 Semantic Diffing, OOXML Quality & Excel Formula-Graph Verification, OOXML Lineage & Impact Tracing, Cross-Document Numeric & Chart Reconciliation, invisible Unicode scanning, and 17 open voice-agent benchmarks + 25 PDF/OOXML fidelity fixtures.",
   "author": {
     "name": "Sophon LLC",

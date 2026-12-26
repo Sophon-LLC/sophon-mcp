@@ -255,6 +255,7 @@ const MAX_LARGE_RECTS = 256;
 const MAX_OVERLAP_CHECKS = 200000;
 const UTF16BE_DECODER = new TextDecoder('utf-16be', { fatal: false });
 const UTF16LE_DECODER = new TextDecoder('utf-16le', { fatal: false });
+const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
 const NUM_TOKEN_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
 const DARK_RESET_CS = new Set(['/DeviceGray', '/DeviceRGB', '/DeviceCMYK', '/CalGray', '/CalRGB', '/G', '/RGB', '/CMYK']);
 
@@ -266,43 +267,151 @@ function isHexChar(ch) {
   );
 }
 
-function decodeHexStringToken(rawHex) {
+function decodePdfByteBuffer(bytes, trimResult = true, stripTabsNewlines = false) {
+  if (!bytes || bytes.length === 0) return '';
+  const ctrlRe = stripTabsNewlines ? /[\x00-\x1f\x7f]/g : /[\x00-\x08\x0b-\x1f\x7f]/g;
+  let decoded = '';
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    const evenEnd = bytes.length - (bytes.length % 2);
+    decoded = UTF16BE_DECODER.decode(bytes.subarray(2, evenEnd)).replace(ctrlRe, '');
+  } else if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    const evenEnd = bytes.length - (bytes.length % 2);
+    decoded = UTF16LE_DECODER.decode(bytes.subarray(2, evenEnd)).replace(ctrlRe, '');
+  } else {
+    let hasHigh = false;
+    for (let i = 0; i < bytes.length; i += 1) {
+      if (bytes[i] >= 0x80) {
+        hasHigh = true;
+        break;
+      }
+    }
+    if (hasHigh) {
+      try {
+        const start =
+          bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0;
+        decoded = UTF8_FATAL_DECODER.decode(bytes.subarray(start)).replace(ctrlRe, '');
+      } catch {
+        let ascii = '';
+        for (let i = 0; i < bytes.length; i += 1) {
+          const b = bytes[i];
+          if ((b >= 0x20 && b <= 0x7e) || (!stripTabsNewlines && (b === 0x0a || b === 0x09))) {
+            ascii += String.fromCharCode(b);
+          }
+        }
+        decoded = ascii;
+      }
+    } else {
+      let ascii = '';
+      for (let i = 0; i < bytes.length; i += 1) {
+        const b = bytes[i];
+        if ((b >= 0x20 && b <= 0x7e) || (!stripTabsNewlines && (b === 0x0a || b === 0x09))) {
+          ascii += String.fromCharCode(b);
+        }
+      }
+      decoded = ascii;
+    }
+  }
+  return trimResult ? decoded.trim() : decoded;
+}
+
+function decodeHexStringToken(rawHex, trimResult = true) {
   let clean = '';
   for (let i = 0; i < rawHex.length; i += 1) {
     if (isHexChar(rawHex[i])) clean += rawHex[i];
   }
   if (!clean) return '';
-  // Try printable ASCII decode when even-length single-byte hex; otherwise return non-empty marker
-  if (clean.length >= 2 && clean.length % 2 === 0 && clean.length <= 512) {
-    let ascii = '';
-    let allPrintable = true;
-    for (let i = 0; i < clean.length; i += 2) {
-      const code = parseInt(clean.slice(i, i + 2), 16);
-      if (code >= 0x20 && code <= 0x7e) {
-        ascii += String.fromCharCode(code);
-      } else {
+  if (clean.length <= 32768) {
+    const padded = clean.length % 2 === 1 ? clean + '0' : clean;
+    const bytes = Buffer.from(padded, 'hex');
+    if (bytes.length >= 2 && ((bytes[0] === 0xfe && bytes[1] === 0xff) || (bytes[0] === 0xff && bytes[1] === 0xfe))) {
+      const dec = decodePdfByteBuffer(bytes, trimResult, false);
+      if (dec) return dec;
+    }
+    if (bytes.length >= 4 && bytes.length % 2 === 0) {
+      let hasTagSurrogate = false;
+      for (let i = 0; i + 3 < bytes.length; i += 2) {
+        if (bytes[i] === 0xdb && bytes[i + 1] === 0x40 && bytes[i + 2] === 0xdc && bytes[i + 3] <= 0x7f) {
+          hasTagSurrogate = true;
+          break;
+        }
+      }
+      if (hasTagSurrogate) {
+        const dec = UTF16BE_DECODER.decode(bytes).replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
+        const out = trimResult ? dec.trim() : dec;
+        if (out) return out;
+      }
+    }
+    let allPrintable = bytes.length > 0;
+    for (let i = 0; i < bytes.length; i += 1) {
+      const b = bytes[i];
+      if (b < 0x20 || b > 0x7e) {
         allPrintable = false;
         break;
       }
     }
-    if (allPrintable) return ascii.trim();
+    if (allPrintable) {
+      const ascii = bytes.toString('ascii');
+      return trimResult ? ascii.trim() : ascii;
+    }
+    let hasUtf8Tag = false;
+    for (let i = 0; i + 3 < bytes.length; i += 1) {
+      if (
+        bytes[i] === 0xf3 &&
+        bytes[i + 1] === 0xa0 &&
+        (bytes[i + 2] === 0x80 || bytes[i + 2] === 0x81) &&
+        bytes[i + 3] >= 0x80 &&
+        bytes[i + 3] <= 0xbf
+      ) {
+        hasUtf8Tag = true;
+        break;
+      }
+    }
+    if (hasUtf8Tag || (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf)) {
+      const dec = decodePdfByteBuffer(bytes, trimResult, false);
+      if (dec) return dec;
+    }
   }
   return '<hex>';
 }
 
-function scanPdfLiteralString(str, startIdx, endIdx, captureText) {
+function scanPdfLiteralString(str, startIdx, endIdx, captureText, trimResult = true) {
   let i = startIdx + 1; // skip '('
   let depth = 1;
-  let buf = '';
+  const bytes = captureText ? [] : null;
   while (i < endIdx && depth > 0) {
     const ch = str[i];
     if (ch === '\\' && i + 1 < endIdx) {
-      if (captureText && buf.length < 4096) {
-        const nxt = str[i + 1];
-        if (nxt === 'n') buf += '\n';
-        else if (nxt === 'r') buf += '\r';
-        else if (nxt === 't') buf += '\t';
-        else buf += nxt;
+      const nxt = str[i + 1];
+      if (nxt === '\r') {
+        i += i + 2 < endIdx && str[i + 2] === '\n' ? 3 : 2;
+        continue;
+      }
+      if (nxt === '\n') {
+        i += 2;
+        continue;
+      }
+      if (nxt >= '0' && nxt <= '7') {
+        let oct = nxt;
+        let step = 2;
+        if (i + 2 < endIdx && str[i + 2] >= '0' && str[i + 2] <= '7') {
+          oct += str[i + 2];
+          step = 3;
+          if (i + 3 < endIdx && str[i + 3] >= '0' && str[i + 3] <= '7') {
+            oct += str[i + 3];
+            step = 4;
+          }
+        }
+        if (bytes && bytes.length < 8192) bytes.push(parseInt(oct, 8) & 0xff);
+        i += step;
+        continue;
+      }
+      if (bytes && bytes.length < 8192) {
+        if (nxt === 'n') bytes.push(0x0a);
+        else if (nxt === 'r') bytes.push(0x0d);
+        else if (nxt === 't') bytes.push(0x09);
+        else if (nxt === 'b') bytes.push(0x08);
+        else if (nxt === 'f') bytes.push(0x0c);
+        else bytes.push(nxt.charCodeAt(0) & 0xff);
       }
       i += 2;
       continue;
@@ -315,10 +424,10 @@ function scanPdfLiteralString(str, startIdx, endIdx, captureText) {
         break;
       }
     }
-    if (captureText && buf.length < 4096) buf += ch;
+    if (bytes && bytes.length < 8192) bytes.push(ch.charCodeAt(0) & 0xff);
     i += 1;
   }
-  const cleaned = captureText ? buf.replace(/[^\x20-\x7e\n\t]/g, '').trim() : '';
+  const cleaned = bytes && bytes.length > 0 ? decodePdfByteBuffer(Buffer.from(bytes), trimResult, false) : '';
   return { text: cleaned, next: i, closed: depth === 0 };
 }
 
@@ -465,12 +574,13 @@ function extractContentSpansAndDarkRects(streamContent, state) {
       i += 1;
       if (inText) {
         let parts = '';
+        let sawOpaqueHex = false;
         let arrDepth = 1;
         while (i < n && arrDepth > 0) {
           const ac = streamContent[i];
           if (ac === '(') {
-            const res = scanPdfLiteralString(streamContent, i, n, true);
-            if (res.text && parts.length < 4096) parts += res.text;
+            const res = scanPdfLiteralString(streamContent, i, n, true, false);
+            if (res.text && parts.length < 16384) parts += res.text;
             i = res.next;
           } else if (
             (ac === '<' && i + 1 < n && streamContent[i + 1] === '<') ||
@@ -483,8 +593,12 @@ function extractContentSpansAndDarkRects(streamContent, state) {
               i = n;
               break;
             }
-            const dec = decodeHexStringToken(streamContent.slice(i + 1, close));
-            if (dec && parts.length < 4096) parts += dec;
+            const dec = decodeHexStringToken(streamContent.slice(i + 1, close), false);
+            if (dec === '<hex>') {
+              sawOpaqueHex = true;
+            } else if (dec && parts.length < 16384) {
+              parts += dec;
+            }
             i = close + 1;
           } else if (ac === '%') {
             i += 1;
@@ -499,7 +613,7 @@ function extractContentSpansAndDarkRects(streamContent, state) {
             i += 1;
           }
         }
-        pushOp({ type: 'arr', text: parts.trim() });
+        pushOp({ type: 'arr', text: parts.trim() || (sawOpaqueHex ? '<hex>' : '') });
       } else {
         let arrDepth = 1;
         while (i < n && arrDepth > 0) {
@@ -1092,17 +1206,7 @@ function decodePdfHexMetadata(hexStr) {
   if (!clean) return '';
   if (clean.length % 2 === 1) clean += '0';
   const bytes = Buffer.from(clean, 'hex');
-  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
-    const evenEnd = bytes.length - (bytes.length % 2);
-    const decoded = UTF16BE_DECODER.decode(bytes.subarray(2, evenEnd));
-    return decoded.replace(/[\x00-\x1f\x7f]/g, '').trim();
-  }
-  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
-    const evenEnd = bytes.length - (bytes.length % 2);
-    const decoded = UTF16LE_DECODER.decode(bytes.subarray(2, evenEnd));
-    return decoded.replace(/[\x00-\x1f\x7f]/g, '').trim();
-  }
-  return bytes.toString('latin1').replace(/[^\x20-\x7e]/g, '').trim();
+  return decodePdfByteBuffer(bytes, true, true);
 }
 
 function extractKeyStringValues(corpora, keyName, maxResults = 20) {
@@ -1127,7 +1231,7 @@ function extractKeyStringValues(corpora, keyName, maxResults = 20) {
         if (nextCloseAngle !== -1 && nextCloseAngle <= p) {
           nextCloseAngle = txt.indexOf('>', p + 1);
         }
-        if (nextCloseAngle !== -1 && nextCloseAngle - p <= 2048) {
+        if (nextCloseAngle !== -1 && nextCloseAngle - p <= 16384) {
           val = decodePdfHexMetadata(txt.slice(p + 1, nextCloseAngle));
           keyRe.lastIndex = Math.max(keyRe.lastIndex, nextCloseAngle + 1);
         }
@@ -1195,13 +1299,49 @@ export function auditPdfBuffer(buf, opts = {}) {
   const hasCropBox = corpora.some((txt) => /\/CropBox\b/.test(txt));
   const hasMediaBox = corpora.some((txt) => /\/MediaBox\b/.test(txt));
 
+  const sanitizePdfInfoValue = (rawVal) => {
+    let s = String(rawVal || '')
+      .replace(/[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufe00-\ufe0f]|[\udb40][\udc00-\udc7f]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!s) return '';
+    // Redact all RFC3986/WHATWG scheme:// (incl. single-slash/backslash special schemes & scheme:\\), file://, forward/backslash UNC, Windows C:/ or C:\, and POSIX home/temp paths
+    s = s
+      .replace(/(?<![A-Za-z0-9])(?:(?:https?|wss?|ftp|file):[\\/]+|[A-Za-z][A-Za-z0-9+.-]{1,24}:[\\/]{2,})[^\s"'<>|)]+/gi, (u) => {
+        const normU = u.replace(/\\/g, '/').replace(/^([A-Za-z][A-Za-z0-9+.-]{1,24}):\/+/, '$1://');
+        if (/^file:/i.test(normU)) return 'file://[redacted]';
+        try {
+          const parsed = new URL(normU);
+          if (parsed.protocol && parsed.hostname) {
+            return `${parsed.protocol}//${parsed.hostname}${parsed.port ? `:${parsed.port}` : ''}`;
+          }
+        } catch {
+          // fall through
+        }
+        return '[redacted-url]';
+      })
+      .replace(
+        /(?<![A-Za-z0-9:/\\])\/\/(?:[^\s/?#"'<>|)\\]*@(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(?::\d+)?(?:[/?#\\][^\s"'<>|)]*)?|[A-Za-z0-9._-]+\/[^\s"'<>|)]+)/g,
+        'UNC://[redacted]'
+      )
+      .replace(/(?<![A-Za-z0-9:/\\])\\\\(?:[^\s\\/"'<>|)]*@[^\s"'<>|)]+|[^\s\\/"'<>|)]+\\[^\s"'<>|)]*)/g, 'UNC://[redacted]')
+      .replace(/(?<![A-Za-z0-9])[A-Za-z]:[\\/](?![\\/])(?:[^\\/\s"'<>|)]+[\\/])+([^\\/\s"'<>|)]+)/g, '[local-path]/$1')
+      .replace(/(?<![A-Za-z0-9._-])\/(?:Users|home|root|private\/var|var\/folders|etc)\/[^\s"'<>|)]+/gi, (m) => {
+        const base = m.split('/').filter(Boolean).pop() || 'redacted';
+        return `[local-path]/${base.slice(0, 64)}`;
+      });
+    const chars = Array.from(s);
+    return chars.length <= 200 ? s : chars.slice(0, 200).join('');
+  };
+
   // Check /Info metadata across both raw PDF bytes and decompressed streams (e.g. PDF 1.5+ /ObjStm),
   // supporting escaped literal (...) strings and LibreOffice/Acrobat hex <FEFF...>/<FFFE...> strings.
   const infoMetadata = {};
   for (const key of INFO_KEYS) {
     const vals = extractKeyStringValues(corpora, key, 1);
     if (vals.length > 0) {
-      infoMetadata[key] = vals[0];
+      const cleanedVal = sanitizePdfInfoValue(vals[0]);
+      if (cleanedVal) infoMetadata[key] = cleanedVal;
     }
   }
 

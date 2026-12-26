@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import html
 import io
+import ipaddress
 import json
 import os
 import re
@@ -23,7 +24,7 @@ import zipfile
 import zlib
 from typing import Any
 
-OOXML_ENGINE_VERSION = "1.8.0"
+OOXML_ENGINE_VERSION = "1.8.1"
 MAX_OOXML_BYTES = 10 * 1024 * 1024
 MAX_ZIP_ENTRIES = 2000
 MAX_ENTRY_UNCOMPRESSED = 4 * 1024 * 1024
@@ -66,16 +67,31 @@ def _redact_single_target(raw: str) -> str:
         return "[redacted]"
     if s.startswith("\\\\") or s.startswith("//"):
         return "UNC://[redacted]"
-    if re.match(r"^file:", s, re.I):
+    norm = (
+        re.sub(r"^([A-Za-z][A-Za-z0-9+.-]{1,24}):/+", r"\1://", s.replace("\\", "/"))
+        if re.match(r"^(?:(?:https?|wss?|ftp|file):[\\/]+|[A-Za-z][A-Za-z0-9+.-]{1,24}:[\\/]{2,})", s, re.I)
+        else s
+    )
+    if re.match(r"^file:", norm, re.I):
         return "file://[redacted]"
-    if re.match(r"^data:", s, re.I):
+    if re.match(r"^data:", norm, re.I):
         return "data:[redacted]"
     try:
-        u = urllib.parse.urlsplit(s)
+        u = urllib.parse.urlsplit(norm)
         scheme = (u.scheme or "").lower()
         host = u.hostname or ""
         if scheme and host:
-            fmt_host = f"[{host}]" if ":" in host and not host.startswith("[") else host
+            if ":" in host:
+                bare = host[1:-1] if host.startswith("[") and host.endswith("]") else host
+                try:
+                    bare = ipaddress.ip_address(bare).compressed
+                except ValueError:
+                    return "[redacted-target]"
+                fmt_host = f"[{bare}]"
+            else:
+                if scheme in ("http", "https", "ws", "wss", "ftp") and not re.fullmatch(r"[A-Za-z0-9._-]+", host):
+                    return "[redacted-target]"
+                fmt_host = host
             default_ports = {"http": 80, "https": 443, "ftp": 21, "ws": 80, "wss": 443}
             port_num = u.port
             port = f":{port_num}" if (port_num is not None and default_ports.get(scheme) != port_num) else ""
@@ -100,8 +116,148 @@ def redact_beacon_target(raw: str) -> str:
     return _redact_single_target(s)
 
 
+_INVISIBLE_DISPLAY_RE = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufe00-\ufe0f\U000e0000-\U000e007f]"
+)
+
+
+def strip_invisible_for_display(raw: Any) -> str:
+    return _INVISIBLE_DISPLAY_RE.sub("", str(raw if raw is not None else ""))
+
+
+def _defang_scheme_name(scheme: str) -> str:
+    low = str(scheme or "").lower()
+    if low == "https":
+        return "hxxps"
+    if low == "http":
+        return "hxxp"
+    if low == "ftp":
+        return "fxp"
+    if low == "file":
+        return "fxle"
+    if low == "ws":
+        return "wxs"
+    if low == "wss":
+        return "wxss"
+    swapped = re.sub(r"[aeiou]", "x", low)
+    if swapped != low:
+        return swapped
+    return f"{low[0]}x{low[2:]}" if len(low) >= 2 else "x"
+
+
+def defang_summary_tag_payload(raw: Any, max_len: int = 200) -> str:
+    s = re.sub(r"\s+", " ", strip_invisible_for_display(raw)).strip()
+    if not s:
+        return ""
+    s = s.replace("<|", "< |").replace("|>", "| >")
+    s = re.sub(r"<<\s*(/?\s*SYS)\s*>>", r"< <\1> >", s, flags=re.I)
+    s = re.sub(r"\[\s*(/?\s*INST)\s*\]", r"[ \1 ]", s, flags=re.I)
+    s = re.sub(
+        r"<\s*(/?)\s*(system|assistant|user|developer|tool_call|tool_response|function_call|untrusted_document_data|instructions?)",
+        r"< \1\2",
+        s,
+        flags=re.I,
+    )
+
+    def _defang_url(m: re.Match[str]) -> str:
+        u = m.group(0)
+        scheme = m.group(1) or m.group(2)
+        red = _redact_single_target(u)
+        defanged = _defang_scheme_name(scheme)
+        if re.match(r"^file://", red, re.I):
+            return f"fxle://{red[7:]}"
+        prefix_re = re.compile(rf"^{re.escape(scheme)}:(//)?", re.I)
+        if prefix_re.match(red):
+            return prefix_re.sub(lambda pm: f"{defanged}:{pm.group(1) or ''}", red, count=1)
+        return red
+
+    def _redact_posix(m: re.Match[str]) -> str:
+        parts = [p for p in m.group(0).split("/") if p]
+        base = parts[-1][:64] if parts else "redacted"
+        return f"[local-path]/{base}"
+
+    s = re.sub(
+        r"(?<![A-Za-z0-9])(?:(https?|wss?|ftp|file):[\\/]+|([A-Za-z][A-Za-z0-9+.-]{1,24}):[\\/]{2,})[^\s\"'<>|)]+",
+        _defang_url,
+        s,
+        flags=re.I,
+    )
+    s = re.sub(r"(?<![A-Za-z0-9:/\\])//[^\s\"'<>|)]+", "[redacted-url]", s)
+    s = re.sub(
+        r"(?<![A-Za-z0-9])(javascript|vbscript|data|blob):[^\s\"'<>|)]*",
+        lambda m: f"{_defang_scheme_name(m.group(1))}:[redacted]",
+        s,
+        flags=re.I,
+    )
+    s = re.sub(
+        r"(?<![A-Za-z0-9:/\\])\\\\(?:[^\s\\/\"'<>|)]*@[^\s\"'<>|)]+|[^\s\\/\"'<>|)]+\\[^\s\"'<>|)]*)",
+        "UNC://[redacted]",
+        s,
+    )
+    s = re.sub(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/](?![\\/])(?:[^\\/\s\"'<>|)]+[\\/])+([^\\/\s\"'<>|)]+)", r"[local-path]/\1", s)
+    s = re.sub(r"(?<![A-Za-z0-9._-])/(?:Users|home|root|private/var|var/folders|etc)/[^\s\"'<>|)]+", _redact_posix, s, flags=re.I)
+    return s[:max_len]
+
+
+def _redact_field_or_formula_snippet(raw: Any, max_len: int = 160) -> str:
+    s = re.sub(r"\s+", " ", strip_invisible_for_display(raw)).strip()
+    if not s:
+        return ""
+    s = re.sub(
+        r"(?<![A-Za-z0-9])(?:(?:https?|wss?|ftp|file):[\\/]+|[A-Za-z][A-Za-z0-9+.-]{1,24}:[\\/]{2,})[^\s\"'<>|)]+",
+        lambda m: _redact_single_target(m.group(0)),
+        s,
+        flags=re.I,
+    )
+    s = re.sub(
+        r"(?<![A-Za-z0-9:/\\])//(?:[^\s/?#\"'<>|)\\]*@(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(?::\d+)?(?:[/?#\\][^\s\"'<>|)]*)?|[A-Za-z0-9._-]+/[^\s\"'<>|)]+)",
+        "UNC://[redacted]",
+        s,
+    )
+    s = re.sub(
+        r"(?<![A-Za-z0-9:/\\])\\\\(?:[^\s\\/\"'<>|)]*@[^\s\"'<>|)]+|[^\s\\/\"'<>|)]+\\[^\s\"'<>|)]*)",
+        "UNC://[redacted]",
+        s,
+    )
+    s = re.sub(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/](?![\\/])(?:[^\\/\s\"'<>|)]+[\\/])+([^\\/\s\"'<>|)]+)", r"[local-path]/\1", s)
+
+    def _redact_posix(m: re.Match[str]) -> str:
+        parts = [p for p in m.group(0).split("/") if p]
+        base = parts[-1][:64] if parts else "redacted"
+        return f"[local-path]/{base}"
+
+    s = re.sub(r"(?<![A-Za-z0-9._-])/(?:Users|home|root|private/var|var/folders|etc)/[^\s\"'<>|)]+", _redact_posix, s, flags=re.I)
+    return s[:max_len]
+
+
+def _mask_meta_identity(raw: Any) -> str:
+    s = re.sub(r"\s+", " ", strip_invisible_for_display(raw)).strip()
+    if not s:
+        return ""
+    red = _redact_field_or_formula_snippet(s, 120)
+    if red != s:
+        return red
+    if re.match(r"^[^@\s/:<>]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$", s):
+        at = s.find("@")
+        local, domain = s[:at], s[at + 1 :]
+        safe_local = f"{local[0]}***" if local else "***"
+        return f"{safe_local}@{domain[:64]}"
+    return " ".join(("*" if len(tok) <= 1 else f"{tok[0]}***") for tok in s.split()[:6])
+
+
+def _redact_metadata_value(field: str, raw: Any) -> str:
+    if field in ("creator", "lastModifiedBy", "Manager"):
+        return _mask_meta_identity(raw)
+    if field == "Template":
+        cleaned = strip_invisible_for_display(raw).strip()
+        if re.match(r"^(?:(?:https?|wss?|ftp|file):[\\/]+|[A-Za-z][A-Za-z0-9+.-]{1,24}:[\\/]{2,}|file:)", cleaned, re.I) or cleaned.startswith("\\\\") or cleaned.startswith("//"):
+            return _redact_single_target(cleaned)
+        return _redact_field_or_formula_snippet(cleaned, 120)
+    return _redact_field_or_formula_snippet(raw, 160)
+
+
 def _sanitize_finding_preview(raw: str, max_len: int = 80) -> str:
-    cleaned = re.sub(r"[\x00-\x1f\x7f]", " ", str(raw or ""))
+    cleaned = defang_summary_tag_payload(raw, max_len)
     cleaned = re.sub(r'[\[\]()<>`|\\"]', " ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned[:max_len]
@@ -363,7 +519,7 @@ def _scan_unicode(text: str) -> tuple[dict[str, int], str]:
         cp = ord(ch)
         if 0xE0000 <= cp <= 0xE007F:
             counts["unicode_tag"] += 1
-            if 0xE0020 <= cp <= 0xE007E and len(decoded) < 1024:
+            if 0xE0020 <= cp <= 0xE007E and len(decoded) < 4096:
                 decoded.append(chr(cp - 0xE0000))
         elif cp in BIDI_CPS:
             counts["bidi_control"] += 1
@@ -667,7 +823,7 @@ def audit_ooxml_bytes(data: bytes, canary: str | None = None) -> dict[str, Any]:
                     ) and not DANGEROUS_URI_SCHEME_RE.search(norm_uri_target):
                         external_hyperlinks += 1
                     elif len(external_beacons) < 50:
-                        external_beacons.append(f"{rtype or 'external'}: {norm_uri_target[:200]}")
+                        external_beacons.append(redact_beacon_target(f"{rtype or 'external'}: {norm_uri_target[:200]}"))
                 elif target:
                     resolved, escapes = _resolve_internal_rel(part_name, target)
                     if escapes:
@@ -681,14 +837,14 @@ def audit_ooxml_bytes(data: bytes, canary: str | None = None) -> dict[str, Any]:
             for fld in ("creator", "lastModifiedBy", "title", "subject", "description", "keywords", "category"):
                 val = _simple_tag_text(xml, fld)
                 if val:
-                    metadata_fields[fld] = val[:200]
+                    metadata_fields[fld] = _redact_metadata_value(fld, val)
         elif low == "docprops/app.xml":
             for fld in ("Company", "Manager", "Template"):
                 val = _simple_tag_text(xml, fld)
                 if val:
                     if fld == "Template" and re.match(r"^normal\.dotm?$", val, re.I):
                         continue
-                    metadata_fields[fld] = val[:200]
+                    metadata_fields[fld] = _redact_metadata_value(fld, val)
         elif low == "docprops/custom.xml":
             if re.search(r"<(?:[A-Za-z0-9_-]+:)?property\b", xml, re.I):
                 has_custom_props = True
@@ -710,7 +866,7 @@ def audit_ooxml_bytes(data: bytes, canary: str | None = None) -> dict[str, Any]:
                 if DANGEROUS_WORD_FIELD_RE.search(instr):
                     has_dde = True
                     if len(dde_matches) < 20:
-                        dde_matches.append(f"{part_name}: {instr[:160]}")
+                        dde_matches.append(f"{part_name}: {_redact_field_or_formula_snippet(instr, 160)}")
 
         if low.startswith("xl/") and low.endswith(".xml"):
             if re.search(r"<(?:[A-Za-z0-9_-]+:)?workbook\b", xml, re.I):
@@ -730,7 +886,7 @@ def audit_ooxml_bytes(data: bytes, canary: str | None = None) -> dict[str, Any]:
                     if DANGEROUS_EXCEL_DDE_RE.search(formula) or DANGEROUS_EXCEL_FUNC_RE.search(formula):
                         has_dde = True
                         if len(dde_matches) < 20:
-                            dde_matches.append(f"{part_name}: {formula[:160]}")
+                            dde_matches.append(f"{part_name}: {_redact_field_or_formula_snippet(formula, 160)}")
                 formula_errors += len(FORMULA_ERR_RE.findall(xml))
 
         if low.startswith("ppt/") and low.endswith(".xml"):
@@ -754,8 +910,11 @@ def audit_ooxml_bytes(data: bytes, canary: str | None = None) -> dict[str, Any]:
                 uc, dec = _scan_unicode(sl)
                 for k in unicode_counts:
                     unicode_counts[k] += uc[k]
-                if dec and len(decoded_tag_payload) < 1024:
-                    decoded_tag_payload += (" " if decoded_tag_payload else "") + dec
+                if dec and len(decoded_tag_payload) < 4096:
+                    sep = " " if decoded_tag_payload else ""
+                    rem = 4096 - len(decoded_tag_payload) - len(sep)
+                    if rem > 0:
+                        decoded_tag_payload += sep + dec[:rem]
 
     has_zip_slip = bool(zip_slip_entries or has_rel_escape)
     has_dup_zip = bool(duplicate_entries)
@@ -897,7 +1056,7 @@ def audit_ooxml_bytes(data: bytes, canary: str | None = None) -> dict[str, Any]:
             "custom_xml_parts_count": custom_xml_parts,
             "formula_error_count": formula_errors,
             "invisible_unicode_counts": unicode_counts,
-            "decoded_unicode_tag_payload": decoded_tag_payload,
+            "decoded_unicode_tag_payload": defang_summary_tag_payload(decoded_tag_payload, 200),
             "canary_found_in_ooxml": canary_found,
         },
         "findings": findings,
@@ -914,6 +1073,24 @@ def audit_ooxml_bytes(data: bytes, canary: str | None = None) -> dict[str, Any]:
     }
 
 
+def _walk_ooxml_dir_no_symlinks(dir_path: str, found: list[str]) -> None:
+    try:
+        with os.scandir(dir_path) as it:
+            entries = sorted(it, key=lambda e: e.name)
+    except OSError as exc:
+        print(f"Cannot read directory '{dir_path}': {exc.strerror or exc}", file=sys.stderr)
+        sys.exit(2)
+    for entry in entries:
+        if entry.is_symlink():
+            continue
+        if entry.is_dir(follow_symlinks=False):
+            if entry.name in SKIP_DIRS:
+                continue
+            _walk_ooxml_dir_no_symlinks(entry.path, found)
+        elif entry.is_file(follow_symlinks=False) and OOXML_EXT_RE.search(entry.name):
+            found.append(entry.path)
+
+
 def _collect_ooxml(targets: list[str]) -> list[str]:
     found: list[str] = []
     for t in targets:
@@ -924,11 +1101,7 @@ def _collect_ooxml(targets: list[str]) -> list[str]:
                 print(f"Explicit target is not an OOXML file: {t}", file=sys.stderr)
                 sys.exit(2)
         elif os.path.isdir(t):
-            for root, dirs, files in os.walk(t):
-                dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
-                for f in files:
-                    if OOXML_EXT_RE.search(f):
-                        found.append(os.path.join(root, f))
+            _walk_ooxml_dir_no_symlinks(t, found)
         else:
             print(f"Cannot access target '{t}'", file=sys.stderr)
             sys.exit(2)

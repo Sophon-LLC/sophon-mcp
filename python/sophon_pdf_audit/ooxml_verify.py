@@ -2377,7 +2377,7 @@ def verify_ooxml_bytes(
 
     etag = _sha256_hex(data)
     audit = audit_ooxml_bytes(data)
-    sec_summary = _build_security_summary(audit)
+    sec_summary = _build_security_summary(audit, include_hidden=inc_hid)
 
     invalid_base: dict[str, Any] = {
         "engine_version": VERIFY_ENGINE_VERSION,
@@ -2470,16 +2470,24 @@ def _safe_sarif_uri(file_path: str) -> str:
     return "/".join(urllib.parse.quote(seg, safe="") for seg in _display_rel(file_path).split("/"))
 
 
+_INVISIBLE_DISP_RE = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufe00-\ufe0f\U000e0000-\U000e007f]"
+)
+
+
+def _strip_invisible_display(text: Any) -> str:
+    return _INVISIBLE_DISP_RE.sub("", str(text if text is not None else ""))
+
+
 def _escape_md_cell(text: str) -> str:
-    s = re.sub(r"[\x00-\x1f\x7f]", " ", str(text or ""))
-    s = re.sub(r"\s+", " ", s).strip()
+    s = re.sub(r"\s+", " ", _strip_invisible_display(text)).strip()
     for ch, rep in (("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"), ("[", "\\["), ("]", "\\]"), ("`", "\\`"), ("|", "\\|")):
         s = s.replace(ch, rep)
     return s
 
 
 def _escape_md_code(text: str) -> str:
-    return re.sub(r"[\x00-\x1f\x7f`|<>\[\]&]", "_", str(text or ""))
+    return re.sub(r"[`|<>\[\]&]", "_", _strip_invisible_display(text))
 
 
 def _build_sarif(results: list[dict[str, Any]]) -> dict[str, Any]:
@@ -2490,7 +2498,7 @@ def _build_sarif(results: list[dict[str, Any]]) -> dict[str, Any]:
             sarif_results.append({
                 "ruleId": "SOPHON-VERIFY-009",
                 "level": "error",
-                "message": {"text": f"Invalid or rejected OOXML archive ({r.get('error') or 'unreadable'}) in {uri}."},
+                "message": {"text": _strip_invisible_display(f"Invalid or rejected OOXML archive ({r.get('error') or 'unreadable'}) in {uri}.")},
                 "locations": [{"physicalLocation": {"artifactLocation": {"uri": uri}}}],
             })
             continue
@@ -2499,7 +2507,7 @@ def _build_sarif(results: list[dict[str, Any]]) -> dict[str, Any]:
             sarif_results.append({
                 "ruleId": c["rule_id"],
                 "level": lvl,
-                "message": {"text": f"[{c['anchor']}] {c['message']}"},
+                "message": {"text": _strip_invisible_display(f"[{c['anchor']}] {c['message']}")},
                 "locations": [{"physicalLocation": {"artifactLocation": {"uri": uri}}}],
             })
     return {
@@ -2531,6 +2539,27 @@ def _write_text_fail_closed(path_str: str, content: str, append: bool = False) -
         raise SystemExit(2)
 
 
+def _walk_verify_dir_no_symlinks(dir_path: str, seen: set[str], files: list[str]) -> None:
+    try:
+        with os.scandir(dir_path) as it:
+            entries = sorted(it, key=lambda e: e.name)
+    except OSError as exc:
+        sys.stderr.write(f"Cannot read directory '{dir_path}': {exc.strerror or exc}\n")
+        raise SystemExit(2)
+    for entry in entries:
+        if entry.is_symlink():
+            continue
+        if entry.is_dir(follow_symlinks=False):
+            if entry.name in _SKIP_DIRS:
+                continue
+            _walk_verify_dir_no_symlinks(entry.path, seen, files)
+        elif entry.is_file(follow_symlinks=False) and _OOXML_EXT_RE.search(entry.name):
+            full = os.path.abspath(entry.path)
+            if full not in seen:
+                seen.add(full)
+                files.append(full)
+
+
 def _collect_files(targets: list[str]) -> list[str]:
     files: list[str] = []
     seen: set[str] = set()
@@ -2548,18 +2577,7 @@ def _collect_files(targets: list[str]) -> list[str]:
                 seen.add(key)
                 files.append(key)
         elif _stat.S_ISDIR(st.st_mode):
-            def _on_walk_err(err: OSError) -> None:
-                sys.stderr.write(f"Cannot read directory '{err.filename or p}': {err.strerror or err}\n")
-                raise SystemExit(2)
-
-            for root, dirs, names in os.walk(p, onerror=_on_walk_err):
-                dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS)
-                for nm in sorted(names):
-                    if _OOXML_EXT_RE.search(nm):
-                        full = str(pathlib.Path(root, nm).resolve())
-                        if full not in seen:
-                            seen.add(full)
-                            files.append(full)
+            _walk_verify_dir_no_symlinks(str(p), seen, files)
         else:
             sys.stderr.write(f"Unsupported non-regular file target '{t}'.\n")
             raise SystemExit(2)

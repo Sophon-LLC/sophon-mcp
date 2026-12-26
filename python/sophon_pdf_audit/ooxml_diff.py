@@ -57,9 +57,11 @@ def _sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest() if isinstance(data, (bytes, bytearray)) and len(data) > 0 else ""
 
 
-def _compute_security_delta(before_audit: dict[str, Any], after_audit: dict[str, Any]) -> dict[str, Any]:
-    b = _build_security_summary(before_audit)
-    a = _build_security_summary(after_audit)
+def _compute_security_delta(
+    before_audit: dict[str, Any], after_audit: dict[str, Any], include_hidden: bool = False
+) -> dict[str, Any]:
+    b = _build_security_summary(before_audit, include_hidden=include_hidden)
+    a = _build_security_summary(after_audit, include_hidden=include_hidden)
     new_risks: list[str] = []
 
     if not b["has_macros"] and a["has_macros"]:
@@ -385,6 +387,11 @@ def _diff_xlsx(
     a_by_key = {s["name"].lower(): s for s in (after_wb.get("sheets") or [])}
     visited: set[str] = set()
 
+    def _disp_sheet(sheet: dict[str, Any]) -> tuple[str, str]:
+        if sheet["state"] != "visible" and not include_hidden:
+            return f"sheet:{sheet['index']}", f"[hidden#{sheet['index'] + 1}]"
+        return sheet["anchor"], sheet["name"]
+
     for b_sheet in before_wb.get("sheets") or []:
         key = b_sheet["name"].lower()
         visited.add(key)
@@ -392,25 +399,47 @@ def _diff_xlsx(
         if a_sheet is None:
             sheets_removed += 1
             if len(raw_changes) < _MAX_RAW_CHANGES:
+                d_anc, d_name = _disp_sheet(b_sheet)
                 raw_changes.append({
                     "kind": "sheet_removed",
-                    "anchor": b_sheet["anchor"],
-                    "sheet_name": b_sheet["name"],
+                    "anchor": d_anc,
+                    "sheet_name": d_name,
                     "state": b_sheet["state"],
-                    "row_count": b_sheet["row_count"],
+                    "row_count": 0 if (b_sheet["state"] != "visible" and not include_hidden) else b_sheet["row_count"],
                 })
             continue
+
+        is_hidden_fenced = (b_sheet["state"] != "visible" or a_sheet["state"] != "visible") and not include_hidden
+        d_anc, d_name = (
+            (f"sheet:{a_sheet['index']}", f"[hidden#{a_sheet['index'] + 1}]")
+            if is_hidden_fenced
+            else _disp_sheet(a_sheet)
+        )
 
         if b_sheet["state"] != a_sheet["state"]:
             sheet_state_changes += 1
             if len(raw_changes) < _MAX_RAW_CHANGES:
                 raw_changes.append({
                     "kind": "sheet_state_changed",
-                    "anchor": a_sheet["anchor"],
-                    "sheet_name": a_sheet["name"],
+                    "anchor": d_anc,
+                    "sheet_name": d_name,
                     "state_before": b_sheet["state"],
                     "state_after": a_sheet["state"],
                 })
+
+        if is_hidden_fenced:
+            if (b_sheet.get("raw_xml_sha256") or "") != (a_sheet.get("raw_xml_sha256") or ""):
+                hidden_sheets_modified_redacted += 1
+                if len(raw_changes) < _MAX_RAW_CHANGES:
+                    raw_changes.append({
+                        "kind": "hidden_sheet_modified",
+                        "anchor": d_anc,
+                        "sheet_name": d_name,
+                        "state_before": b_sheet["state"],
+                        "state_after": a_sheet["state"],
+                        "hidden_data_omitted": True,
+                    })
+            continue
 
         b_cells = _build_sheet_cell_map(b_sheet)
         a_cells = _build_sheet_cell_map(a_sheet)
@@ -423,32 +452,6 @@ def _diff_xlsx(
                 ref,
             ),
         )
-
-        is_hidden_fenced = (b_sheet["state"] != "visible" or a_sheet["state"] != "visible") and not include_hidden
-        if is_hidden_fenced:
-            changed_count = 0
-            for ref in ordered_keys:
-                bc = b_cells.get(ref)
-                ac = a_cells.get(ref)
-                bv = bc["value"] if bc else ""
-                av = ac["value"] if ac else ""
-                bf = bc["formula"] if bc else None
-                af = ac["formula"] if ac else None
-                if bv != av or bf != af:
-                    changed_count += 1
-            if changed_count > 0:
-                hidden_sheets_modified_redacted += 1
-                if len(raw_changes) < _MAX_RAW_CHANGES:
-                    raw_changes.append({
-                        "kind": "hidden_sheet_modified",
-                        "anchor": a_sheet["anchor"],
-                        "sheet_name": a_sheet["name"],
-                        "state_before": b_sheet["state"],
-                        "state_after": a_sheet["state"],
-                        "changed_cells_count": changed_count,
-                        "hidden_data_omitted": True,
-                    })
-            continue
 
         for ref in ordered_keys:
             bc = b_cells.get(ref)
@@ -515,13 +518,15 @@ def _diff_xlsx(
         if key not in visited:
             sheets_added += 1
             if len(raw_changes) < _MAX_RAW_CHANGES:
+                d_anc, d_name = _disp_sheet(a_sheet)
+                redact = a_sheet["state"] != "visible" and not include_hidden
                 raw_changes.append({
                     "kind": "sheet_added",
-                    "anchor": a_sheet["anchor"],
-                    "sheet_name": a_sheet["name"],
+                    "anchor": d_anc,
+                    "sheet_name": d_name,
                     "state": a_sheet["state"],
-                    "row_count": a_sheet["row_count"],
-                    "formula_count": a_sheet["formula_count"],
+                    "row_count": 0 if redact else a_sheet["row_count"],
+                    "formula_count": 0 if redact else a_sheet["formula_count"],
                 })
 
     total_changes = (
@@ -709,7 +714,7 @@ def diff_ooxml_bytes(
     after_etag = _sha256_hex(after_data)
     before_audit = audit_ooxml_bytes(before_data)
     after_audit = audit_ooxml_bytes(after_data)
-    security_delta = _compute_security_delta(before_audit, after_audit)
+    security_delta = _compute_security_delta(before_audit, after_audit, include_hidden)
 
     invalid_base: dict[str, Any] = {
         "engine_version": DIFF_ENGINE_VERSION,
@@ -784,8 +789,8 @@ def diff_ooxml_bytes(
         a_doc = _parse_docx(after_parts, strip_invisible_unicode, include_hidden)
         summary, raw_changes = _diff_docx(b_doc, a_doc, include_hidden)
     elif b_fmt == "xlsx":
-        b_wb = _parse_xlsx(before_parts, strip_invisible_unicode)
-        a_wb = _parse_xlsx(after_parts, strip_invisible_unicode)
+        b_wb = _parse_xlsx(before_parts, strip_invisible_unicode, include_hidden)
+        a_wb = _parse_xlsx(after_parts, strip_invisible_unicode, include_hidden)
         summary, raw_changes = _diff_xlsx(b_wb, a_wb, include_hidden)
     else:
         b_deck = _parse_pptx(before_parts, strip_invisible_unicode)

@@ -51,8 +51,15 @@ function safeSarifUri(filePath) {
     .join('/');
 }
 
+const INVISIBLE_DISPLAY_RE =
+  /[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufe00-\ufe0f]|[\udb40][\udc00-\udc7f]/g;
+
+function stripInvisibleForDisplay(str) {
+  return String(str || '').replace(INVISIBLE_DISPLAY_RE, '');
+}
+
 function escapeMarkdownCode(str) {
-  return String(str || '').replace(/[\x00-\x1f\x7f`|<>\[\]&]/g, '_');
+  return stripInvisibleForDisplay(str).replace(/[`|<>\[\]&]/g, '_');
 }
 
 function buildSarifLog(targetFile, sourceFile, res) {
@@ -82,7 +89,7 @@ function buildSarifLog(targetFile, sourceFile, res) {
     sarifResults.push({
       ruleId: item.rule_id,
       level,
-      message: { text: msg },
+      message: { text: stripInvisibleForDisplay(msg) },
       locations: [{ physicalLocation: { artifactLocation: { uri } } }],
     });
   }

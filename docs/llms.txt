@@ -1,11 +1,11 @@
 # Sophon MCP (`io.github.Sophon-LLC/sophon-mcp`)
 
-> Zero-dependency MIT-licensed Model Context Protocol (MCP `2025-06-18` + SEP-1865 MCP Apps) server (`v1.10.0`) by Sophon LLC (`sophoninc.com`) for local and stateless remote (`https://mcp.cueoffice.ai/mcp`) offline PDF redaction & metadata auditing, OOXML (`.docx`/`.xlsx`/`.pptx`) security auditing, Progressive OOXML Context (`L0`–`L2`), Semantic OOXML Diff (`L3`), Deterministic OOXML Quality & Excel Formula-Graph Verification, OOXML Lineage & Impact Tracing, Cross-Document Numeric/Chart Reconciliation, Layer-Aware PII/Secret Scanning (Zero-Echo Masking), Layer-Aware OOXML & PDF Prompt-Injection & Steganographic Concealment Firewalling (Zero-Reinjection Defanged Output), interactive Cue Office Inspector workbench (`ui://cue-office/inspector.html`), invisible Unicode prompt-injection scanning, deterministic OOXML fidelity fixture lookups, and 17-benchmark voice-agent dataset queries.
+> Zero-dependency MIT-licensed Model Context Protocol (MCP `2025-06-18` + SEP-1865 MCP Apps) server (`v1.10.1`) by Sophon LLC (`sophoninc.com`) for local and stateless remote (`https://mcp.cueoffice.ai/mcp`) offline PDF redaction & metadata auditing, OOXML (`.docx`/`.xlsx`/`.pptx`) security auditing, Progressive OOXML Context (`L0`–`L2`), Semantic OOXML Diff (`L3`), Deterministic OOXML Quality & Excel Formula-Graph Verification, OOXML Lineage & Impact Tracing, Cross-Document Numeric/Chart Reconciliation, Layer-Aware PII/Secret Scanning (Zero-Echo Masking), Layer-Aware OOXML & PDF Prompt-Injection & Steganographic Concealment Firewalling (Zero-Reinjection Defanged Output), interactive Cue Office Inspector workbench (`ui://cue-office/inspector.html`), invisible Unicode prompt-injection scanning, deterministic OOXML fidelity fixture lookups, and 17-benchmark voice-agent dataset queries.
 
 ## Canonical Links
 
 - Live Hosted Production Remote MCP (Stateless, Zero Persistence): https://mcp.cueoffice.ai/mcp (Status/Health: https://mcp.cueoffice.ai/ · Server Card: https://mcp.cueoffice.ai/.well-known/mcp/server-card.json)
-- Google Antigravity Partner Plugin (`v1.10.0`, `agy plugin validate --strict` 0 errors/0 warnings): https://github.com/Sophon-LLC/cue-office-antigravity
+- Google Antigravity Partner Plugin (`v1.10.1`, `agy plugin validate --strict` 0 errors/0 warnings): https://github.com/Sophon-LLC/cue-office-antigravity
 - Live Zero-Upload Browser PDF & OOXML Checkers (15 locales): https://cueoffice.ai/tools/pdf-redaction-checker · https://cueoffice.ai/tools/ooxml-security-checker
 - Official MCP Registry: https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Sophon-LLC%2Fsophon-mcp/versions/latest
 - Documentation (Read the Docs): https://sophon-mcp.readthedocs.io/en/latest/

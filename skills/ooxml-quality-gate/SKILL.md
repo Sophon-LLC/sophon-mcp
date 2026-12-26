@@ -34,12 +34,12 @@ Optional arguments:
 
 ```bash
 # Node.js CLI (OASIS SARIF 2.1.0 + JSON + Markdown step summary)
-npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.7.0 sophon-ooxml-verify \
+npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.10.1 sophon-ooxml-verify \
   ./q4-model.xlsx ./msa-final.docx ./board-deck.pptx \
   --fail-on error --sarif ooxml-verify.sarif
 
 # Strict mode (fail on warnings such as hardcoded plug overrides or slide density overflow)
-npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.7.0 sophon-ooxml-verify \
+npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.10.1 sophon-ooxml-verify \
   ./q4-model.xlsx --fail-on warning --json
 ```
 

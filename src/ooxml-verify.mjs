@@ -2552,7 +2552,7 @@ export function verifyOoxmlBuffer(buf, options = {}) {
 
   const etag = sha256Hex(buf);
   const audit = auditOoxmlBuffer(buf, {});
-  const securitySummary = buildSecuritySummary(audit);
+  const securitySummary = buildSecuritySummary(audit, { includeHidden });
 
   const invalidBase = {
     engine_version: VERIFY_ENGINE_VERSION,

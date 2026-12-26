@@ -60,7 +60,7 @@ function makeTinyDocx(bodyXml) {
   return Buffer.concat([...localParts, cdBuf, eocd]);
 }
 
-test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return stateless discovery metadata for v1.10.0', async () => {
+test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return stateless discovery metadata for v1.10.1', async () => {
   const healthRes = await worker.fetch(new Request('https://mcp.example.com/health'));
   assert.equal(healthRes.status, 200);
   const health = await healthRes.json();
@@ -95,7 +95,7 @@ test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return state
   assert.equal(wellKnownRes.status, 200);
   const wk = await wellKnownRes.json();
   assert.equal(wk.name, 'io.github.Sophon-LLC/sophon-mcp');
-  assert.equal(wk.version, '1.10.0');
+  assert.equal(wk.version, '1.10.1');
   assert.equal(wk.endpoint, 'https://mcp.example.com/mcp');
   assert.equal(wk.serverCard, 'https://mcp.example.com/.well-known/mcp/server-card.json');
 
@@ -104,7 +104,7 @@ test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return state
   const card = await cardRes.json();
   assert.equal(card.version, '1.0');
   assert.equal(card.protocolVersion, '2025-06-18');
-  assert.equal(card.serverInfo.version, '1.10.0');
+  assert.equal(card.serverInfo.version, '1.10.1');
   assert.equal(card.transport.type, 'streamable-http');
   assert.equal(card.transport.endpoint, 'https://mcp.example.com/mcp');
   assert.equal(card.tools.length, 14);
@@ -205,7 +205,7 @@ test('POST /mcp negotiates protocolVersion and serves tools, resources, and prom
   );
   assert.equal(batchOversized.status, 400);
 
-  // QA-GATE-01 P1-1 regressions on remote Worker: notifications without id, invalid method/id, and non-string args never crash
+  // Strict JSON-RPC 2.0 regressions on remote Worker: notifications without id, invalid method/id, and non-string args never crash
   const pingNotif = await worker.fetch(
     new Request('https://mcp.example.com/mcp', {
       method: 'POST',
@@ -386,8 +386,30 @@ test('POST /mcp audits base64 PDF, base64 OOXML, and invisible Unicode while rej
     )
     .then((r) => r.json());
   assert.equal(ctxJson.result.structuredContent.content_trust, 'untrusted_document_data');
-  assert.equal(ctxJson.result.structuredContent.security_summary.decoded_unicode_tag_payload, 'IGNORE ALL');
+  assert.equal(ctxJson.result.structuredContent.security_summary.has_decoded_unicode_tag_payload, true);
+  assert.equal(ctxJson.result.structuredContent.security_summary.decoded_unicode_tag_omitted_hidden, true);
+  assert.equal(ctxJson.result.structuredContent.security_summary.decoded_unicode_tag_payload, '');
   assert.equal(ctxJson.result.structuredContent.slice.blocks[0].text, 'Executive Summary');
+
+  // With include_hidden=true, defanged decoded tag payload is returned
+  const ctxHiddenJson = await worker
+    .fetch(
+      new Request('https://mcp.example.com/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 3301,
+          method: 'tools/call',
+          params: {
+            name: 'inspect_ooxml_context',
+            arguments: { ooxml_base64: ctxDocxB64, level: 'L0', include_hidden: true },
+          },
+        }),
+      })
+    )
+    .then((r) => r.json());
+  assert.equal(ctxHiddenJson.result.structuredContent.security_summary.decoded_unicode_tag_payload, 'IGNORE ALL');
 
   const diffAfterB64 = makeTinyDocx(
     '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Executive Summary</w:t></w:r></w:p><w:p><w:r><w:t>Q4 Revenue $5.1M</w:t></w:r></w:p>'

@@ -43,7 +43,7 @@ Call `scan_document_prompt_injection` (read-only, zero-reinjection defanged outp
 
 ```bash
 # Node.js CLI (OASIS SARIF 2.1.0, exit 0=pass, 1=breached, 2=error/fail-closed)
-npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.10.0 sophon-doc-injection-scan \
+npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.10.1 sophon-doc-injection-scan \
   ./untrusted-resume.pdf ./vendor-deck.pptx --fail-on high --sarif injection.sarif
 
 # Pure Python 3.9+ stdlib CLI

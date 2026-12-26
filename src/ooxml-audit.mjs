@@ -1,7 +1,7 @@
 import zlib from 'node:zlib';
 import { scanUnicodeText } from './unicode-scan.mjs';
 
-export const OOXML_ENGINE_VERSION = '1.8.0';
+export const OOXML_ENGINE_VERSION = '1.8.1';
 export const MAX_OOXML_BYTES = 10 * 1024 * 1024;
 const MAX_ZIP_ENTRIES = 2000;
 const MAX_ENTRY_UNCOMPRESSED = 4 * 1024 * 1024;
@@ -22,10 +22,13 @@ function redactSingleTarget(raw) {
     .trim();
   if (!s) return '[redacted]';
   if (s.startsWith('\\\\') || s.startsWith('//')) return 'UNC://[redacted]';
-  if (/^file:/i.test(s)) return 'file://[redacted]';
-  if (/^data:/i.test(s)) return 'data:[redacted]';
+  const norm = /^(?:(?:https?|wss?|ftp|file):[\\/]+|[A-Za-z][A-Za-z0-9+.-]{1,24}:[\\/]{2,})/i.test(s)
+    ? s.replace(/\\/g, '/').replace(/^([A-Za-z][A-Za-z0-9+.-]{1,24}):\/+/, '$1://')
+    : s;
+  if (/^file:/i.test(norm)) return 'file://[redacted]';
+  if (/^data:/i.test(norm)) return 'data:[redacted]';
   try {
-    const u = new URL(s);
+    const u = new URL(norm);
     if (u.protocol && u.hostname) {
       return `${u.protocol}//${u.hostname}${u.port ? `:${u.port}` : ''}`;
     }
@@ -53,9 +56,126 @@ export function redactBeaconTarget(raw) {
   return redactSingleTarget(s);
 }
 
+const INVISIBLE_DISPLAY_RE =
+  /[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufe00-\ufe0f]|[\udb40][\udc00-\udc7f]/g;
+
+export function stripInvisibleForDisplay(raw) {
+  return String(raw ?? '').replace(INVISIBLE_DISPLAY_RE, '');
+}
+
+function defangSchemeName(scheme) {
+  const low = String(scheme || '').toLowerCase();
+  if (low === 'https') return 'hxxps';
+  if (low === 'http') return 'hxxp';
+  if (low === 'ftp') return 'fxp';
+  if (low === 'file') return 'fxle';
+  if (low === 'ws') return 'wxs';
+  if (low === 'wss') return 'wxss';
+  const swapped = low.replace(/[aeiou]/g, 'x');
+  if (swapped !== low) return swapped;
+  return low.length >= 2 ? `${low[0]}x${low.slice(2)}` : 'x';
+}
+
+export function defangSummaryTagPayload(raw, maxLen = 200) {
+  let s = stripInvisibleForDisplay(raw).replace(/\s+/g, ' ').trim();
+  if (!s) return '';
+  // Break chat-template and XML boundary delimiters so raw injection tokens cannot survive
+  s = s
+    .replace(/<\|/g, '< |')
+    .replace(/\|>/g, '| >')
+    .replace(/<<\s*(\/?\s*SYS)\s*>>/gi, '< <$1> >')
+    .replace(/\[\s*(\/?\s*INST)\s*\]/gi, '[ $1 ]')
+    .replace(
+      /<\s*(\/?)\s*(system|assistant|user|developer|tool_call|tool_response|function_call|untrusted_document_data|instructions?)/gi,
+      '< $1$2'
+    );
+  // Scrub URL credentials/paths/queries and defang ALL URI schemes (incl. WHATWG single-slash/backslash special schemes & scheme:\\), protocol-relative URLs, non-slash schemes, UNC, and local paths
+  s = s
+    .replace(/(?<![A-Za-z0-9])(?:(https?|wss?|ftp|file):[\\/]+|([A-Za-z][A-Za-z0-9+.-]{1,24}):[\\/]{2,})[^\s"'<>|)]+/gi, (u, spScheme, genScheme) => {
+      const scheme = spScheme || genScheme;
+      const red = redactSingleTarget(u);
+      const def = defangSchemeName(scheme);
+      if (/^file:\/\//i.test(red)) return `fxle://${red.slice(7)}`;
+      const prefixRe = new RegExp(`^${scheme.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:(\\/\\/)?`, 'i');
+      if (prefixRe.test(red)) return red.replace(prefixRe, (_, sl) => `${def}:${sl || ''}`);
+      return red;
+    })
+    .replace(/(?<![A-Za-z0-9:/\\])\/\/[^\s"'<>|)]+/g, '[redacted-url]')
+    .replace(/(?<![A-Za-z0-9])(javascript|vbscript|data|blob):[^\s"'<>|)]*/gi, (_, sch) => `${defangSchemeName(sch)}:[redacted]`)
+    .replace(/(?<![A-Za-z0-9:/\\])\\\\(?:[^\s\\/"'<>|)]*@[^\s"'<>|)]+|[^\s\\/"'<>|)]+\\[^\s"'<>|)]*)/g, 'UNC://[redacted]')
+    .replace(/(?<![A-Za-z0-9])[A-Za-z]:[\\/](?![\\/])(?:[^\\/\s"'<>|)]+[\\/])+([^\\/\s"'<>|)]+)/g, '[local-path]/$1')
+    .replace(/(?<![A-Za-z0-9._-])\/(?:Users|home|root|private\/var|var\/folders|etc)\/[^\s"'<>|)]+/gi, (m) => {
+      const base = m.split('/').filter(Boolean).pop() || 'redacted';
+      return `[local-path]/${base.slice(0, 64)}`;
+    });
+  const chars = Array.from(s);
+  return chars.length <= maxLen ? s : chars.slice(0, maxLen).join('');
+}
+
+function redactFieldOrFormulaSnippet(raw, maxLen = 160) {
+  let s = stripInvisibleForDisplay(raw).replace(/\s+/g, ' ').trim();
+  if (!s) return '';
+  // Redact all RFC3986/WHATWG scheme:// (incl. single-slash/backslash special schemes & scheme:\\) URIs (strips credentials/path/query/fragment; redacts file://)
+  s = s.replace(
+    /(?<![A-Za-z0-9])(?:(?:https?|wss?|ftp|file):[\\/]+|[A-Za-z][A-Za-z0-9+.-]{1,24}:[\\/]{2,})[^\s"'<>|)]+/gi,
+    (u) => redactSingleTarget(u)
+  );
+  // Redact forward-slash UNC & protocol-relative URLs (//host/share/..., //u:pw@host, //u:pw@[ipv6]/...)
+  s = s.replace(
+    /(?<![A-Za-z0-9:/\\])\/\/(?:[^\s/?#"'<>|)\\]*@(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(?::\d+)?(?:[/?#\\][^\s"'<>|)]*)?|[A-Za-z0-9._-]+\/[^\s"'<>|)]+)/g,
+    'UNC://[redacted]'
+  );
+  // Redact backslash UNC paths (\\host\share\..., \\u:pw@host\share, \\u:pw@host)
+  s = s.replace(/(?<![A-Za-z0-9:/\\])\\\\(?:[^\s\\/"'<>|)]*@[^\s"'<>|)]+|[^\s\\/"'<>|)]+\\[^\s"'<>|)]*)/g, 'UNC://[redacted]');
+  // Redact Windows drive paths with either backslash or forward slash (C:\Users\..., C:/Users/...)
+  s = s.replace(/(?<![A-Za-z0-9])[A-Za-z]:[\\/](?![\\/])(?:[^\\/\s"'<>|)]+[\\/])+([^\\/\s"'<>|)]+)/g, '[local-path]/$1');
+  // Redact POSIX user/system home & temp paths (/Users/..., /home/..., /root/..., /private/var/..., /var/folders/..., /etc/...)
+  s = s.replace(/(?<![A-Za-z0-9._-])\/(?:Users|home|root|private\/var|var\/folders|etc)\/[^\s"'<>|)]+/gi, (m) => {
+    const base = m.split('/').filter(Boolean).pop() || 'redacted';
+    return `[local-path]/${base.slice(0, 64)}`;
+  });
+  const chars = Array.from(s);
+  return chars.length <= maxLen ? s : chars.slice(0, maxLen).join('');
+}
+
+function maskMetaIdentity(raw) {
+  const s = stripInvisibleForDisplay(raw).replace(/\s+/g, ' ').trim();
+  if (!s) return '';
+  const redacted = redactFieldOrFormulaSnippet(s, 120);
+  if (redacted !== s) return redacted;
+  if (/^[^@\s/:<>]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(s)) {
+    const at = s.indexOf('@');
+    const local = s.slice(0, at);
+    const domain = s.slice(at + 1);
+    const safeLocal = local ? `${Array.from(local)[0]}***` : '***';
+    return `${safeLocal}@${domain.slice(0, 64)}`;
+  }
+  return s
+    .split(/\s+/)
+    .slice(0, 6)
+    .map((tok) => {
+      const ch = Array.from(tok);
+      return ch.length <= 1 ? '*' : `${ch[0]}***`;
+    })
+    .join(' ');
+}
+
+function redactMetadataValue(field, raw) {
+  if (field === 'creator' || field === 'lastModifiedBy' || field === 'Manager') {
+    return maskMetaIdentity(raw);
+  }
+  if (field === 'Template') {
+    const cleaned = stripInvisibleForDisplay(raw).trim();
+    if (/^(?:(?:https?|wss?|ftp|file):[\\/]+|[A-Za-z][A-Za-z0-9+.-]{1,24}:[\\/]{2,}|file:)/i.test(cleaned) || cleaned.startsWith('\\\\') || cleaned.startsWith('//')) {
+      return redactSingleTarget(cleaned);
+    }
+    return redactFieldOrFormulaSnippet(cleaned, 120);
+  }
+  return redactFieldOrFormulaSnippet(raw, 160);
+}
+
 function sanitizeFindingPreview(raw, maxLen = 80) {
-  const cleaned = String(raw || '')
-    .replace(/[\x00-\x1f\x7f]/g, ' ')
+  const cleaned = defangSummaryTagPayload(raw, maxLen)
     .replace(/[\[\]()<>`|\\"]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -839,7 +959,9 @@ export function auditOoxmlBuffer(buf, opts = {}) {
           ) {
             externalHyperlinksCount += 1;
           } else if (externalBeaconTargets.length < MAX_BEACON_LIST) {
-            externalBeaconTargets.push(`${relTypeShort || 'external'}: ${normalizedUriTarget.slice(0, 200)}`);
+            externalBeaconTargets.push(
+              redactBeaconTarget(`${relTypeShort || 'external'}: ${normalizedUriTarget.slice(0, 200)}`)
+            );
           }
         } else if (target) {
           const { resolved, escapesRoot } = resolveInternalRelTarget(partName, target);
@@ -859,14 +981,14 @@ export function auditOoxmlBuffer(buf, opts = {}) {
     if (low === 'docprops/core.xml') {
       for (const field of ['creator', 'lastModifiedBy', 'title', 'subject', 'description', 'keywords', 'category']) {
         const val = extractSimpleTagText(xml, field);
-        if (val) metadataFields[field] = val.slice(0, 200);
+        if (val) metadataFields[field] = redactMetadataValue(field, val);
       }
     } else if (low === 'docprops/app.xml') {
       for (const field of ['Company', 'Manager', 'Template']) {
         const val = extractSimpleTagText(xml, field);
         if (val) {
           if (field === 'Template' && /^normal\.dotm?$/i.test(val)) continue;
-          metadataFields[field] = val.slice(0, 200);
+          metadataFields[field] = redactMetadataValue(field, val);
         }
       }
     } else if (low === 'docprops/custom.xml') {
@@ -902,7 +1024,7 @@ export function auditOoxmlBuffer(buf, opts = {}) {
         if (DANGEROUS_WORD_FIELD_RE.test(instr)) {
           hasDdeOrExternalFields = true;
           if (ddeOrExternalFieldMatches.length < 20) {
-            ddeOrExternalFieldMatches.push(`${partName}: ${instr.slice(0, 160)}`);
+            ddeOrExternalFieldMatches.push(`${partName}: ${redactFieldOrFormulaSnippet(instr, 160)}`);
           }
         }
       }
@@ -935,7 +1057,7 @@ export function auditOoxmlBuffer(buf, opts = {}) {
           if (DANGEROUS_EXCEL_DDE_RE.test(formula) || DANGEROUS_EXCEL_FUNC_RE.test(formula)) {
             hasDdeOrExternalFields = true;
             if (ddeOrExternalFieldMatches.length < 20) {
-              ddeOrExternalFieldMatches.push(`${partName}: ${formula.slice(0, 160)}`);
+              ddeOrExternalFieldMatches.push(`${partName}: ${redactFieldOrFormulaSnippet(formula, 160)}`);
             }
           }
         }
@@ -982,8 +1104,12 @@ export function auditOoxmlBuffer(buf, opts = {}) {
           unicodeCounts.zero_width += uRes.counts.zero_width;
           unicodeCounts.bidi_control += uRes.counts.bidi_control;
           unicodeCounts.unicode_tag += uRes.counts.unicode_tag;
-          if (uRes.decoded_tag_payload && decodedUnicodeTagPayload.length < 1024) {
-            decodedUnicodeTagPayload += (decodedUnicodeTagPayload ? ' ' : '') + uRes.decoded_tag_payload;
+          if (uRes.decoded_tag_payload && decodedUnicodeTagPayload.length < 4096) {
+            const sep = decodedUnicodeTagPayload ? ' ' : '';
+            const rem = 4096 - decodedUnicodeTagPayload.length - sep.length;
+            if (rem > 0) {
+              decodedUnicodeTagPayload += sep + uRes.decoded_tag_payload.slice(0, rem);
+            }
           }
         }
       }
@@ -1167,7 +1293,7 @@ export function auditOoxmlBuffer(buf, opts = {}) {
       custom_xml_parts_count: customXmlPartsCount,
       formula_error_count: formulaErrorCount,
       invisible_unicode_counts: unicodeCounts,
-      decoded_unicode_tag_payload: decodedUnicodeTagPayload,
+      decoded_unicode_tag_payload: defangSummaryTagPayload(decodedUnicodeTagPayload, 200),
       canary_found_in_ooxml: canaryFound,
     },
     findings,

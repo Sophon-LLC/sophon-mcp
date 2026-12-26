@@ -72,9 +72,15 @@ function displayRelPath(filePath) {
   return rel.split(path.sep).join('/');
 }
 
+const INVISIBLE_DISPLAY_RE =
+  /[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufe00-\ufe0f]|[\udb40][\udc00-\udc7f]/g;
+
+function stripInvisibleForDisplay(str) {
+  return String(str || '').replace(INVISIBLE_DISPLAY_RE, '');
+}
+
 function escapeMarkdownCell(str) {
-  return String(str || '')
-    .replace(/[\x00-\x1f\x7f]/g, ' ')
+  return stripInvisibleForDisplay(str)
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/&/g, '&amp;')
@@ -87,7 +93,7 @@ function escapeMarkdownCell(str) {
 }
 
 function escapeMarkdownCode(str) {
-  return String(str || '').replace(/[\x00-\x1f\x7f`|<>\[\]&]/g, '_');
+  return stripInvisibleForDisplay(str).replace(/[`|<>\[\]&]/g, '_');
 }
 
 function safeSarifUri(filePath) {

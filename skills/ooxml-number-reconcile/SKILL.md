@@ -12,12 +12,12 @@ Use this skill whenever an AI agent prepares, edits, or reviews an **executive b
 
 ```bash
 # Exit codes: 0 = reconciled within tolerance; 1 = mismatch/stale source error (or ungrounded under --fail-on ungrounded); 2 = invalid/corrupt/oversized or Zip-Slip/duplicate-ZIP archive
-npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.8.0 sophon-ooxml-reconcile model.xlsx board-deck.pptx
-npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.8.0 sophon-ooxml-reconcile model.xlsx memo.docx --tolerance-pct 0.5 --fail-on mismatch --sarif reconcile.sarif
-npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.8.0 sophon-ooxml-reconcile model.xlsx board-deck.pptx --fail-on ungrounded
+npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.10.1 sophon-ooxml-reconcile model.xlsx board-deck.pptx
+npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.10.1 sophon-ooxml-reconcile model.xlsx memo.docx --tolerance-pct 0.5 --fail-on mismatch --sarif reconcile.sarif
+npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.10.1 sophon-ooxml-reconcile model.xlsx board-deck.pptx --fail-on ungrounded
 ```
 
-For MCP hosts (Google Antigravity, Claude Desktop, Claude Code, ChatGPT, Cursor, Codex), call `reconcile_ooxml_numbers` (Official MCP Registry: `io.github.Sophon-LLC/sophon-mcp` v1.8.0; prompt: `reconcile-deck-or-memo-against-model`).
+For MCP hosts (Google Antigravity, Claude Desktop, Claude Code, ChatGPT, Cursor, Codex), call `reconcile_ooxml_numbers` (Official MCP Registry: `io.github.Sophon-LLC/sophon-mcp` v1.10.1; prompt: `reconcile-deck-or-memo-against-model`).
 
 ## What It Reconciles
 

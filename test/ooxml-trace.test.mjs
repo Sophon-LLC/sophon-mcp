@@ -232,7 +232,7 @@ function buildDeckPptx({ missingAlt = false, microText = false, fontDrift = fals
 }
 
 test('traceOoxmlBuffer v1.5.0 traces 3-sheet Excel formula precedents, TaxRate <definedName> binding, and downstream blast radius', () => {
-  assert.equal(TRACE_ENGINE_VERSION, '1.8.0');
+  assert.equal(TRACE_ENGINE_VERSION, '1.8.1');
   assert.equal(SARIF_VERIFY_RULES.length, 14);
   const xlsx = buildFinancialModelXlsx();
 
@@ -374,7 +374,7 @@ test('sophon-ooxml-trace CLI executes cleanly and enforces fail-closed exit code
   }
 });
 
-test('Carbon High QA-GATE-01 W19 regressions: P0-1..P0-4, P1-1..P1-5, P2-1..P2-2 (Node & Python 1:1 parity)', async () => {
+test('Adversarial lineage regressions (Node & Python 1:1 parity)', async () => {
   const { handleToolCall } = await import('../src/server.mjs');
   const { default: worker } = await import('../examples/remote-mcp-worker/src/index.mjs');
   const runPy = (code, stdinBuf) => {

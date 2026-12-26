@@ -156,7 +156,7 @@ function makeFakeRedactedPdf() {
 }
 
 test('mathematical validators verify Luhn, ISO 13616 Mod-97 IBAN, and GB 11643-1999 China Resident ID', () => {
-  assert.equal(PII_ENGINE_VERSION, '1.8.0');
+  assert.equal(PII_ENGINE_VERSION, '1.8.1');
   assert.equal(SARIF_PII_RULES.length, 8);
   assert.equal(luhnCheck(TEST_VISA.replace(/-/g, '')), true);
   assert.equal(luhnCheck('4532015112830367'), false);
@@ -321,7 +321,7 @@ test('fail-closed Zip-Slip/duplicate ZIP rejection, CLI exit codes & SARIF 2.1.0
   assert.ok(ok.result.structuredContent.summary.under_redaction_overlay_findings >= 2);
 });
 
-test('Carbon High QA-GATE-01 W21 regressions: P0-1..4, P1-1..4, P2-1..3 (zero-echo, fencing, layers, CLI & UI)', () => {
+test('Adversarial PII scanner regressions (zero-echo, fencing, layers, CLI & UI)', () => {
   // P0-1: Multi-line PEM private key body + PGP PRIVATE KEY BLOCK
   const pemRawBody = 'MC4CAQAwBQYDK2VwBCIEIJ7VJTUt9Us8cKjMzEfYyjiWA4R99SecretKeyBytes';
   const pgpRawBody = 'lQOYBG1234567890abcdefABCDEF0123456789==';

@@ -9,10 +9,12 @@ description: Zero-dependency offline O(N) PDF static auditor (Python stdlib). De
 
 from __future__ import annotations
 
+import ipaddress
 import math
 import os
 import pathlib
 import re
+import urllib.parse
 import zlib
 from typing import Optional
 
@@ -243,17 +245,79 @@ def _inspect_pdf_streams(
     return decoded_parts, stripped_latin1, non_stream_latin1, flate_decompressed, uninspected_streams
 
 
-def _decode_hex_token(raw_hex: str) -> str:
+def _decode_pdf_byte_buffer(raw_bytes: bytes, trim_result: bool = True, strip_tabs_newlines: bool = False) -> str:
+    if not raw_bytes:
+        return ""
+    if len(raw_bytes) >= 2 and raw_bytes[0] == 0xFE and raw_bytes[1] == 0xFF:
+        even_end = len(raw_bytes) - (len(raw_bytes) % 2)
+        decoded = raw_bytes[2:even_end].decode("utf-16-be", errors="replace")
+        decoded = "".join(
+            c for c in decoded if (ord(c) >= 0x20 and ord(c) != 0x7F) or (not strip_tabs_newlines and c in "\n\t")
+        )
+    elif len(raw_bytes) >= 2 and raw_bytes[0] == 0xFF and raw_bytes[1] == 0xFE:
+        even_end = len(raw_bytes) - (len(raw_bytes) % 2)
+        decoded = raw_bytes[2:even_end].decode("utf-16-le", errors="replace")
+        decoded = "".join(
+            c for c in decoded if (ord(c) >= 0x20 and ord(c) != 0x7F) or (not strip_tabs_newlines and c in "\n\t")
+        )
+    else:
+        has_high = any(b >= 0x80 for b in raw_bytes)
+        if has_high:
+            try:
+                start = 3 if (len(raw_bytes) >= 3 and raw_bytes[:3] == b"\xef\xbb\xbf") else 0
+                decoded = raw_bytes[start:].decode("utf-8", errors="strict")
+                decoded = "".join(
+                    c for c in decoded if (ord(c) >= 0x20 and ord(c) != 0x7F) or (not strip_tabs_newlines and c in "\n\t")
+                )
+            except UnicodeDecodeError:
+                decoded = "".join(
+                    chr(b) for b in raw_bytes if (0x20 <= b <= 0x7E) or (not strip_tabs_newlines and b in (0x0A, 0x09))
+                )
+        else:
+            decoded = "".join(
+                chr(b) for b in raw_bytes if (0x20 <= b <= 0x7E) or (not strip_tabs_newlines and b in (0x0A, 0x09))
+            )
+    return decoded.strip() if trim_result else decoded
+
+
+def _decode_hex_token(raw_hex: str, trim_result: bool = True) -> str:
     clean = "".join(c for c in raw_hex if c in _HEX_CHARS)
     if not clean:
         return ""
-    if 2 <= len(clean) <= 512 and len(clean) % 2 == 0:
+    if len(clean) <= 32768:
+        padded = clean + "0" if len(clean) % 2 == 1 else clean
         try:
-            b = bytes.fromhex(clean)
-            if all(0x20 <= x <= 0x7E for x in b):
-                return b.decode("ascii").strip()
+            b = bytes.fromhex(padded)
         except ValueError:
-            pass
+            return "<hex>"
+        if len(b) >= 2 and ((b[0] == 0xFE and b[1] == 0xFF) or (b[0] == 0xFF and b[1] == 0xFE)):
+            dec = _decode_pdf_byte_buffer(b, trim_result, False)
+            if dec:
+                return dec
+        if len(b) >= 4 and len(b) % 2 == 0:
+            has_tag_surrogate = False
+            for i in range(0, len(b) - 3, 2):
+                if b[i] == 0xDB and b[i + 1] == 0x40 and b[i + 2] == 0xDC and b[i + 3] <= 0x7F:
+                    has_tag_surrogate = True
+                    break
+            if has_tag_surrogate:
+                dec = b.decode("utf-16-be", errors="replace")
+                dec = "".join(c for c in dec if (ord(c) >= 0x20 and ord(c) != 0x7F) or c in "\n\t")
+                out = dec.strip() if trim_result else dec
+                if out:
+                    return out
+        if b and all(0x20 <= x <= 0x7E for x in b):
+            ascii_txt = b.decode("ascii")
+            return ascii_txt.strip() if trim_result else ascii_txt
+        has_utf8_tag = False
+        for i in range(0, len(b) - 3):
+            if b[i] == 0xF3 and b[i + 1] == 0xA0 and b[i + 2] in (0x80, 0x81) and 0x80 <= b[i + 3] <= 0xBF:
+                has_utf8_tag = True
+                break
+        if has_utf8_tag or (len(b) >= 3 and b[:3] == b"\xef\xbb\xbf"):
+            dec = _decode_pdf_byte_buffer(b, trim_result, False)
+            if dec:
+                return dec
     return "<hex>"
 
 
@@ -267,15 +331,7 @@ def _decode_hex_metadata(raw_hex: str) -> str:
         b = bytes.fromhex(clean)
     except ValueError:
         return ""
-    if len(b) >= 2 and b[0] == 0xFE and b[1] == 0xFF:
-        even_end = len(b) - (len(b) % 2)
-        decoded = b[2:even_end].decode("utf-16-be", errors="replace")
-        return "".join(c for c in decoded if ord(c) >= 0x20 and ord(c) != 0x7F).strip()
-    if len(b) >= 2 and b[0] == 0xFF and b[1] == 0xFE:
-        even_end = len(b) - (len(b) % 2)
-        decoded = b[2:even_end].decode("utf-16-le", errors="replace")
-        return "".join(c for c in decoded if ord(c) >= 0x20 and ord(c) != 0x7F).strip()
-    return "".join(c for c in b.decode("latin-1", errors="ignore") if 32 <= ord(c) <= 126).strip()
+    return _decode_pdf_byte_buffer(b, True, True)
 
 
 def _extract_key_string_values(corpora: list[str], key_name: str, max_results: int = 20) -> list[str]:
@@ -303,7 +359,7 @@ def _extract_key_string_values(corpora: list[str], key_name: str, max_results: i
             elif txt[p] == "<" and (p + 1 >= n or txt[p + 1] != "<"):
                 if next_close_angle != -1 and next_close_angle <= p:
                     next_close_angle = txt.find(">", p + 1)
-                if next_close_angle != -1 and next_close_angle - p <= 2048:
+                if next_close_angle != -1 and next_close_angle - p <= 16384:
                     val = _decode_hex_metadata(txt[p + 1 : next_close_angle])
                     pos = max(pos, next_close_angle + 1)
             if val:
@@ -313,16 +369,36 @@ def _extract_key_string_values(corpora: list[str], key_name: str, max_results: i
     return out
 
 
-def _scan_literal_string(s: str, start: int, end: int, capture: bool) -> tuple[str, int]:
+def _scan_literal_string(s: str, start: int, end: int, capture: bool, trim_result: bool = True) -> tuple[str, int]:
     i = start + 1
     depth = 1
-    buf: list[str] = []
+    raw_bytes = bytearray() if capture else None
     while i < end and depth > 0:
         ch = s[i]
         if ch == "\\" and i + 1 < end:
-            if capture and len(buf) < 4096:
-                nxt = s[i + 1]
-                buf.append({"n": "\n", "r": "\r", "t": "\t"}.get(nxt, nxt))
+            nxt = s[i + 1]
+            if nxt == "\r":
+                i += 3 if (i + 2 < end and s[i + 2] == "\n") else 2
+                continue
+            if nxt == "\n":
+                i += 2
+                continue
+            if "0" <= nxt <= "7":
+                oct_digits = nxt
+                step = 2
+                if i + 2 < end and "0" <= s[i + 2] <= "7":
+                    oct_digits += s[i + 2]
+                    step = 3
+                    if i + 3 < end and "0" <= s[i + 3] <= "7":
+                        oct_digits += s[i + 3]
+                        step = 4
+                if raw_bytes is not None and len(raw_bytes) < 8192:
+                    raw_bytes.append(int(oct_digits, 8) & 0xFF)
+                i += step
+                continue
+            if raw_bytes is not None and len(raw_bytes) < 8192:
+                esc_map = {"n": 0x0A, "r": 0x0D, "t": 0x09, "b": 0x08, "f": 0x0C}
+                raw_bytes.append(esc_map.get(nxt, ord(nxt) & 0xFF))
             i += 2
             continue
         if ch == "(":
@@ -332,13 +408,12 @@ def _scan_literal_string(s: str, start: int, end: int, capture: bool) -> tuple[s
             if depth == 0:
                 i += 1
                 break
-        if capture and len(buf) < 4096:
-            buf.append(ch)
+        if raw_bytes is not None and len(raw_bytes) < 8192:
+            raw_bytes.append(ord(ch) & 0xFF)
         i += 1
-    if not capture:
+    if raw_bytes is None or len(raw_bytes) == 0:
         return "", i
-    cleaned = "".join(c for c in "".join(buf) if c in "\n\t" or 32 <= ord(c) <= 126).strip()
-    return cleaned, i
+    return _decode_pdf_byte_buffer(bytes(raw_bytes), trim_result, False), i
 
 
 def _apply_ctm(ctm: tuple[float, float, float, float, float, float], x: float, y: float) -> tuple[float, float]:
@@ -466,13 +541,14 @@ def _extract_content_spans_and_dark_rects(
             i += 1
             if in_text:
                 parts: list[str] = []
+                saw_opaque_hex = False
                 total_len = 0
                 arr_depth = 1
                 while i < n and arr_depth > 0:
                     ac = stream_content[i]
                     if ac == "(":
-                        txt, i = _scan_literal_string(stream_content, i, n, True)
-                        if txt and total_len < 4096:
+                        txt, i = _scan_literal_string(stream_content, i, n, True, False)
+                        if txt and total_len < 16384:
                             parts.append(txt)
                             total_len += len(txt)
                     elif (
@@ -485,8 +561,10 @@ def _extract_content_spans_and_dark_rects(
                         if close == -1:
                             i = n
                             break
-                        dec = _decode_hex_token(stream_content[i + 1 : close])
-                        if dec and total_len < 4096:
+                        dec = _decode_hex_token(stream_content[i + 1 : close], False)
+                        if dec == "<hex>":
+                            saw_opaque_hex = True
+                        elif dec and total_len < 16384:
                             parts.append(dec)
                             total_len += len(dec)
                         i = close + 1
@@ -502,7 +580,8 @@ def _extract_content_spans_and_dark_rects(
                         i += 1
                     else:
                         i += 1
-                push_op(("arr", "".join(parts).strip()))
+                joined_arr = "".join(parts).strip()
+                push_op(("arr", joined_arr if joined_arr else ("<hex>" if saw_opaque_hex else "")))
             else:
                 arr_depth = 1
                 while i < n and arr_depth > 0:
@@ -1073,11 +1152,74 @@ def audit_pdf_bytes_stdlib(pdf_bytes: bytes, canary: Optional[str] = None) -> di
     has_cropbox = any(bool(re.search(r"/CropBox\b", c)) for c in corpora)
     has_mediabox = any(bool(re.search(r"/MediaBox\b", c)) for c in corpora)
 
+    def _sanitize_pdf_info_value(raw_val: str) -> str:
+        s = re.sub(
+            r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufe00-\ufe0f\U000e0000-\U000e007f]",
+            "",
+            str(raw_val or ""),
+        )
+        s = re.sub(r"\s+", " ", s).strip()
+        if not s:
+            return ""
+
+        def _redact_url(m: re.Match[str]) -> str:
+            raw_u = re.sub(r"^([A-Za-z][A-Za-z0-9+.-]{1,24}):/+", r"\1://", m.group(0).replace("\\", "/"))
+            if re.match(r"^file:", raw_u, re.I):
+                return "file://[redacted]"
+            try:
+                u = urllib.parse.urlsplit(raw_u)
+                if u.scheme and u.hostname:
+                    raw_host = u.hostname
+                    if ":" in raw_host:
+                        bare = raw_host[1:-1] if raw_host.startswith("[") and raw_host.endswith("]") else raw_host
+                        try:
+                            bare = ipaddress.ip_address(bare).compressed
+                        except ValueError:
+                            return "[redacted-url]"
+                        host = f"[{bare}]"
+                    else:
+                        if u.scheme.lower() in ("http", "https", "ws", "wss", "ftp") and not re.fullmatch(r"[A-Za-z0-9._-]+", raw_host):
+                            return "[redacted-url]"
+                        host = raw_host
+                    default_ports = {"http": 80, "https": 443, "ftp": 21, "ws": 80, "wss": 443}
+                    port = f":{u.port}" if (u.port is not None and default_ports.get(u.scheme.lower()) != u.port) else ""
+                    return f"{u.scheme.lower()}://{host}{port}"
+            except Exception:
+                pass
+            return "[redacted-url]"
+
+        def _redact_posix(m: re.Match[str]) -> str:
+            parts = [p for p in m.group(0).split("/") if p]
+            base = parts[-1][:64] if parts else "redacted"
+            return f"[local-path]/{base}"
+
+        s = re.sub(
+            r"(?<![A-Za-z0-9])(?:(?:https?|wss?|ftp|file):[\\/]+|[A-Za-z][A-Za-z0-9+.-]{1,24}:[\\/]{2,})[^\s\"'<>|)]+",
+            _redact_url,
+            s,
+            flags=re.I,
+        )
+        s = re.sub(
+            r"(?<![A-Za-z0-9:/\\])//(?:[^\s/?#\"'<>|)\\]*@(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(?::\d+)?(?:[/?#\\][^\s\"'<>|)]*)?|[A-Za-z0-9._-]+/[^\s\"'<>|)]+)",
+            "UNC://[redacted]",
+            s,
+        )
+        s = re.sub(
+            r"(?<![A-Za-z0-9:/\\])\\\\(?:[^\s\\/\"'<>|)]*@[^\s\"'<>|)]+|[^\s\\/\"'<>|)]+\\[^\s\"'<>|)]*)",
+            "UNC://[redacted]",
+            s,
+        )
+        s = re.sub(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/](?![\\/])(?:[^\\/\s\"'<>|)]+[\\/])+([^\\/\s\"'<>|)]+)", r"[local-path]/\1", s)
+        s = re.sub(r"(?<![A-Za-z0-9._-])/(?:Users|home|root|private/var|var/folders|etc)/[^\s\"'<>|)]+", _redact_posix, s, flags=re.I)
+        return s[:200]
+
     info_metadata: dict[str, str] = {}
     for key in INFO_KEYS:
         vals = _extract_key_string_values(corpora, key, 1)
         if vals:
-            info_metadata[key] = vals[0]
+            cleaned_val = _sanitize_pdf_info_value(vals[0])
+            if cleaned_val:
+                info_metadata[key] = cleaned_val
 
     all_spans: list[tuple[str, float, float]] = []
     all_rects: list[tuple[float, float, float, float]] = []

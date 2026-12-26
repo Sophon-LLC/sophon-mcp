@@ -32,9 +32,15 @@ function displayRelPath(filePath) {
   return rel.split(path.sep).join('/');
 }
 
+const INVISIBLE_DISPLAY_RE =
+  /[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufe00-\ufe0f]|[\udb40][\udc00-\udc7f]/g;
+
+function stripInvisibleForDisplay(str) {
+  return String(str || '').replace(INVISIBLE_DISPLAY_RE, '');
+}
+
 function escapeMarkdownCell(str) {
-  return String(str || '')
-    .replace(/[\x00-\x1f\x7f]/g, ' ')
+  return stripInvisibleForDisplay(str)
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/&/g, '&amp;')
@@ -47,7 +53,7 @@ function escapeMarkdownCell(str) {
 }
 
 function escapeMarkdownCode(str) {
-  return String(str || '').replace(/[\x00-\x1f\x7f`|<>\[\]&]/g, '_');
+  return stripInvisibleForDisplay(str).replace(/[`|<>\[\]&]/g, '_');
 }
 
 function safeSarifUri(filePath) {
@@ -65,7 +71,7 @@ function buildSarifLog(results) {
       sarifResults.push({
         ruleId: 'SOPHON-VERIFY-009',
         level: 'error',
-        message: { text: `Invalid or rejected OOXML archive (${r.error || 'unreadable'}) in ${uri}.` },
+        message: { text: stripInvisibleForDisplay(`Invalid or rejected OOXML archive (${r.error || 'unreadable'}) in ${uri}.`) },
         locations: [{ physicalLocation: { artifactLocation: { uri } } }],
       });
       continue;
@@ -75,7 +81,7 @@ function buildSarifLog(results) {
       sarifResults.push({
         ruleId: c.rule_id,
         level,
-        message: { text: `[${c.anchor}] ${c.message}` },
+        message: { text: stripInvisibleForDisplay(`[${c.anchor}] ${c.message}`) },
         locations: [{ physicalLocation: { artifactLocation: { uri } } }],
       });
     }

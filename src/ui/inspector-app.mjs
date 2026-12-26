@@ -5,7 +5,7 @@ import {
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
 
-const APP_VERSION = '1.10.0';
+const APP_VERSION = '1.10.1';
 const MAX_SINGLE_FILE_BYTES = 5 * 1024 * 1024;
 const MAX_DIFF_FILE_BYTES = 3 * 1024 * 1024;
 
@@ -1535,10 +1535,12 @@ function renderUnicode(payload) {
   kpis.appendChild(kpi('Bidi Controls', String(c.bidi_control || 0), (c.bidi_control || 0) > 0 ? 'danger' : 'ok'));
   kpis.appendChild(kpi('Zero-Width', String(c.zero_width || 0), (c.zero_width || 0) > 0 ? 'warn' : 'ok'));
   wrap.appendChild(kpis);
+  const stripBidi = (val) =>
+    String(val || '').replace(/[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufe00-\ufe0f]|[\udb40][\udc00-\udc7f]/g, '');
   const decodedTag = payload.decoded_tag_payload || payload.decoded_unicode_tag_payload;
   if (decodedTag) {
     const b = el('div', 'banner banner-danger');
-    b.textContent = 'Decoded Hidden Unicode Tag Payload (UNTRUSTED): ' + String(decodedTag);
+    b.textContent = 'Decoded Hidden Unicode Tag Payload (UNTRUSTED): ' + stripBidi(decodedTag);
     wrap.appendChild(b);
   }
   if (typeof payload.cleaned_text === 'string') {
@@ -1739,7 +1741,11 @@ function renderReconcile(payload) {
   ]) {
     if (secSum && secSum.decoded_unicode_tag_payload) {
       const b = el('div', 'banner banner-danger');
-      b.textContent = label + ' document contained hidden Unicode Tag payload (UNTRUSTED, sanitized): ' + String(secSum.decoded_unicode_tag_payload);
+      const cleanTag = String(secSum.decoded_unicode_tag_payload).replace(
+        /[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufe00-\ufe0f]|[\udb40][\udc00-\udc7f]/g,
+        ''
+      );
+      b.textContent = label + ' document contained hidden Unicode Tag payload (UNTRUSTED, sanitized): ' + cleanTag;
       wrap.appendChild(b);
     }
   }

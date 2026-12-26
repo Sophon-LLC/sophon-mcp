@@ -38,6 +38,7 @@ from .ooxml import (
     _strip_slidenum_fields,
     _strip_xml_comments_and_unwrap_cdata,
     audit_ooxml_bytes,
+    defang_summary_tag_payload,
 )
 
 CONTEXT_ENGINE_VERSION = OOXML_ENGINE_VERSION
@@ -909,7 +910,49 @@ def _parse_shared_strings(part_map: dict[str, str], strip_invisible: bool) -> li
     return strings
 
 
-def _parse_xlsx(part_map: dict[str, str], strip_invisible: bool) -> dict[str, Any]:
+def _compute_worksheet_digest(ws_xml: str, shared_strings: list[str]) -> str:
+    if not ws_xml:
+        return ""
+    h = hashlib.sha256()
+    h.update(ws_xml.encode("utf-8"))
+    if shared_strings and "<" in ws_xml:
+        state: dict[str, Any] = {"in_shared_cell": False, "in_v": False, "v_buf": []}
+
+        def on_open(local: str, attrs: dict[str, str], self_closing: bool) -> None:
+            if local == "c":
+                state["in_shared_cell"] = (not self_closing) and (attrs.get("t") or "").strip().lower() == "s"
+                state["in_v"] = False
+                state["v_buf"] = []
+            elif local == "v" and state["in_shared_cell"] and not self_closing:
+                state["in_v"] = True
+                state["v_buf"] = []
+
+        def on_text(raw: str) -> None:
+            if state["in_v"]:
+                state["v_buf"].append(raw)
+
+        def on_close(local: str) -> None:
+            if local == "v" and state["in_v"]:
+                state["in_v"] = False
+                raw_idx = "".join(state["v_buf"]).strip()
+                if raw_idx.isdigit():
+                    idx = int(raw_idx)
+                    if 0 <= idx < len(shared_strings):
+                        h.update(b"\x00ss:")
+                        h.update(str(idx).encode("utf-8"))
+                        h.update(b"=")
+                        h.update(shared_strings[idx].encode("utf-8"))
+                state["v_buf"] = []
+            elif local == "c":
+                state["in_shared_cell"] = False
+                state["in_v"] = False
+                state["v_buf"] = []
+
+        scan_xml_linear(ws_xml, on_open=on_open, on_close=on_close, on_text=on_text)
+    return h.hexdigest()
+
+
+def _parse_xlsx(part_map: dict[str, str], strip_invisible: bool, include_hidden: bool = False) -> dict[str, Any]:
     shared = _parse_shared_strings(part_map, strip_invisible)
     wb_xml = _get_clean_xml(part_map, "xl/workbook.xml")
     wb_rels = _parse_rels_map(part_map, "xl/_rels/workbook.xml.rels")
@@ -935,6 +978,8 @@ def _parse_xlsx(part_map: dict[str, str], strip_invisible: bool) -> dict[str, An
     sheets: list[dict[str, Any]] = []
     for d in defs:
         ws_xml = _get_clean_xml(part_map, d["part_path"])
+        raw_xml_sha256 = _compute_worksheet_digest(ws_xml, shared)
+        skip_hidden_cells = (not include_hidden) and d["state"] != "visible"
         rows: list[dict[str, Any]] = []
         formula_errors: list[dict[str, Any]] = []
         formula_examples: list[dict[str, Any]] = []
@@ -1041,7 +1086,7 @@ def _parse_xlsx(part_map: dict[str, str], strip_invisible: bool) -> dict[str, An
                     rows.append(st["cur_row"])
                 st["cur_row"] = None
 
-        if ws_xml:
+        if ws_xml and not skip_hidden_cells:
             scan_xml_linear(ws_xml, on_open=ws_open, on_close=ws_close, on_text=ws_text)
 
         headers = [_truncate_by_tokens(c["value"], 32)[0] for c in rows[0]["cells"]][:30] if rows else []
@@ -1064,6 +1109,7 @@ def _parse_xlsx(part_map: dict[str, str], strip_invisible: bool) -> dict[str, An
             "name": d["name"],
             "state": d["state"],
             "part_path": d["part_path"],
+            "raw_xml_sha256": raw_xml_sha256,
             "dimension": st["dim"] or (f"R{rows[0]['row']}:R{rows[-1]['row']}" if rows else ""),
             "row_count": len(rows),
             "col_count": st["max_col"],
@@ -1239,8 +1285,24 @@ def _parse_pptx(part_map: dict[str, str], strip_invisible: bool) -> dict[str, An
     return {"slides": slides, "full_doc_est_tokens": sum(s["est_tokens"] for s in slides)}
 
 
-def _build_security_summary(audit: dict[str, Any]) -> dict[str, Any]:
+def _build_security_summary(
+    audit: dict[str, Any],
+    *,
+    include_hidden: bool = False,
+    sanitize_tag: Callable[[str], str] | None = None,
+    raw_tag_override: str | None = None,
+) -> dict[str, Any]:
     s = audit.get("signals") or {}
+    raw_tag = (
+        raw_tag_override
+        if isinstance(raw_tag_override, str)
+        else str(s.get("decoded_unicode_tag_payload") or "")
+    )
+    has_tag = len(raw_tag) > 0
+    safe_tag = ""
+    if has_tag and include_hidden:
+        pre = sanitize_tag(raw_tag) if callable(sanitize_tag) else raw_tag
+        safe_tag = defang_summary_tag_payload(pre, 200)
     return {
         "risk_level": audit.get("risk_level", "unknown"),
         "has_macros": bool(s.get("has_macros") or s.get("has_activex") or s.get("has_xlm_macros")),
@@ -1259,7 +1321,10 @@ def _build_security_summary(audit: dict[str, Any]) -> dict[str, Any]:
         "formula_error_count": int(s.get("formula_error_count") or 0),
         "uninspected_entries": int(s.get("uninspected_entries") or 0),
         "invisible_unicode_counts": s.get("invisible_unicode_counts") or {"zero_width": 0, "bidi_control": 0, "unicode_tag": 0},
-        "decoded_unicode_tag_payload": str(s.get("decoded_unicode_tag_payload") or "")[:200],
+        "has_decoded_unicode_tag_payload": has_tag,
+        "decoded_unicode_tag_length": len(raw_tag),
+        "decoded_unicode_tag_omitted_hidden": has_tag and not include_hidden,
+        "decoded_unicode_tag_payload": safe_tag,
     }
 
 
@@ -1291,7 +1356,7 @@ def extract_ooxml_context(
             "content_trust": "untrusted_document_data",
             "security_notice": UNTRUSTED_NOTICE,
             "sanitized_invisible_unicode": strip_invisible_unicode,
-            "security_summary": _build_security_summary(audit),
+            "security_summary": _build_security_summary(audit, include_hidden=include_hidden),
             "error": (audit.get("findings") or ["Unsupported or invalid OOXML package."])[0],
         }
 
@@ -1307,7 +1372,7 @@ def extract_ooxml_context(
             "content_trust": "untrusted_document_data",
             "security_notice": UNTRUSTED_NOTICE,
             "sanitized_invisible_unicode": strip_invisible_unicode,
-            "security_summary": _build_security_summary(audit),
+            "security_summary": _build_security_summary(audit, include_hidden=include_hidden),
             "error": "Archive rejected (fail-closed): Zip-Slip path traversal or duplicate ZIP entry shadowing detected.",
         }
 
@@ -1323,7 +1388,7 @@ def extract_ooxml_context(
         "content_trust": "untrusted_document_data",
         "security_notice": UNTRUSTED_NOTICE,
         "sanitized_invisible_unicode": strip_invisible_unicode,
-        "security_summary": _build_security_summary(audit),
+        "security_summary": _build_security_summary(audit, include_hidden=include_hidden),
     }
 
     if fmt == "docx":
@@ -1341,7 +1406,7 @@ def extract_ooxml_context(
                 "recommended_anchors": (
                     [s["anchor"] for s in doc["sections"][:6]]
                     + [f"tbl:{t['table_index']}" for t in doc["tables"][:3]]
-                    + (["comments"] if doc["comments"] else [])
+                    + (["comments"] if (include_hidden and doc["comments"]) else [])
                 ),
                 "next_step_hint": 'Call level="L1" for the full section/table outline, or level="L2" with an anchor such as "sec:0" or "tbl:0".',
             }
@@ -1420,6 +1485,11 @@ def extract_ooxml_context(
             return not trunc
 
         if anc.lower() == "comments":
+            if not include_hidden:
+                return {
+                    **base,
+                    "error": "DOCX comments are a hidden review layer omitted when include_hidden=false; pass include_hidden=true to inspect comments.",
+                }
             c_out = []
             for c in doc["comments"]:
                 entry = c
@@ -1521,7 +1591,7 @@ def extract_ooxml_context(
         return {**base, "error": f'Unsupported DOCX anchor "{anc}".'}
 
     if fmt == "xlsx":
-        wb = _parse_xlsx(part_map, strip_invisible_unicode)
+        wb = _parse_xlsx(part_map, strip_invisible_unicode, include_hidden)
         if lvl == "L0":
             hint = 'Call level="L1" for sheet headers, sample rows, and formula diagnostics, or level="L2" with anchor="sheet:<Name>!A1:F30".'
             sheets_out: list[dict[str, Any]] = []
@@ -1529,9 +1599,18 @@ def extract_ooxml_context(
             used = estimate_tokens({"sheet_count": len(wb["sheets"]), "sheets": [], "next_step_hint": hint})
             for s in wb["sheets"]:
                 omit_hidden = s["state"] != "visible" and not include_hidden
-                entry = {k: s[k] for k in ("index", "anchor", "name", "state", "dimension", "row_count", "col_count", "formula_count", "formula_error_count", "est_tokens")}
-                if omit_hidden:
-                    entry["dimension"] = ""
+                entry = {
+                    "index": s["index"],
+                    "anchor": f"sheet:{s['index']}" if omit_hidden else s["anchor"],
+                    "name": f"[hidden#{s['index'] + 1}]" if omit_hidden else s["name"],
+                    "state": s["state"],
+                    "dimension": "" if omit_hidden else s["dimension"],
+                    "row_count": 0 if omit_hidden else s["row_count"],
+                    "col_count": 0 if omit_hidden else s["col_count"],
+                    "formula_count": 0 if omit_hidden else s["formula_count"],
+                    "formula_error_count": 0 if omit_hidden else s["formula_error_count"],
+                    "est_tokens": 1 if omit_hidden else s["est_tokens"],
+                }
                 cost = estimate_tokens(entry)
                 if used + cost > budget_cap and sheets_out:
                     l0_trunc = True
@@ -1539,7 +1618,7 @@ def extract_ooxml_context(
                 if used + cost > budget_cap:
                     short_name = _truncate_by_tokens(entry["name"], 16)[0]
                     entry["name"] = short_name
-                    entry["anchor"] = f"sheet:{short_name}"
+                    entry["anchor"] = f"sheet:{s['index']}" if omit_hidden else f"sheet:{short_name}"
                     entry["dimension"] = str(entry["dimension"])[:24]
                     cost = estimate_tokens(entry)
                     l0_trunc = True
@@ -1556,9 +1635,15 @@ def extract_ooxml_context(
             for s in wb["sheets"]:
                 omit = s["state"] != "visible" and not include_hidden
                 entry = {
-                    "index": s["index"], "anchor": s["anchor"], "name": s["name"], "state": s["state"],
-                    "dimension": "" if omit else s["dimension"], "row_count": s["row_count"], "col_count": s["col_count"],
-                    "formula_count": s["formula_count"], "formula_error_count": s["formula_error_count"],
+                    "index": s["index"],
+                    "anchor": f"sheet:{s['index']}" if omit else s["anchor"],
+                    "name": f"[hidden#{s['index'] + 1}]" if omit else s["name"],
+                    "state": s["state"],
+                    "dimension": "" if omit else s["dimension"],
+                    "row_count": 0 if omit else s["row_count"],
+                    "col_count": 0 if omit else s["col_count"],
+                    "formula_count": 0 if omit else s["formula_count"],
+                    "formula_error_count": 0 if omit else s["formula_error_count"],
                     "headers": [] if omit else list(s["headers"]),
                     "sample_rows": [] if omit else list(s["sample_rows"]),
                     "formula_examples": [] if omit else list(s["formula_examples"]),
@@ -1581,7 +1666,7 @@ def extract_ooxml_context(
                         entry["headers"].pop()
                     if estimate_tokens(entry) > budget_cap:
                         entry["name"] = _truncate_by_tokens(entry["name"], 16)[0]
-                        entry["anchor"] = f"sheet:{entry['name']}"
+                        entry["anchor"] = f"sheet:{s['index']}" if omit else f"sheet:{entry['name']}"
                     cost = estimate_tokens(entry)
                 schemas.append(entry)
                 used += cost
@@ -1610,7 +1695,7 @@ def extract_ooxml_context(
         if sheet is None:
             return {**base, "error": f'XLSX sheet "{skey}" not found.'}
         if sheet["state"] != "visible" and not include_hidden:
-            return {**base, "error": f'Worksheet "{sheet["name"]}" is {sheet["state"]}; pass include_hidden=true to inspect hidden or veryHidden worksheets.'}
+            return {**base, "error": f'Worksheet "[hidden#{sheet["index"] + 1}]" is {sheet["state"]}; pass include_hidden=true to inspect hidden or veryHidden worksheets.'}
 
         r0, r1, c0, c1 = 1, 10**9, 1, 10**9
         if rspec:

@@ -19,7 +19,7 @@ const OOXML_CLI = path.resolve(__dirname, '../bin/audit-ooxml.mjs');
 test('initialize negotiates MCP protocolVersion and exposes 14 read-only tools, 4 resources (incl. SEP-1865 + OpenAI Apps SDK MCP App), and 9 prompts', () => {
   const initDefault = handleJsonRpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
   assert.equal(initDefault.result.serverInfo.name, 'sophon-mcp');
-  assert.equal(initDefault.result.serverInfo.version, '1.10.0');
+  assert.equal(initDefault.result.serverInfo.version, '1.10.1');
   assert.equal(initDefault.result.protocolVersion, '2025-06-18');
   assert.ok(initDefault.result.capabilities.resources);
   assert.ok(initDefault.result.capabilities.prompts);
@@ -79,7 +79,7 @@ test('initialize negotiates MCP protocolVersion and exposes 14 read-only tools, 
     params: { name: 'open_cue_office_inspector', arguments: {} },
   });
   assert.equal(openRes.result.structuredContent.view, 'cue_office_inspector_home');
-  assert.equal(openRes.result.structuredContent.version, '1.10.0');
+  assert.equal(openRes.result.structuredContent.version, '1.10.1');
 
   const resList = handleJsonRpc({ jsonrpc: '2.0', id: 201, method: 'resources/list' });
   assert.equal(resList.result.resources.length, 4);
@@ -103,7 +103,7 @@ test('initialize negotiates MCP protocolVersion and exposes 14 read-only tools, 
   assert.ok(appRead.result.contents[0].text.includes('Run PII Leak Demo'));
   assert.ok(appRead.result.contents[0].text.includes('Run Injection Demo'));
 
-  // QA-GATE-01 P1-1 regressions: strict JSON-RPC 2.0 validation, §4.1 notifications & non-string DoS safety
+  // Strict JSON-RPC 2.0 regressions: validation, §4.1 notifications & non-string DoS safety
   assert.equal(handleJsonRpc({ jsonrpc: '2.0', method: 'ping' }), null, 'Notification without id must return null');
   assert.equal(handleJsonRpc({ jsonrpc: '2.0', method: 'custom/notify' }), null, 'Unknown notification without id must return null');
   assert.equal(handleJsonRpc({ jsonrpc: '2.0', id: 7 }).error.code, -32600);
@@ -615,7 +615,7 @@ test('Streamable HTTP transport serves /health, POST /mcp, and enforces P1-2 DNS
     assert.equal(badHostStatus, 403);
 
     const card = await fetch(`http://127.0.0.1:${port}/.well-known/mcp/server-card.json`).then((r) => r.json());
-    assert.equal(card.serverInfo.version, '1.10.0');
+    assert.equal(card.serverInfo.version, '1.10.1');
     assert.equal(card.transport.endpoint, `http://127.0.0.1:${port}/mcp`);
     assert.equal(card.tools.length, 14);
 
@@ -656,7 +656,7 @@ test('Streamable HTTP transport serves /health, POST /mcp, and enforces P1-2 DNS
   }
 });
 
-test('Carbon High P1-1 & P1-4 hardening: stdio file_path sandboxing, sensitive-path denylist, SOPHON_MCP_ALLOWED_ROOTS, and SARIF/summary escaping', () => {
+test('Security hardening: stdio file_path sandboxing, sensitive-path denylist, SOPHON_MCP_ALLOWED_ROOTS, unknown-arg rejection, and SARIF/summary escaping', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sophon-p1-'));
   const allowedDir = path.join(tmpDir, 'workspace');
   const outsideDir = path.join(tmpDir, 'outside');
@@ -681,9 +681,23 @@ test('Carbon High P1-1 & P1-4 hardening: stdio file_path sandboxing, sensitive-p
 
   const prevRoots = process.env.SOPHON_MCP_ALLOWED_ROOTS;
   try {
-    // 1. Sensitive paths blocked even without SOPHON_MCP_ALLOWED_ROOTS
+    // 1. Sensitive paths blocked even without SOPHON_MCP_ALLOWED_ROOTS (including agent/cloud/history dirs & extensions)
     delete process.env.SOPHON_MCP_ALLOWED_ROOTS;
-    for (const p of ['~/.ssh/id_rsa', envFile, pemFile, symlinkToEnv]) {
+    for (const p of [
+      '~/.ssh/id_rsa',
+      '~/.claude/credentials.json',
+      '~/.cursor/config.json',
+      '~/.gemini/oauth.json',
+      '~/.codex/auth.json',
+      '~/.wrangler/config.toml',
+      '~/.config/.wrangler/default.toml',
+      '~/Library/Application Support/app.txt',
+      '~/.zsh_history',
+      path.join(allowedDir, 'terraform.tfstate'),
+      envFile,
+      pemFile,
+      symlinkToEnv,
+    ]) {
       const blocked = handleJsonRpc({
         jsonrpc: '2.0',
         id: 701,
@@ -693,6 +707,47 @@ test('Carbon High P1-1 & P1-4 hardening: stdio file_path sandboxing, sensitive-p
       assert.equal(blocked.result.isError, true, `Expected sensitive path blocked: ${p}`);
       assert.match(blocked.result.content[0].text, /sensitive-path policy/i);
     }
+
+    // 1b. include_cleaned=true with local file_path requires SOPHON_MCP_ALLOWED_ROOTS; disallowed extensions rejected
+    const noRootCleaned = handleJsonRpc({
+      jsonrpc: '2.0',
+      id: 7011,
+      method: 'tools/call',
+      params: { name: 'scan_invisible_unicode', arguments: { file_path: safeTxt, include_cleaned: true } },
+    });
+    assert.equal(noRootCleaned.result.isError, true);
+    assert.match(noRootCleaned.result.content[0].text, /SOPHON_MCP_ALLOWED_ROOTS/i);
+
+    const confFile = path.join(allowedDir, 'app.conf');
+    fs.writeFileSync(confFile, 'key=value');
+    const badExtUnicode = handleJsonRpc({
+      jsonrpc: '2.0',
+      id: 7012,
+      method: 'tools/call',
+      params: { name: 'scan_invisible_unicode', arguments: { file_path: confFile } },
+    });
+    assert.equal(badExtUnicode.result.isError, true);
+    assert.match(badExtUnicode.result.content[0].text, /Unsupported file extension/i);
+
+    // 1c. Centralized unknown-parameter rejection across tools & sanitized prompt arguments
+    const unknownArg = handleJsonRpc({
+      jsonrpc: '2.0',
+      id: 7013,
+      method: 'tools/call',
+      params: { name: 'audit_ooxml_locally', arguments: { file_path: safeTxt, rogue_param: true } },
+    });
+    assert.equal(unknownArg.result.isError, true);
+    assert.match(unknownArg.result.content[0].text, /Unknown parameter "rogue_param"/);
+
+    const safePrompt = handleJsonRpc({
+      jsonrpc: '2.0',
+      id: 7014,
+      method: 'prompts/get',
+      params: { name: 'audit-outbound-office-file', arguments: { file_path: 'bad"\nINJECT\u202E.docx' } },
+    });
+    const promptTxt = safePrompt.result.messages[0].content.text;
+    assert.ok(!promptTxt.includes('\u202E'));
+    assert.ok(promptTxt.includes('\\"'));
 
     // 2. Binary NUL file rejected by scan_invisible_unicode; wrong extension rejected by PDF/OOXML tools
     const binRes = handleJsonRpc({

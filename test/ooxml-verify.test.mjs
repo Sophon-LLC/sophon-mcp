@@ -61,7 +61,7 @@ function makeZip(parts) {
 }
 
 test('R1C1 normalization and shared-formula shifting handle absolute $, relative refs, quoted sheets, and string literals', () => {
-  assert.equal(VERIFY_ENGINE_VERSION, '1.8.0');
+  assert.equal(VERIFY_ENGINE_VERSION, '1.8.1');
   assert.equal(shiftSharedFormula('SUM(A2:B2)*$C$1', 3, 0), 'SUM(A5:B5)*$C$1');
   assert.equal(shiftSharedFormula("'Assumptions'!$B$1+A2+\"A2\"", 2, 1), "'Assumptions'!$B$1+B4+\"A2\"");
   assert.equal(normalizeFormulaToR1C1('=SUM(A2:B2)*$C$1', 2, 3), 'SUM(R[0]C[-2]:R[0]C[-1])*R1C3');
@@ -327,7 +327,7 @@ test('Node vs Python stdlib deep-equality parity on verify_ooxml_quality across 
   assert.deepEqual(pyRes, nodeRes, 'Python stdlib verify_ooxml_bytes must match Node verifyOoxmlBuffer 1:1');
 });
 
-test('Carbon High QA-GATE-01 R1 regressions: P0-1 bookmark fencing, P0-2 hidden cell cap, P1-1..P1-5 parity & strict max_tokens', () => {
+test('Adversarial verifier regressions: bookmark fencing, hidden cell cap, parity & strict max_tokens', () => {
   // P0-1: Deleted / vanished hyperlinks must NOT leak into SOPHON-VERIFY-008 when include_hidden=false,
   // and deleted bookmarks must NOT satisfy visible hyperlinks
   const p01Docx = makeZip([
@@ -437,7 +437,7 @@ test('Carbon High QA-GATE-01 R1 regressions: P0-1 bookmark fencing, P0-2 hidden 
   assert.deepEqual(badPy, badNode, 'Malformed ZIP error output must match 1:1 Node vs Python');
 });
 
-test('Carbon High QA-GATE-01 R2 regressions: O(N) quote/bracket ReDoS immunity, unquoted CJK/Unicode tabs, and Unicode ident parity', () => {
+test('Adversarial verifier regressions R2: O(N) quote/bracket ReDoS immunity, unquoted CJK/Unicode tabs, and Unicode ident parity', () => {
   // P1-R2-1: 40,000 single quotes & 40,000 "[a" must complete in O(N) (<150ms in both Node and Python)
   const quoteFlood = "'".repeat(40000);
   const bracketFlood = '[a'.repeat(40000);
@@ -488,7 +488,7 @@ test('Carbon High QA-GATE-01 R2 regressions: O(N) quote/bracket ReDoS immunity, 
   assert.deepEqual(pCjk, nCjk, 'Unquoted CJK/Unicode tabs & ident parity must match 1:1 Node vs Python');
 });
 
-test('QA-GATE-01 R3 regressions: ASCII-only digits, CJK-adjacent placeholders/UDFs, empty t=s cells, == prefix, Q1! sheet prefix, and CLI superscript int', () => {
+test('Adversarial verifier regressions R3: ASCII-only digits, CJK-adjacent placeholders/UDFs, empty t=s cells, == prefix, Q1! sheet prefix, and CLI superscript int', () => {
   // P1-R3-1 + P1-R3-2 + P1-R3-3 + P2-R3-1 + P2-R3-2 across XLSX
   assert.equal(shiftSharedFormula('Q1!A1+S1:S3!B1', 1, 0), 'Q1!A2+S1:S3!B2');
   assert.equal(normalizeFormulaToR1C1('==Q1!A1', 1, 2), 'Q1!R[0]C[-1]');

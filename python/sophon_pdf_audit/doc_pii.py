@@ -191,7 +191,11 @@ RE_OPENAI = re.compile(r"(?<![A-Za-z0-9_-])sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{2
 RE_STRIPE = re.compile(r"(?<![A-Za-z0-9_])(?:sk|rk)_live_[A-Za-z0-9]{16,140}(?![A-Za-z0-9_])")
 RE_SLACK = re.compile(r"(?<![A-Za-z0-9_-])(?:xox[baprs]-[0-9]{10,13}-[0-9A-Za-z-]{10,64}|xoxe(?:\.xox[bp])?-[0-9]+-[A-Za-z0-9_-]{16,256})(?![A-Za-z0-9_-])")
 RE_GOOGLE_KEY = re.compile(r"(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])")
-RE_URI_SCHEME = re.compile(r"(?<![A-Za-z0-9+.-])([A-Za-z][A-Za-z0-9+.-]{1,24})://")
+RE_URI_SCHEME = re.compile(
+    r"(?<![A-Za-z0-9+.-])(https?|wss?|ftp|file):[\\/]+|(?<![A-Za-z0-9+.-])([A-Za-z][A-Za-z0-9+.-]{1,24}):[\\/]{2,}",
+    re.IGNORECASE,
+)
+RE_PROTO_REL_OR_UNC = re.compile(r"(?<![A-Za-z0-9:/\\])(//|\\\\)")
 RE_HOST_PORT_PREFIX = re.compile(
     r"^(\[[0-9A-Fa-f:.]{2,64}\]|[A-Za-z0-9_-]{1,63}(?:\.[A-Za-z0-9_-]{1,63})*)(:[0-9]{1,5})?(?=$|[^A-Za-z0-9_-])"
 )
@@ -466,7 +470,7 @@ def _collect_matches_in_text(src: str) -> list[dict[str, Any]]:
     for m in RE_URI_SCHEME.finditer(src):
         if m.start() < next_uri:
             continue
-        scheme = m.group(1).lower()
+        scheme = (m.group(1) or m.group(2)).lower()
         auth_start = m.end()
         scan_limit = min(len(src), auth_start + 512)
         auth_end = auth_start
@@ -492,11 +496,11 @@ def _collect_matches_in_text(src: str) -> list[dict[str, Any]]:
         span_end = auth_start + at_idx + 1 + len(host_port)
         userinfo = authority[:at_idx]
         colon_idx = userinfo.find(":")
-        if colon_idx <= 0:
+        if colon_idx < 0:
             continue
         user = userinfo[:colon_idx]
         pwd = userinfo[colon_idx + 1 :]
-        if not (1 <= len(user) <= 128 and 4 <= len(pwd) <= 128):
+        if not (len(user) <= 128 and 2 <= len(pwd) <= 128):
             continue
         low_pwd = pwd.lower()
         if low_pwd in PLACEHOLDER_PASSWORDS or "example" in low_pwd or re.fullmatch(r"[*xX]+", pwd):
@@ -504,6 +508,50 @@ def _collect_matches_in_text(src: str) -> list[dict[str, Any]]:
         safe_host = _mask_host_port(host_port)
         push_match(m.start(), span_end, "SOPHON-PII-001", "credentialed_uri", "high", f"{scheme}://***:****@{safe_host}")
         next_uri = span_end
+
+    next_rel = 0
+    for m in RE_PROTO_REL_OR_UNC.finditer(src):
+        if m.start() < next_rel:
+            continue
+        prefix = m.group(1)
+        auth_start = m.end()
+        scan_limit = min(len(src), auth_start + 512)
+        auth_end = auth_start
+        while auth_end < scan_limit:
+            ch = src[auth_end]
+            if ch in _JS_WS_SET or ch in "/?#\"'<>`\\|":
+                break
+            auth_end += 1
+        if auth_end <= auth_start:
+            continue
+        authority = src[auth_start:auth_end]
+        at_idx = authority.rfind("@")
+        if at_idx <= 0:
+            continue
+        host_tail = authority[at_idx + 1 :]
+        hm = RE_HOST_PORT_PREFIX.match(host_tail)
+        if not hm:
+            continue
+        host_only = hm.group(1)
+        if not (2 <= len(host_only) <= 128):
+            continue
+        host_port = hm.group(0)
+        span_end = auth_start + at_idx + 1 + len(host_port)
+        userinfo = authority[:at_idx]
+        colon_idx = userinfo.find(":")
+        if colon_idx < 0:
+            continue
+        user = userinfo[:colon_idx]
+        pwd = userinfo[colon_idx + 1 :]
+        if not (len(user) <= 128 and 2 <= len(pwd) <= 128):
+            continue
+        low_pwd = pwd.lower()
+        if low_pwd in PLACEHOLDER_PASSWORDS or "example" in low_pwd or re.fullmatch(r"[*xX]+", pwd):
+            continue
+        safe_host = _mask_host_port(host_port)
+        masked_prefix = "UNC://" if prefix == "\\\\" else "//"
+        push_match(m.start(), span_end, "SOPHON-PII-001", "credentialed_uri", "high", f"{masked_prefix}***:****@{safe_host}")
+        next_rel = span_end
 
     # SOPHON-PII-002
     for m in RE_PAN.finditer(src):
@@ -632,6 +680,31 @@ def _redact_inline_secrets(raw_text: str) -> str:
     return "".join(out)
 
 
+def _redact_summary_tag_preview(raw_tag: str) -> str:
+    src = str(raw_tag or "")
+    if not src:
+        return ""
+    accepted = _collect_matches_in_text(src)
+    # Prevent shrink-replacements beyond char 200 from pulling bisected tails near the 4096 cap into the 200-char summary
+    preview_end = min(200, len(src))
+    for sp in accepted:
+        if sp["start"] < 200 and sp["end"] > preview_end:
+            preview_end = sp["end"]
+    bounded = src[:preview_end]
+    out: list[str] = []
+    cursor = 0
+    for sp in accepted:
+        if sp["end"] > preview_end:
+            continue
+        if sp["start"] > cursor:
+            out.append(bounded[cursor : sp["start"]])
+        out.append(sp["masked"])
+        cursor = sp["end"]
+    if cursor < len(bounded):
+        out.append(bounded[cursor:])
+    return "".join(out)
+
+
 def _build_globally_redacted_findings(unit: dict[str, Any], include_hidden: bool, max_to_emit: int) -> list[dict[str, Any]]:
     chunks = _split_unit_text_into_chunks(unit["text"])
     out: list[dict[str, Any]] = []
@@ -689,12 +762,328 @@ def _build_globally_redacted_findings(unit: dict[str, Any], include_hidden: bool
     return out
 
 
+def _is_ignored_tag_splitter(cp: int) -> bool:
+    return (
+        cp in (0x00AD, 0x034F, 0x180E, 0xFEFF)
+        or (0x200B <= cp <= 0x200F)
+        or (0x202A <= cp <= 0x202E)
+        or (0x2060 <= cp <= 0x206F)
+        or (0xFE00 <= cp <= 0xFE0F)
+        or (0xE0100 <= cp <= 0xE01EF)
+    )
+
+
+_TAG_TOKEN_SEPS = frozenset(" \t\n\r,;|\"'<>()[]{}?!&")
+_RE_TAG_IDENT_CHAR = re.compile(r"[A-Za-z0-9._:@/-]")
+
+
+def _is_tag_token_sep(ch: str) -> bool:
+    return bool(ch) and ch in _TAG_TOKEN_SEPS
+
+
+def _trim_truncated_tag_tail(out: str) -> str:
+    floor = max(0, len(out) - 512)
+    for i in range(len(out) - 1, floor - 1, -1):
+        if out[i] in _TAG_TOKEN_SEPS:
+            if i > 0:
+                return out[:i]
+            break
+    for i in range(len(out) - 1, floor - 1, -1):
+        if not _RE_TAG_IDENT_CHAR.match(out[i]):
+            if i > 0:
+                return out[:i]
+            break
+    return out[:4096]
+
+
+def _decode_unicode_tag_payloads(raw_text: str) -> str:
+    s = str(raw_text or "")
+    if not s:
+        return ""
+    out: list[str] = []
+    in_tag = False
+    hit_hard_cap_mid_token = False
+    for ch in s:
+        cp = ord(ch)
+        if 0xE0020 <= cp <= 0xE007E:
+            dec_ch = chr(cp - 0xE0000)
+            if len(out) >= 4096:
+                if _is_tag_token_sep(dec_ch) or (out and _is_tag_token_sep(out[-1])):
+                    break
+                if len(out) >= 4352:
+                    hit_hard_cap_mid_token = True
+                    break
+            if not in_tag and out and out[-1] != " ":
+                out.append(" ")
+            out.append(dec_ch)
+            in_tag = True
+        elif cp in (0xE0001, 0xE007F):
+            if len(out) >= 4096:
+                break
+            if in_tag and out and out[-1] != " ":
+                out.append(" ")
+            in_tag = False
+        elif _is_ignored_tag_splitter(cp):
+            continue
+        else:
+            if len(out) >= 4096:
+                break
+            in_tag = False
+    joined = "".join(out)
+    if hit_hard_cap_mid_token:
+        joined = _trim_truncated_tag_tail(joined)
+    return joined.strip()
+
+
+_XML_TAG_BLOCK_BREAKS = frozenset(
+    {
+        "p",
+        "tr",
+        "tc",
+        "row",
+        "si",
+        "property",
+        "comment",
+        "threadedcomment",
+        "slide",
+        "txbody",
+        "body",
+        "worksheet",
+        "relationship",
+        "definedname",
+        "li",
+    }
+)
+
+
+def _extract_xml_unicode_tag_payload(raw_xml: str, clean_xml: str) -> str:
+    if not raw_xml and not clean_xml:
+        return ""
+    chunks: list[str] = []
+    src_clean = clean_xml or raw_xml
+    if src_clean:
+
+        def on_open(_local: str, attrs: dict[str, str], _sc: bool) -> None:
+            for av in attrs.values():
+                if av:
+                    chunks.append("\n")
+                    chunks.append(av)
+                    chunks.append("\n")
+
+        def on_text(raw: str) -> None:
+            chunks.append(decode_xml_entities(raw) if "&" in raw else raw)
+
+        def on_close(local: str) -> None:
+            if local.lower() in _XML_TAG_BLOCK_BREAKS:
+                chunks.append("\n")
+
+        scan_xml_linear(src_clean, on_open=on_open, on_text=on_text, on_close=on_close)
+
+    if raw_xml and "<!--" in raw_xml:
+        idx = 0
+        n_raw = len(raw_xml)
+        while idx < n_raw:
+            start = raw_xml.find("<!--", idx)
+            if start == -1:
+                break
+            end = raw_xml.find("-->", start + 4)
+            body = raw_xml[start + 4 :] if end == -1 else raw_xml[start + 4 : end]
+            chunks.append("\n")
+            chunks.append(decode_xml_entities(body) if "&" in body else body)
+            chunks.append("\n")
+            if end == -1:
+                break
+            idx = end + 3
+    return _decode_unicode_tag_payloads("".join(chunks))
+
+
+def _decode_pdf_utf8_tag_bytes(latin1_str: str) -> str:
+    s = str(latin1_str or "")
+    n = len(s)
+    if n < 4:
+        return ""
+    out: list[str] = []
+    in_tag = False
+    hit_hard_cap_mid_token = False
+    i = 0
+    while i < n:
+        b0 = ord(s[i])
+        if b0 == 0xF3 and i + 3 < n and ord(s[i + 1]) == 0xA0:
+            b2 = ord(s[i + 2])
+            b3 = ord(s[i + 3])
+            if b2 in (0x80, 0x81) and 0x80 <= b3 <= 0xBF:
+                cp = 0xE0000 + ((b2 - 0x80) << 6) + (b3 - 0x80)
+                if 0xE0020 <= cp <= 0xE007E:
+                    dec_ch = chr(cp - 0xE0000)
+                    if len(out) >= 4096:
+                        if _is_tag_token_sep(dec_ch) or (out and _is_tag_token_sep(out[-1])):
+                            break
+                        if len(out) >= 4352:
+                            hit_hard_cap_mid_token = True
+                            break
+                    if not in_tag and out and out[-1] != " ":
+                        out.append(" ")
+                    out.append(dec_ch)
+                    in_tag = True
+                elif cp in (0xE0001, 0xE007F):
+                    if len(out) >= 4096:
+                        break
+                    if in_tag and out and out[-1] != " ":
+                        out.append(" ")
+                    in_tag = False
+                i += 4
+                continue
+            if 0x84 <= b2 <= 0x87 and 0x80 <= b3 <= 0xBF:
+                i += 4
+                continue
+        if i + 2 < n:
+            b1 = ord(s[i + 1])
+            b2 = ord(s[i + 2])
+            if (
+                (b0 == 0xE2 and b1 == 0x80 and ((0x8B <= b2 <= 0x8F) or (0xAA <= b2 <= 0xAE)))
+                or (b0 == 0xE2 and b1 == 0x81 and (0xA0 <= b2 <= 0xAF))
+                or (b0 == 0xEF and b1 == 0xBB and b2 == 0xBF)
+                or (b0 == 0xEF and b1 == 0xB8 and (0x80 <= b2 <= 0x8F))
+                or (b0 == 0xE1 and b1 == 0xA0 and b2 == 0x8E)
+            ):
+                i += 3
+                continue
+        if i + 1 < n:
+            b1 = ord(s[i + 1])
+            if (b0 == 0xC2 and b1 == 0xAD) or (b0 == 0xCD and b1 == 0x8F):
+                i += 2
+                continue
+        if len(out) >= 4096:
+            break
+        in_tag = False
+        i += 1
+    joined = "".join(out)
+    if hit_hard_cap_mid_token:
+        joined = _trim_truncated_tag_tail(joined)
+    return joined.strip()
+
+
+def _decode_pdf_hex_bytes_to_tag_payload(raw_bytes: bytes) -> str:
+    if not raw_bytes or len(raw_bytes) < 4:
+        return ""
+    is_le = len(raw_bytes) >= 2 and raw_bytes[0] == 0xFF and raw_bytes[1] == 0xFE
+    start_off = 2 if (len(raw_bytes) >= 2 and ((raw_bytes[0] == 0xFE and raw_bytes[1] == 0xFF) or is_le)) else 0
+    u16_out: list[str] = []
+    in_tag = False
+    hit_hard_cap_mid_token = False
+    i = start_off
+    nb = len(raw_bytes)
+    while i + 1 < nb:
+        unit = (raw_bytes[i] | (raw_bytes[i + 1] << 8)) if is_le else ((raw_bytes[i] << 8) | raw_bytes[i + 1])
+        if unit == 0xDB40 and i + 3 < nb:
+            low = (raw_bytes[i + 2] | (raw_bytes[i + 3] << 8)) if is_le else ((raw_bytes[i + 2] << 8) | raw_bytes[i + 3])
+            if 0xDC00 <= low <= 0xDC7F:
+                cp = 0xE0000 + (low - 0xDC00)
+                if 0xE0020 <= cp <= 0xE007E:
+                    dec_ch = chr(cp - 0xE0000)
+                    if len(u16_out) >= 4096:
+                        if _is_tag_token_sep(dec_ch) or (u16_out and _is_tag_token_sep(u16_out[-1])):
+                            break
+                        if len(u16_out) >= 4352:
+                            hit_hard_cap_mid_token = True
+                            break
+                    if not in_tag and u16_out and u16_out[-1] != " ":
+                        u16_out.append(" ")
+                    u16_out.append(dec_ch)
+                    in_tag = True
+                elif cp in (0xE0001, 0xE007F):
+                    if len(u16_out) >= 4096:
+                        break
+                    if in_tag and u16_out and u16_out[-1] != " ":
+                        u16_out.append(" ")
+                    in_tag = False
+                i += 4
+                continue
+            if 0xDD00 <= low <= 0xDEEF:
+                i += 4
+                continue
+        if _is_ignored_tag_splitter(unit):
+            i += 2
+            continue
+        if len(u16_out) >= 4096:
+            break
+        in_tag = False
+        i += 2
+    joined_u16 = "".join(u16_out)
+    if hit_hard_cap_mid_token:
+        joined_u16 = _trim_truncated_tag_tail(joined_u16)
+    trimmed_u16 = joined_u16.strip()
+    if trimmed_u16:
+        return trimmed_u16
+    return _decode_pdf_utf8_tag_bytes(raw_bytes.decode("latin-1"))
+
+
+def _extract_pdf_hex_tag_payloads(latin1_str: str) -> list[str]:
+    s = str(latin1_str or "")
+    n = len(s)
+    results: list[str] = []
+    i = 0
+    while i < n and len(results) < 256:
+        lt = s.find("<", i)
+        if lt == -1:
+            break
+        if lt + 1 < n and s[lt + 1] == "<":
+            i = lt + 2
+            continue
+        gt = s.find(">", lt + 1)
+        if gt == -1:
+            break
+        span_len = gt - lt - 1
+        i = gt + 1
+        if span_len < 8 or span_len > 65536:
+            continue
+        hex_chars: list[str] = []
+        valid_hex = True
+        for ch in s[lt + 1 : gt]:
+            c = ord(ch)
+            if (48 <= c <= 57) or (65 <= c <= 70) or (97 <= c <= 102):
+                hex_chars.append(ch)
+            elif c in (32, 9, 10, 13, 12, 0):
+                continue
+            else:
+                valid_hex = False
+                break
+        if not valid_hex or len(hex_chars) < 8:
+            continue
+        hex_str = "".join(hex_chars)
+        if len(hex_str) % 2 == 1:
+            hex_str += "0"
+        decoded = _decode_pdf_hex_bytes_to_tag_payload(bytes.fromhex(hex_str))
+        if decoded:
+            results.append(decoded)
+    return results
+
+
 def _extract_common_ooxml_hidden_units(
     part_map: dict[str, str],
     strip_invisible: bool,
     include_hidden: bool,
     units: list[dict[str, Any]],
 ) -> None:
+    # 0. Hidden Unicode Tag payloads (U+E0020..U+E007E) decoded across ALL XML parts BEFORE invisible stripping
+    for xp in sorted(part_map.keys()):
+        if len(units) >= MAX_SCAN_UNITS:
+            break
+        raw_xml = part_map.get(xp)
+        if not raw_xml:
+            continue
+        clean_xml = _get_clean_xml(part_map, xp)
+        tag_payload = _extract_xml_unicode_tag_payload(raw_xml, clean_xml)
+        if tag_payload and len(units) < MAX_SCAN_UNITS:
+            units.append(
+                {
+                    "layer": "unicode_tag_payload",
+                    "hiddenLayer": True,
+                    "anchor": f"unicode-tag:{xp}",
+                    "text": tag_payload,
+                }
+            )
+
     # 1. docProps/core.xml, app.xml, custom.xml (per-frame stack + property/@name scanning)
     for mp in ("docProps/core.xml", "docProps/app.xml", "docProps/custom.xml"):
         xml = _get_clean_xml(part_map, mp)
@@ -1510,11 +1899,26 @@ def _extract_pdf_units(data: bytes, strip_invisible: bool) -> list[dict[str, Any
     all_dark_grid = _build_rect_spatial_grid(all_dark_rects)
 
     units: list[dict[str, Any]] = []
+    seen_pdf_tags: set[str] = set()
+
+    def _push_pdf_tag(anchor: str, raw_val: str, check_latin1_utf8: bool = False) -> None:
+        if not raw_val or len(units) >= MAX_SCAN_UNITS:
+            return
+        payload = _decode_unicode_tag_payloads(raw_val)
+        if not payload and check_latin1_utf8:
+            payload = _decode_pdf_utf8_tag_bytes(raw_val)
+        if payload and payload not in seen_pdf_tags and len(units) < MAX_SCAN_UNITS:
+            seen_pdf_tags.add(payload)
+            units.append({"layer": "unicode_tag_payload", "hiddenLayer": True, "anchor": anchor, "text": payload})
+
     for ci, spans, stream_rects in per_stream:
         vis_parts: list[str] = []
         under_parts: list[str] = []
+        stream_raw_spans: list[str] = []
         grid = _build_rect_spatial_grid(stream_rects + all_annot_dark_rects) if stream_rects else all_dark_grid
         for sp in spans:
+            if sp[0] and sp[0] != "<hex>":
+                stream_raw_spans.append(sp[0])
             txt = _sanitize_text(sp[0], strip_invisible)
             if not txt or txt == "<hex>":
                 continue
@@ -1522,6 +1926,8 @@ def _extract_pdf_units(data: bytes, strip_invisible: bool) -> list[dict[str, Any
                 under_parts.append(txt)
             else:
                 vis_parts.append(txt)
+        if stream_raw_spans:
+            _push_pdf_tag(f"pdf:stream#{ci}#unicode-tag", " ".join(stream_raw_spans), True)
         if under_parts and len(units) < MAX_SCAN_UNITS:
             units.append(
                 {
@@ -1544,6 +1950,7 @@ def _extract_pdf_units(data: bytes, strip_invisible: bool) -> list[dict[str, Any
     for key in INFO_KEYS:
         vals = _extract_key_string_values(corpora, key, 2)
         for v in vals:
+            _push_pdf_tag(f"pdf:info#{key}#unicode-tag", v, True)
             clean = _sanitize_text(v, strip_invisible)
             if clean and len(units) < MAX_SCAN_UNITS:
                 units.append({"layer": "pdf_metadata", "hiddenLayer": True, "anchor": f"pdf:info#{key}", "text": clean})
@@ -1558,6 +1965,14 @@ def _extract_pdf_units(data: bytes, strip_invisible: bool) -> list[dict[str, Any
             xmp_end = corpus.find("</x:xmpmeta>", xmp_start)
             next_cursor = xmp_end + 12 if xmp_end != -1 else min(len(corpus), xmp_start + 16384)
             xmp_xml = corpus[xmp_start:next_cursor]
+            xmp_utf8 = xmp_xml.encode("latin-1").decode("utf-8", errors="replace")
+            xmp_tag = _extract_xml_unicode_tag_payload(xmp_utf8, xmp_utf8)
+            xmp_anchor = f"pdf:xmp#{ci}" if pkt_idx == 0 else f"pdf:xmp#{ci}#{pkt_idx}"
+            if xmp_tag and xmp_tag not in seen_pdf_tags and len(units) < MAX_SCAN_UNITS:
+                seen_pdf_tags.add(xmp_tag)
+                units.append(
+                    {"layer": "unicode_tag_payload", "hiddenLayer": True, "anchor": f"{xmp_anchor}#unicode-tag", "text": xmp_tag}
+                )
             xmp_texts: list[str] = []
 
             def on_xmp_open(_local: str, attrs: dict[str, str], _self_closing: bool) -> None:
@@ -1578,33 +1993,48 @@ def _extract_pdf_units(data: bytes, strip_invisible: bool) -> list[dict[str, Any
 
             scan_xml_linear(xmp_xml, on_open=on_xmp_open, on_text=on_xmp_text)
             if xmp_texts and len(units) < MAX_SCAN_UNITS:
-                anchor = f"pdf:xmp#{ci}" if pkt_idx == 0 else f"pdf:xmp#{ci}#{pkt_idx}"
-                units.append({"layer": "pdf_metadata", "hiddenLayer": True, "anchor": anchor, "text": " ".join(xmp_texts)})
+                units.append({"layer": "pdf_metadata", "hiddenLayer": True, "anchor": xmp_anchor, "text": " ".join(xmp_texts)})
             pkt_idx += 1
             if next_cursor <= cursor:
                 break
             cursor = next_cursor
 
     for ui, v in enumerate(_extract_key_string_values(corpora, "URI", 200)):
+        _push_pdf_tag(f"pdf:uri#{ui}#unicode-tag", v, True)
         clean = _sanitize_text(v, strip_invisible)
         if clean and len(units) < MAX_SCAN_UNITS:
             units.append({"layer": "pdf_link_uri", "hiddenLayer": True, "anchor": f"pdf:uri#{ui}", "text": clean})
 
     for ai, v in enumerate(_extract_key_string_values(corpora, "Contents", 200)):
+        _push_pdf_tag(f"pdf:annot#{ai}#unicode-tag", v, True)
         clean = _sanitize_text(v, strip_invisible)
         if clean and len(units) < MAX_SCAN_UNITS:
             units.append({"layer": "pdf_annotation", "hiddenLayer": True, "anchor": f"pdf:annot#{ai}", "text": clean})
 
     for a_key in ("T", "Subj", "RC", "OverlayText"):
         for ai, v in enumerate(_extract_key_string_values(corpora, a_key, 200)):
+            _push_pdf_tag(f"pdf:annot#{a_key}#{ai}#unicode-tag", v, True)
             clean = _sanitize_text(v, strip_invisible)
             if clean and len(units) < MAX_SCAN_UNITS:
                 units.append({"layer": "pdf_annotation", "hiddenLayer": True, "anchor": f"pdf:annot#{a_key}#{ai}", "text": clean})
 
     for fi, v in enumerate(_extract_key_string_values(corpora, "V", 200)):
+        _push_pdf_tag(f"pdf:form#{fi}#unicode-tag", v, True)
         clean = _sanitize_text(v, strip_invisible)
         if clean and len(units) < MAX_SCAN_UNITS:
             units.append({"layer": "pdf_form_field", "hiddenLayer": True, "anchor": f"pdf:form#{fi}", "text": clean})
+
+    for ci, corpus in enumerate(corpora):
+        if len(units) >= MAX_SCAN_UNITS:
+            break
+        raw_utf8_tags = _decode_pdf_utf8_tag_bytes(corpus)
+        if raw_utf8_tags and raw_utf8_tags not in seen_pdf_tags and len(units) < MAX_SCAN_UNITS:
+            seen_pdf_tags.add(raw_utf8_tags)
+            units.append({"layer": "unicode_tag_payload", "hiddenLayer": True, "anchor": f"pdf:unicode-tag#{ci}", "text": raw_utf8_tags})
+        for hi, ht in enumerate(_extract_pdf_hex_tag_payloads(corpus)):
+            if ht and ht not in seen_pdf_tags and len(units) < MAX_SCAN_UNITS:
+                seen_pdf_tags.add(ht)
+                units.append({"layer": "unicode_tag_payload", "hiddenLayer": True, "anchor": f"pdf:unicode-tag-hex#{ci}#{hi}", "text": ht})
 
     return units
 
@@ -1702,14 +2132,13 @@ def scan_document_pii_bytes(
         if byte_len > MAX_OOXML_BYTES:
             return {**invalid_base, "error": f"Document exceeds {MAX_OOXML_BYTES} byte local audit limit."}
         ooxml_audit = audit_ooxml_bytes(raw_bytes)
-        doc_sec_summary = _build_security_summary(ooxml_audit)
         if not ooxml_audit.get("valid_ooxml_package") or ooxml_audit.get("format") not in ("docx", "xlsx", "pptx"):
             findings_list = ooxml_audit.get("findings") or []
             reason = findings_list[0] if findings_list else "not a valid PDF or OOXML (.docx/.xlsx/.pptx) file."
             return {
                 **invalid_base,
                 "format": ooxml_audit.get("format") or "unknown",
-                "document_security_summary": doc_sec_summary,
+                "document_security_summary": _build_security_summary(ooxml_audit, include_hidden=False),
                 "error": f"Unsupported or invalid document package: {reason}",
             }
         sigs = ooxml_audit.get("signals") or {}
@@ -1717,7 +2146,7 @@ def scan_document_pii_bytes(
             return {
                 **invalid_base,
                 "format": ooxml_audit["format"],
-                "document_security_summary": doc_sec_summary,
+                "document_security_summary": _build_security_summary(ooxml_audit, include_hidden=False),
                 "error": "Archive rejected (fail-closed): Zip-Slip path traversal or duplicate ZIP entry shadowing detected.",
             }
         fmt = ooxml_audit["format"]
@@ -1728,6 +2157,25 @@ def scan_document_pii_bytes(
             units = _extract_xlsx_units(part_map, strip_inv, inc_hid)
         else:
             units = _extract_pptx_units(part_map, strip_inv, inc_hid)
+        full_tag_parts: list[str] = []
+        full_tag_len = 0
+        for u in units:
+            if u.get("layer") != "unicode_tag_payload" or not u.get("text"):
+                continue
+            sep = " " if full_tag_parts else ""
+            rem = 4096 - full_tag_len - len(sep)
+            if rem <= 0:
+                break
+            piece = _slice_cp(str(u["text"]), rem)
+            full_tag_parts.append(piece)
+            full_tag_len += len(sep) + len(piece)
+        full_tag_text = " ".join(full_tag_parts)
+        doc_sec_summary = _build_security_summary(
+            ooxml_audit,
+            include_hidden=inc_hid,
+            raw_tag_override=full_tag_text,
+            sanitize_tag=_redact_summary_tag_preview,
+        )
 
     raw_findings: list[dict[str, Any]] = []
     for unit in units:
@@ -1844,8 +2292,17 @@ def _safe_sarif_uri(file_path: str) -> str:
     return "/".join(urllib.parse.quote(_safe_utf8(seg), safe="-_.~") for seg in _display_rel_path(file_path).split("/"))
 
 
+_INVISIBLE_DISP_RE = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufe00-\ufe0f\U000e0000-\U000e007f]"
+)
+
+
+def _strip_invisible_display(s: Any) -> str:
+    return _INVISIBLE_DISP_RE.sub("", _safe_utf8(str(s if s is not None else "")))
+
+
 def _escape_markdown_code(s: str) -> str:
-    return re.sub(r"[\x00-\x1f\x7f`|<>\[\]&]", "_", _safe_utf8(str(s or "")))
+    return re.sub(r"[`|<>\[\]&]", "_", _strip_invisible_display(s))
 
 
 def _build_sarif_log(entries: list[tuple[str, dict[str, Any]]]) -> dict[str, Any]:
@@ -1857,7 +2314,9 @@ def _build_sarif_log(entries: list[tuple[str, dict[str, Any]]]) -> dict[str, Any
                 continue
             level = "error" if item["severity"] == "high" else ("warning" if item["severity"] == "medium" else "note")
             layer_tag = f"HIDDEN LAYER ({item['layer']})" if item.get("hidden_layer") else item["layer"]
-            msg = f"[{item['finding_id']} · {layer_tag} · {item['anchor']}] {item['kind']}: {item['masked_preview']}"
+            msg = _strip_invisible_display(
+                f"[{item['finding_id']} · {layer_tag} · {item['anchor']}] {item['kind']}: {item['masked_preview']}"
+            )
             sarif_results.append(
                 {
                     "ruleId": item["rule_id"],

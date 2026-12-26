@@ -694,7 +694,7 @@ def trace_ooxml_bytes(
 
     etag = _sha256_hex(data)
     audit = audit_ooxml_bytes(data)
-    sec_summary = _build_security_summary(audit)
+    sec_summary = _build_security_summary(audit, include_hidden=inc_hid)
 
     invalid_base: dict[str, Any] = {
         "engine_version": TRACE_ENGINE_VERSION,

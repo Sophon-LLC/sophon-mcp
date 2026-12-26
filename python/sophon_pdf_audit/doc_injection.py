@@ -4006,7 +4006,11 @@ def scan_document_prompt_injection_bytes(
             return _fail_closed("ooxml", byte_len, etag, inc_hid, mt, f"OOXML exceeds {MAX_OOXML_BYTES} byte limit; fail-closed.")
         audit = audit_ooxml_bytes(buf)
         fmt = audit.get("format") or "unknown"
-        doc_sec = _build_security_summary(audit)
+        doc_sec = _build_security_summary(
+            audit,
+            include_hidden=inc_hid,
+            sanitize_tag=lambda raw: defang_untrusted_text(raw, 200),
+        )
         sigs = audit.get("signals") or {}
         if (
             not audit.get("valid_ooxml_package")

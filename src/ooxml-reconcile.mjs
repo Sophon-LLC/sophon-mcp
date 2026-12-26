@@ -1400,8 +1400,8 @@ export function reconcileOoxmlBuffers(sourceBuf, targetBuf, options = {}) {
     passed: false,
     status: 'invalid',
     score: 0,
-    source_security_summary: buildSecuritySummary(sourceAudit),
-    target_security_summary: buildSecuritySummary(targetAudit),
+    source_security_summary: buildSecuritySummary(sourceAudit, { includeHidden }),
+    target_security_summary: buildSecuritySummary(targetAudit, { includeHidden }),
   };
 
   if (!sourceAudit.valid_ooxml_package || !['docx', 'xlsx', 'pptx'].includes(sourceAudit.format)) {
@@ -1663,8 +1663,8 @@ export function reconcileOoxmlBuffers(sourceBuf, targetBuf, options = {}) {
       returned_est_tokens: usedTokens,
       truncated: truncated || targetClaims.length >= MAX_TARGET_CLAIMS,
     },
-    source_security_summary: buildSecuritySummary(sourceAudit),
-    target_security_summary: buildSecuritySummary(targetAudit),
+    source_security_summary: buildSecuritySummary(sourceAudit, { includeHidden }),
+    target_security_summary: buildSecuritySummary(targetAudit, { includeHidden }),
     reconciliations: itemsOut,
   };
 }

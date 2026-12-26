@@ -1461,8 +1461,8 @@ def reconcile_ooxml_bytes(
         "passed": False,
         "status": "invalid",
         "score": 0,
-        "source_security_summary": _build_security_summary(src_audit),
-        "target_security_summary": _build_security_summary(tgt_audit),
+        "source_security_summary": _build_security_summary(src_audit, include_hidden=inc_hid),
+        "target_security_summary": _build_security_summary(tgt_audit, include_hidden=inc_hid),
     }
 
     if not src_audit.get("valid_ooxml_package") or src_audit.get("format") not in ("docx", "xlsx", "pptx"):
@@ -1693,8 +1693,8 @@ def reconcile_ooxml_bytes(
             "returned_est_tokens": used_tokens,
             "truncated": truncated or len(target_claims) >= _MAX_TARGET_CLAIMS,
         },
-        "source_security_summary": _build_security_summary(src_audit),
-        "target_security_summary": _build_security_summary(tgt_audit),
+        "source_security_summary": _build_security_summary(src_audit, include_hidden=inc_hid),
+        "target_security_summary": _build_security_summary(tgt_audit, include_hidden=inc_hid),
         "reconciliations": items_out,
     }
 
@@ -1713,8 +1713,17 @@ def _safe_sarif_uri(file_path: str) -> str:
     return "/".join(urllib.parse.quote(seg, safe="") for seg in _display_rel_path(file_path).split("/"))
 
 
+_INVISIBLE_DISP_RE = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufe00-\ufe0f\U000e0000-\U000e007f]"
+)
+
+
+def _strip_invisible_display(text: Any) -> str:
+    return _INVISIBLE_DISP_RE.sub("", str(text if text is not None else ""))
+
+
 def _escape_markdown_code(text: Any) -> str:
-    return re.sub(r"[\x00-\x1f\x7f`|<>\[\]&]", "_", str(text or ""))
+    return re.sub(r"[`|<>\[\]&]", "_", _strip_invisible_display(text))
 
 
 def _build_sarif(target_file: str, source_file: str, res: dict[str, Any]) -> dict[str, Any]:
@@ -1749,7 +1758,7 @@ def _build_sarif(target_file: str, source_file: str, res: dict[str, Any]) -> dic
         results.append({
             "ruleId": rule_id,
             "level": level,
-            "message": {"text": msg},
+            "message": {"text": _strip_invisible_display(msg)},
             "locations": [{"physicalLocation": {"artifactLocation": {"uri": uri}}}],
         })
     return {

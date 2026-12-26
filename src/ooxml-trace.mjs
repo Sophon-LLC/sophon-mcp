@@ -799,7 +799,7 @@ export function traceOoxmlBuffer(buf, options = {}) {
 
   const etag = sha256Hex(buf);
   const audit = auditOoxmlBuffer(buf, {});
-  const securitySummary = buildSecuritySummary(audit);
+  const securitySummary = buildSecuritySummary(audit, { includeHidden });
 
   const invalidBase = {
     engine_version: TRACE_ENGINE_VERSION,

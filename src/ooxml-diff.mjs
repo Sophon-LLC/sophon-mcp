@@ -54,9 +54,9 @@ function sha256Hex(buf) {
   return Buffer.isBuffer(buf) && buf.length > 0 ? crypto.createHash('sha256').update(buf).digest('hex') : '';
 }
 
-function computeSecurityDelta(beforeAudit, afterAudit) {
-  const b = buildSecuritySummary(beforeAudit);
-  const a = buildSecuritySummary(afterAudit);
+function computeSecurityDelta(beforeAudit, afterAudit, includeHidden = false) {
+  const b = buildSecuritySummary(beforeAudit, { includeHidden });
+  const a = buildSecuritySummary(afterAudit, { includeHidden });
   const newRisks = [];
 
   if (!b.has_macros && a.has_macros) newRisks.push('macros_added');
@@ -385,6 +385,14 @@ function diffXlsx(beforeWb, afterWb, includeHidden) {
 
   const visited = new Set();
 
+  const displaySheetMeta = (sheet) => {
+    const redact = sheet.state !== 'visible' && !includeHidden;
+    return {
+      anchor: redact ? `sheet:${sheet.index}` : sheet.anchor,
+      name: redact ? `[hidden#${sheet.index + 1}]` : sheet.name,
+    };
+  };
+
   for (const bSheet of beforeWb.sheets || []) {
     const key = bSheet.name.toLowerCase();
     visited.add(key);
@@ -392,28 +400,52 @@ function diffXlsx(beforeWb, afterWb, includeHidden) {
     if (!aSheet) {
       sheetsRemoved += 1;
       if (rawChanges.length < MAX_RAW_CHANGES) {
+        const disp = displaySheetMeta(bSheet);
         rawChanges.push({
           kind: 'sheet_removed',
-          anchor: bSheet.anchor,
-          sheet_name: bSheet.name,
+          anchor: disp.anchor,
+          sheet_name: disp.name,
           state: bSheet.state,
-          row_count: bSheet.row_count,
+          row_count: bSheet.state !== 'visible' && !includeHidden ? 0 : bSheet.row_count,
         });
       }
       continue;
     }
+
+    const isHiddenFenced = (bSheet.state !== 'visible' || aSheet.state !== 'visible') && !includeHidden;
+    const dispA = isHiddenFenced
+      ? { anchor: `sheet:${aSheet.index}`, name: `[hidden#${aSheet.index + 1}]` }
+      : displaySheetMeta(aSheet);
 
     if (bSheet.state !== aSheet.state) {
       sheetStateChanges += 1;
       if (rawChanges.length < MAX_RAW_CHANGES) {
         rawChanges.push({
           kind: 'sheet_state_changed',
-          anchor: aSheet.anchor,
-          sheet_name: aSheet.name,
+          anchor: dispA.anchor,
+          sheet_name: dispA.name,
           state_before: bSheet.state,
           state_after: aSheet.state,
         });
       }
+    }
+
+    if (isHiddenFenced) {
+      const xmlChanged = (bSheet.raw_xml_sha256 || '') !== (aSheet.raw_xml_sha256 || '');
+      if (xmlChanged) {
+        hiddenSheetsModifiedRedacted += 1;
+        if (rawChanges.length < MAX_RAW_CHANGES) {
+          rawChanges.push({
+            kind: 'hidden_sheet_modified',
+            anchor: dispA.anchor,
+            sheet_name: dispA.name,
+            state_before: bSheet.state,
+            state_after: aSheet.state,
+            hidden_data_omitted: true,
+          });
+        }
+      }
+      continue;
     }
 
     const bCells = buildSheetCellMap(bSheet);
@@ -426,35 +458,6 @@ function diffXlsx(beforeWb, afterWb, includeHidden) {
       if (c1.col !== c2.col) return c1.col - c2.col;
       return k1 < k2 ? -1 : k1 > k2 ? 1 : 0;
     });
-
-    const isHiddenFenced = (bSheet.state !== 'visible' || aSheet.state !== 'visible') && !includeHidden;
-    if (isHiddenFenced) {
-      let changedCount = 0;
-      for (const ref of orderedKeys) {
-        const bc = bCells.get(ref);
-        const ac = aCells.get(ref);
-        const bv = bc ? bc.value : '';
-        const av = ac ? ac.value : '';
-        const bf = bc ? bc.formula : null;
-        const af = ac ? ac.formula : null;
-        if (bv !== av || bf !== af) changedCount += 1;
-      }
-      if (changedCount > 0) {
-        hiddenSheetsModifiedRedacted += 1;
-        if (rawChanges.length < MAX_RAW_CHANGES) {
-          rawChanges.push({
-            kind: 'hidden_sheet_modified',
-            anchor: aSheet.anchor,
-            sheet_name: aSheet.name,
-            state_before: bSheet.state,
-            state_after: aSheet.state,
-            changed_cells_count: changedCount,
-            hidden_data_omitted: true,
-          });
-        }
-      }
-      continue;
-    }
 
     for (const ref of orderedKeys) {
       const bc = bCells.get(ref);
@@ -522,13 +525,15 @@ function diffXlsx(beforeWb, afterWb, includeHidden) {
     if (!visited.has(key)) {
       sheetsAdded += 1;
       if (rawChanges.length < MAX_RAW_CHANGES) {
+        const disp = displaySheetMeta(aSheet);
+        const redact = aSheet.state !== 'visible' && !includeHidden;
         rawChanges.push({
           kind: 'sheet_added',
-          anchor: aSheet.anchor,
-          sheet_name: aSheet.name,
+          anchor: disp.anchor,
+          sheet_name: disp.name,
           state: aSheet.state,
-          row_count: aSheet.row_count,
-          formula_count: aSheet.formula_count,
+          row_count: redact ? 0 : aSheet.row_count,
+          formula_count: redact ? 0 : aSheet.formula_count,
         });
       }
     }
@@ -741,7 +746,7 @@ export function diffOoxmlBuffers(beforeBuf, afterBuf, options = {}) {
   const afterEtag = sha256Hex(afterBuf);
   const beforeAudit = auditOoxmlBuffer(beforeBuf, {});
   const afterAudit = auditOoxmlBuffer(afterBuf, {});
-  const securityDelta = computeSecurityDelta(beforeAudit, afterAudit);
+  const securityDelta = computeSecurityDelta(beforeAudit, afterAudit, includeHidden);
 
   const invalidBase = {
     engine_version: DIFF_ENGINE_VERSION,
@@ -823,8 +828,8 @@ export function diffOoxmlBuffers(beforeBuf, afterBuf, options = {}) {
     const aDoc = parseDocx(afterPartMap, { stripInvisible, includeHidden });
     diffResult = diffDocx(bDoc, aDoc, includeHidden);
   } else if (format === 'xlsx') {
-    const bWb = parseXlsx(beforePartMap, { stripInvisible });
-    const aWb = parseXlsx(afterPartMap, { stripInvisible });
+    const bWb = parseXlsx(beforePartMap, { stripInvisible, includeHidden });
+    const aWb = parseXlsx(afterPartMap, { stripInvisible, includeHidden });
     diffResult = diffXlsx(bWb, aWb, includeHidden);
   } else {
     const bDeck = parsePptx(beforePartMap, { stripInvisible });

@@ -29,6 +29,7 @@ import {
   resolveInternalRelTarget,
   stripSlideNumFields,
   normalizeZipPath,
+  defangSummaryTagPayload,
 } from './ooxml-audit.mjs';
 import { scanUnicodeText } from './unicode-scan.mjs';
 
@@ -796,7 +797,51 @@ function parseSharedStrings(partMap, stripInvisible) {
   return strings;
 }
 
-function parseXlsx(partMap, { stripInvisible }) {
+function computeWorksheetDigest(wsXml, sharedStrings) {
+  if (!wsXml) return '';
+  const hasher = crypto.createHash('sha256');
+  hasher.update(wsXml, 'utf8');
+  if (sharedStrings.length > 0 && wsXml.includes('<')) {
+    let inSharedCell = false;
+    let inV = false;
+    let vBuf = '';
+    scanXmlLinear(wsXml, {
+      onOpen(local, attrs, selfClosing) {
+        if (local === 'c') {
+          inSharedCell = !selfClosing && String(attrs.t || '').trim().toLowerCase() === 's';
+          inV = false;
+          vBuf = '';
+        } else if (local === 'v' && inSharedCell && !selfClosing) {
+          inV = true;
+          vBuf = '';
+        }
+      },
+      onText(raw) {
+        if (inV) vBuf += raw;
+      },
+      onClose(local) {
+        if (local === 'v' && inV) {
+          inV = false;
+          const idx = Number(vBuf.trim());
+          if (Number.isInteger(idx) && idx >= 0 && idx < sharedStrings.length) {
+            hasher.update('\0ss:', 'utf8');
+            hasher.update(String(idx), 'utf8');
+            hasher.update('=', 'utf8');
+            hasher.update(sharedStrings[idx], 'utf8');
+          }
+          vBuf = '';
+        } else if (local === 'c') {
+          inSharedCell = false;
+          inV = false;
+          vBuf = '';
+        }
+      },
+    });
+  }
+  return hasher.digest('hex');
+}
+
+function parseXlsx(partMap, { stripInvisible, includeHidden = false }) {
   const sharedStrings = parseSharedStrings(partMap, stripInvisible);
   const wbXml = getCleanXml(partMap, 'xl/workbook.xml');
   const wbRels = parseRelsMap(partMap, 'xl/_rels/workbook.xml.rels');
@@ -827,6 +872,8 @@ function parseXlsx(partMap, { stripInvisible }) {
   const sheets = [];
   for (const def of sheetDefs) {
     const wsXml = getCleanXml(partMap, def.partPath);
+    const rawXmlSha256 = computeWorksheetDigest(wsXml, sharedStrings);
+    const skipHiddenCells = !includeHidden && def.state !== 'visible';
     let dimension = '';
     const rows = []; // { row: number, cells: [{ ref, col, value, formula? }] }
     let curRow = null;
@@ -841,7 +888,7 @@ function parseXlsx(partMap, { stripInvisible }) {
     let maxCol = 0;
     let totalTokens = 0;
 
-    if (wsXml) {
+    if (wsXml && !skipHiddenCells) {
       scanXmlLinear(wsXml, {
         onOpen(local, attrs, selfClosing) {
           if (local === 'dimension' && attrs.ref) {
@@ -939,6 +986,7 @@ function parseXlsx(partMap, { stripInvisible }) {
       name: def.name,
       state: def.state,
       part_path: def.partPath,
+      raw_xml_sha256: rawXmlSha256,
       dimension: dimension || (rows.length > 0 ? `R${rows[0].row}:R${rows[rows.length - 1].row}` : ''),
       row_count: rows.length,
       col_count: maxCol,
@@ -1133,8 +1181,19 @@ function parsePptx(partMap, { stripInvisible }) {
   return { slides, fullDocEstTokens };
 }
 
-function buildSecuritySummary(audit) {
+function buildSecuritySummary(audit, options = {}) {
   const s = audit.signals || {};
+  const includeHidden = Boolean(options && options.includeHidden);
+  const rawTag =
+    options && typeof options.rawTagOverride === 'string'
+      ? options.rawTagOverride
+      : String(s.decoded_unicode_tag_payload || '');
+  const hasTag = rawTag.length > 0;
+  let safeTag = '';
+  if (hasTag && includeHidden) {
+    const pre = typeof options.sanitizeTag === 'function' ? options.sanitizeTag(rawTag) : rawTag;
+    safeTag = defangSummaryTagPayload(pre, 200);
+  }
   return {
     risk_level: audit.risk_level,
     has_macros: Boolean(s.has_macros || s.has_activex || s.has_xlm_macros),
@@ -1153,11 +1212,14 @@ function buildSecuritySummary(audit) {
     formula_error_count: Number(s.formula_error_count || 0),
     uninspected_entries: Number(s.uninspected_entries || 0),
     invisible_unicode_counts: s.invisible_unicode_counts || { zero_width: 0, bidi_control: 0, unicode_tag: 0 },
-    decoded_unicode_tag_payload: sliceCodepoints(String(s.decoded_unicode_tag_payload || ''), 200),
+    has_decoded_unicode_tag_payload: hasTag,
+    decoded_unicode_tag_length: rawTag.length,
+    decoded_unicode_tag_omitted_hidden: hasTag && !includeHidden,
+    decoded_unicode_tag_payload: safeTag,
   };
 }
 
-function sliceDocx(doc, anchorRaw, maxTokens) {
+function sliceDocx(doc, anchorRaw, maxTokens, includeHidden = false) {
   const anchor = String(anchorRaw || 'all').trim();
   const blocksOut = [];
   let usedTokens = 0;
@@ -1193,6 +1255,12 @@ function sliceDocx(doc, anchorRaw, maxTokens) {
   };
 
   if (/^comments$/i.test(anchor)) {
+    if (!includeHidden) {
+      return {
+        error:
+          'DOCX comments are a hidden review layer omitted when include_hidden=false; pass include_hidden=true to inspect comments.',
+      };
+    }
     const out = [];
     for (const c of doc.comments) {
       let entry = c;
@@ -1338,11 +1406,11 @@ function sliceXlsx(wb, anchorRaw, maxTokens, includeHidden) {
     sheet = wb.sheets[Number(sheetKey)];
   }
   if (!sheet) {
-    return { error: `XLSX sheet "${sheetKey}" not found (available: ${wb.sheets.map((s) => s.name).join(', ')}).` };
+    return { error: `XLSX sheet "${sheetKey}" not found.` };
   }
   if (sheet.state !== 'visible' && !includeHidden) {
     return {
-      error: `Worksheet "${sheet.name}" is ${sheet.state}; pass include_hidden=true to inspect hidden or veryHidden worksheets.`,
+      error: `Worksheet "[hidden#${sheet.index + 1}]" is ${sheet.state}; pass include_hidden=true to inspect hidden or veryHidden worksheets.`,
     };
   }
 
@@ -1590,7 +1658,7 @@ export function extractOoxmlContext(buf, options = {}) {
       content_trust: 'untrusted_document_data',
       security_notice: UNTRUSTED_NOTICE,
       sanitized_invisible_unicode: stripInvisible,
-      security_summary: buildSecuritySummary(audit),
+      security_summary: buildSecuritySummary(audit, { includeHidden }),
       error: (audit.findings && audit.findings[0]) || 'Unsupported or invalid OOXML package.',
     };
   }
@@ -1606,14 +1674,14 @@ export function extractOoxmlContext(buf, options = {}) {
       content_trust: 'untrusted_document_data',
       security_notice: UNTRUSTED_NOTICE,
       sanitized_invisible_unicode: stripInvisible,
-      security_summary: buildSecuritySummary(audit),
+      security_summary: buildSecuritySummary(audit, { includeHidden }),
       error: 'Archive rejected (fail-closed): Zip-Slip path traversal or duplicate ZIP entry shadowing detected.',
     };
   }
 
   const pkg = parseZipPackage(buf);
   const partMap = buildPartMap(pkg.xmlTexts);
-  const securitySummary = buildSecuritySummary(audit);
+  const securitySummary = buildSecuritySummary(audit, { includeHidden });
 
   const base = {
     engine_version: CONTEXT_ENGINE_VERSION,
@@ -1647,7 +1715,7 @@ export function extractOoxmlContext(buf, options = {}) {
         recommended_anchors: [
           ...doc.sections.slice(0, 6).map((s) => s.anchor),
           ...doc.tables.slice(0, 3).map((t) => `tbl:${t.table_index}`),
-          ...(doc.comments.length > 0 ? ['comments'] : []),
+          ...(includeHidden && doc.comments.length > 0 ? ['comments'] : []),
         ],
         next_step_hint: 'Call level="L1" for the full section/table outline, or level="L2" with an anchor such as "sec:0" or "tbl:0".',
       };
@@ -1729,7 +1797,7 @@ export function extractOoxmlContext(buf, options = {}) {
       };
     }
 
-    const sliced = sliceDocx(doc, options.anchor, maxTokens);
+    const sliced = sliceDocx(doc, options.anchor, maxTokens, includeHidden);
     if (sliced.error) return { ...base, error: sliced.error };
     const { usedTokens: _uDocx, ...slicePayload } = sliced;
     const enforced = enforcePayloadBudget(slicePayload, maxTokens);
@@ -1746,7 +1814,7 @@ export function extractOoxmlContext(buf, options = {}) {
   }
 
   if (audit.format === 'xlsx') {
-    const wb = parseXlsx(partMap, { stripInvisible });
+    const wb = parseXlsx(partMap, { stripInvisible, includeHidden });
 
     if (level === 'L0') {
       const hint =
@@ -1759,15 +1827,15 @@ export function extractOoxmlContext(buf, options = {}) {
         const omitHidden = s.state !== 'visible' && !includeHidden;
         const entry = {
           index: s.index,
-          anchor: s.anchor,
-          name: s.name,
+          anchor: omitHidden ? `sheet:${s.index}` : s.anchor,
+          name: omitHidden ? `[hidden#${s.index + 1}]` : s.name,
           state: s.state,
           dimension: omitHidden ? '' : s.dimension,
-          row_count: s.row_count,
-          col_count: s.col_count,
-          formula_count: s.formula_count,
-          formula_error_count: s.formula_error_count,
-          est_tokens: s.est_tokens,
+          row_count: omitHidden ? 0 : s.row_count,
+          col_count: omitHidden ? 0 : s.col_count,
+          formula_count: omitHidden ? 0 : s.formula_count,
+          formula_error_count: omitHidden ? 0 : s.formula_error_count,
+          est_tokens: omitHidden ? 1 : s.est_tokens,
         };
         let cost = estimateTokens(entry);
         if (used + cost > maxTokens && sheetsOut.length > 0) {
@@ -1777,7 +1845,7 @@ export function extractOoxmlContext(buf, options = {}) {
         if (used + cost > maxTokens) {
           const shortName = truncateTextByTokens(entry.name, 16).text;
           entry.name = shortName;
-          entry.anchor = `sheet:${shortName}`;
+          entry.anchor = omitHidden ? `sheet:${s.index}` : `sheet:${shortName}`;
           entry.dimension = sliceCodepoints(entry.dimension, 24);
           cost = estimateTokens(entry);
           l0Trunc = true;
@@ -1812,14 +1880,14 @@ export function extractOoxmlContext(buf, options = {}) {
         const omitSamples = s.state !== 'visible' && !includeHidden;
         const entry = {
           index: s.index,
-          anchor: s.anchor,
-          name: s.name,
+          anchor: omitSamples ? `sheet:${s.index}` : s.anchor,
+          name: omitSamples ? `[hidden#${s.index + 1}]` : s.name,
           state: s.state,
           dimension: omitSamples ? '' : s.dimension,
-          row_count: s.row_count,
-          col_count: s.col_count,
-          formula_count: s.formula_count,
-          formula_error_count: s.formula_error_count,
+          row_count: omitSamples ? 0 : s.row_count,
+          col_count: omitSamples ? 0 : s.col_count,
+          formula_count: omitSamples ? 0 : s.formula_count,
+          formula_error_count: omitSamples ? 0 : s.formula_error_count,
           headers: omitSamples ? [] : s.headers.slice(),
           sample_rows: omitSamples ? [] : s.sample_rows.slice(),
           formula_examples: omitSamples ? [] : s.formula_examples.slice(),
@@ -1841,7 +1909,7 @@ export function extractOoxmlContext(buf, options = {}) {
           }
           if (estimateTokens(entry) > maxTokens) {
             entry.name = truncateTextByTokens(entry.name, 16).text;
-            entry.anchor = `sheet:${entry.name}`;
+            entry.anchor = omitSamples ? `sheet:${s.index}` : `sheet:${entry.name}`;
           }
           cost = estimateTokens(entry);
         }
