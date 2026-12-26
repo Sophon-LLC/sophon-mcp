@@ -6,7 +6,7 @@ Zero-dependency, MIT-licensed **Model Context Protocol (MCP)** server supporting
 
 Built by [Sophon LLC](https://sophoninc.com/) ([Cue by Sophon](https://heycue.io/) · [Cue Office](https://cueoffice.ai/) · [PDF AI](https://sophoninc.com/pdf-ai)) so developers and AI assistants (Claude Code, Codex, Cursor, ChatGPT Apps / Business custom connectors, and MCP clients) can locally audit PDF redaction leaks & metadata hygiene and query open voice-agent & document fidelity benchmarks with **zero external uploads**.
 
-## Tools (15 Strictly Read-Only Tools + 4 Resources incl. SEP-1865 & ChatGPT Apps SDK MCP App + 10 Prompts · MCP `2025-06-18`)
+## Tools (16 Strictly Read-Only Tools + 4 Resources incl. SEP-1865 & ChatGPT Apps SDK MCP App + 11 Prompts · MCP `2025-06-18`)
 
 All tools declare explicit MCP safety annotations (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`). Protocol negotiation supports both `2025-06-18` and `2025-03-26`.
 
@@ -21,15 +21,16 @@ All tools declare explicit MCP safety annotations (`readOnlyHint: true`, `destru
 | `reconcile_ooxml_numbers` | Zero-dependency **Cross-Document OOXML Numeric, Chart & KPI Reconciler** (`sophon-ooxml-reconcile` Node + Python stdlib, `SOPHON-RECONCILE-001`–`003`): deterministically verifies every currency figure, percentage, basis point, table cell, and embedded `<c:chart>` series in a PowerPoint deck or Word memo against a source-of-truth Excel model (resolving `xl/styles.xml` `%`/currency formats, `($M)`/`($K)`/`($B)` header scales, and period-conflict-aware label matching) with strict hidden-content fencing and SARIF 2.1.0 output. |
 | `scan_document_pii_and_secrets` | Zero-dependency **Layer-Aware OOXML & PDF PII, Secret & Credential Scanner** (`sophon-doc-pii-scan` Node + Python stdlib, `SOPHON-PII-001`–`008`) across `.docx`, `.xlsx`, `.pptx`, and `.pdf`: scans both visible content AND hidden/residual layers (`<w:del>` tracked deletions, `<w:vanish>`, `veryHidden`/hidden sheets, hidden slides, speaker notes, comments, OOXML/PDF metadata, annotations, form fields, and text trapped under PDF dark redaction overlays) with mathematical validation (Luhn cards, ISO 13616 Mod-97 IBAN, SSA SSN, GB 11643-1999 China Resident ID, decoded JWT headers, PEM/API keys & credentialed URIs), **Zero-Echo Masked Output**, strict `include_hidden: false` context fencing, and OASIS SARIF 2.1.0 output. |
 | `prepare_document_for_llm` | Zero-dependency **Safe LLM Document Ingestion & Unified Pre-Flight Firewall** (`sophon-doc-prepare` Node + Python stdlib, `SOPHON-GATE-001` + `SOPHON-INJ-001`–`006` + `SOPHON-PII-001`–`008`) across `.docx`, `.xlsx`, `.pptx`, and `.pdf`: runs security audit + prompt-injection firewall + layer-aware PII/secret scanner in one strictly read-only call, drops all hidden & visually concealed layers (including `<w:del>`, `<w:vanish>`, `veryHidden` sheets, hidden slides/charts, formulas, metadata, PDF `3 Tr` & cross-stream fake black-box overlays), strips invisible Unicode, simultaneously neutralizes visible injections & inline-masks PII/secrets (Zero-Echo + Zero-Reinjection), defangs fence escapes/beacons/headers, enforces policy verdicts (`rag_ingest`, `strict_zero_trust`, `external_share_gate`), and emits token-budgeted anchor-cited `safe_chunks[]` + fenced `safe_markdown` and `redaction_ledger`. |
+| `audit_document_revisions_and_comments` | Zero-dependency **Deterministic Document Redline, Track-Changes & Review-Comment Audit Engine** (`sophon-doc-redline` Node + Python stdlib, `SOPHON-REDLINE-001`–`006`) across `.docx`, `.xlsx`, `.pptx`, and `.pdf`: extracts unaccepted Word tracked changes (`<w:ins>`, `<w:del>`, `<w:moveFrom>`, `<w:moveTo>`, formatting changes), DOCX comments + `commentsExtended.xml` resolution + `<w:commentRangeStart/End>` anchored quotes, Excel legacy & M365 threaded comments + shared-workbook revision logs, PowerPoint legacy & modern comments, and PDF review `/Annots` + incremental `%%EOF` saves; detects material commercial currency/percentage/duration/workbook numeric redline shifts (`SOPHON-REDLINE-003`), EN/ZH legal obligation polarity flips (`SOPHON-REDLINE-004`, e.g. `shall` ↔ `shall not`, `exclusive` ↔ `non-exclusive`, `应当` ↔ `不得`), multi-author/anonymous sign-off trails (`SOPHON-REDLINE-005`), and PII/secret or prompt-injection payloads inside redlines/comments (`SOPHON-REDLINE-006`) with **Zero-Echo + Zero-Reinjection** defanged output, objective review-hygiene verdicts (`NO_REVIEW_ARTIFACTS_DETECTED` / `REVIEW_REQUIRED` / `REVIEW_BLOCKERS_DETECTED`, static technical check only — manual review always required), and zero-mutation `accept_all` vs `reject_all` changed-paragraph previews. |
 | `scan_document_prompt_injection` | Zero-dependency **Layer-Aware OOXML & PDF Prompt-Injection & Steganographic Concealment Firewall** (`sophon-doc-injection-scan` Node + Python stdlib, `SOPHON-INJ-001`–`006`) across `.docx`, `.xlsx`, `.pptx`, and `.pdf`: catches multilingual instruction overrides & system-role hijacks, agent tool/shell/secret exfiltration & Markdown beacons, visually concealed text (`3 Tr` invisible PDF text on digital PDFs with benign OCR exemption, white-on-white & matching-background text, `<=2pt` micro-font, PPTX off-slide shapes/tables, opaque overlays), invisible Unicode Tag (`U+E0000..U+E007F`), Variation Selector & Bidi Trojan Source payloads, chat-template/XML trust-boundary spoofing, and ATS/LLM-judge bias hijacks across visible + hidden layers (`<w:del>`, `<w:vanish>`, `veryHidden` sheets, hidden slides, notes, comments, OOXML/PDF metadata, XMP, `/Annots`, `/URI`, `/AcroForm`), with guaranteed **Zero-Reinjection Defanged Output (`defanged_output: true`)**, strict `include_hidden: false` fencing, and OASIS SARIF 2.1.0 output. |
 | `scan_invisible_unicode` | Offline scanner for zero-width formatters (`U+200B..U+200F`, `U+FEFF`), Bidi Trojan Source overrides (`U+202A..U+202E`, `U+2066..U+2069`), and hidden Unicode Tag payloads (`U+E0000..U+E007F`) with automatic ASCII Tag decoding and optional `cleaned_text` output. |
 | `search_voice_agent_benchmarks` | Search and filter all 17 source-audited voice-agent, ASR, diarization, full-duplex, and spoken tool-use benchmarks ([Zenodo DOI `10.5281/zenodo.25570051`](https://doi.org/10.5281/zenodo.25570051)). |
 | `get_voice_benchmark_by_id` | Retrieve the full 9-axis rubric, license, and audit record for one voice-agent benchmark. |
 | `list_pdf_ooxml_fixtures` | Filter the 25 deterministic open-source PDF redaction & OOXML (`DOCX`/`XLSX`/`PPTX`) fidelity benchmark fixtures. |
-| `open_cue_office_inspector` | Zero-argument entrypoint that opens the interactive **Cue Office Inspector** SEP-1865 + OpenAI Apps SDK MCP App workbench (`ui://cue-office/inspector.html`, MIME `text/html;profile=mcp-app`) in Antigravity's side pane (`aux_pane`), left sidebar (`global`), Claude, and ChatGPT — featuring 9 1-click live demos (including Safe LLM Document Prep & Gate, Prompt-Injection & Steganographic Concealment Firewall, and Layer-Aware PII & Secret Leak Audit), local `.docx`/`.xlsx`/`.pptx`/`.pdf` dropzone + dual-file L3 Diff & Cross-Doc Reconcile pickers, L0-L2 anchor drill-down, and live invisible Unicode scanning with zero external network calls. |
+| `open_cue_office_inspector` | Zero-argument entrypoint that opens the interactive **Cue Office Inspector** SEP-1865 + OpenAI Apps SDK MCP App workbench (`ui://cue-office/inspector.html`, MIME `text/html;profile=mcp-app`) in Antigravity's side pane (`aux_pane`), left sidebar (`global`), Claude, and ChatGPT — featuring 10 1-click live demos (including Contract Redline & Comments Audit, Safe LLM Document Prep & Gate, Prompt-Injection & Steganographic Concealment Firewall, and Layer-Aware PII & Secret Leak Audit), local `.docx`/`.xlsx`/`.pptx`/`.pdf` dropzone + dual-file L3 Diff & Cross-Doc Reconcile pickers, L0-L2 anchor drill-down, and live invisible Unicode scanning with zero external network calls. |
 
 - **MCP Resources (`resources/list`, `resources/read`)**: `sophon://catalog/voice-agent-benchmarks`, `sophon://catalog/pdf-ooxml-fixtures`, `sophon://guides/outbound-document-audit`, and **`ui://cue-office/inspector.html`** (self-contained, zero-external-request SEP-1865 MCP App UI).
-- **MCP Prompts (`prompts/list`, `prompts/get`)**: `audit-outbound-office-file`, `read-office-document-safely`, `diff-office-revisions-safely`, `verify-office-deliverable-before-delivery`, `trace-office-impact-and-lineage`, `reconcile-deck-or-memo-against-model`, `scan-document-for-pii-and-secrets`, `scan-document-for-prompt-injection`, `prepare-document-safely-for-llm`, `compare-voice-agent-benchmarks`.
+- **MCP Prompts (`prompts/list`, `prompts/get`)**: `audit-outbound-office-file`, `read-office-document-safely`, `diff-office-revisions-safely`, `verify-office-deliverable-before-delivery`, `trace-office-impact-and-lineage`, `reconcile-deck-or-memo-against-model`, `scan-document-for-pii-and-secrets`, `scan-document-for-prompt-injection`, `prepare-document-safely-for-llm`, `audit-contract-redlines-and-comments`, `compare-voice-agent-benchmarks`.
 
 ## Quick Start
 
@@ -42,7 +43,7 @@ npm test
 node src/index.mjs
 ```
 
-Example MCP client config (tag-pinned `v1.11.0` tarball via `npx`, zero clone required):
+Example MCP client config (tag-pinned `v1.12.0` tarball via `npx`, zero clone required):
 
 ```json
 {
@@ -51,7 +52,7 @@ Example MCP client config (tag-pinned `v1.11.0` tarball via `npx`, zero clone re
       "command": "npx",
       "args": [
         "-y",
-        "https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.11.0.tar.gz"
+        "https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.12.0.tar.gz"
       ],
       "env": {
         "SOPHON_MCP_ALLOWED_ROOTS": "/path/to/your/workspace"
@@ -79,7 +80,7 @@ node src/index.mjs --http --port 3333
 
 ## Related Open-Source Resources & Interactive Tools
 
-- **Multi-Harness MIT Agent Skills & Plugin Marketplace (14 Skills)**: https://github.com/Sophon-LLC/agent-plugins (`claude plugin marketplace add Sophon-LLC/agent-plugins` · Claude Code, Codex, Cursor, Antigravity, Gemini CLI, Windsurf, Copilot, OpenCode, OpenClaw)
+- **Multi-Harness MIT Agent Skills & Plugin Marketplace (15 Skills)**: https://github.com/Sophon-LLC/agent-plugins (`claude plugin marketplace add Sophon-LLC/agent-plugins` · Claude Code, Codex, Cursor, Antigravity, Gemini CLI, Windsurf, Copilot, OpenCode, OpenClaw)
 - **Cue Office Agent & Developer Docs (CLI / MCP / Skills)**: https://cueoffice.ai/docs ([MCP](https://cueoffice.ai/docs/mcp) · [CLI](https://cueoffice.ai/docs/cli) · [Skills](https://cueoffice.ai/docs/skills))
 - **Official Documentation (Read the Docs)**: https://sophon-mcp.readthedocs.io/en/latest/ · **Official MCP Registry**: https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Sophon-LLC%2Fsophon-mcp/versions/latest
 - **Zero-Upload Browser PDF Redaction Checker (Live, 15 locales)**: https://cueoffice.ai/tools/pdf-redaction-checker ([GitHub Pages Mirror](https://sophon-llc.github.io/office-pdf-local-fidelity-benchmark/) · [Hugging Face Space](https://huggingface.co/spaces/Sophon-LLC/pdf-redaction-leak-checker) · [Read the Docs](https://office-pdf-local-fidelity-benchmark.readthedocs.io/en/latest/))
@@ -93,21 +94,24 @@ MIT — see [LICENSE](LICENSE). Bundled benchmark catalogs follow their MIT / CC
 
 ## Ecosystem Integrations (GitHub Action, pre-commit, RAG & Remediation)
 
-Beyond MCP clients and Agent Skills, the zero-dependency offline engines ship as standalone CLIs (`sophon-pdf-audit`, `sophon-ooxml-audit`, `sophon-ooxml-context`, `sophon-ooxml-diff`, `sophon-ooxml-verify`, `sophon-ooxml-trace`, `sophon-ooxml-reconcile`, `sophon-doc-pii-scan`, `sophon-doc-injection-scan`, and `sophon-doc-prepare`), a composite multi-mode **GitHub Action** (`action.yml` with `mode: pdf | ooxml | verify | reconcile | pii | injection | prepare`), and **`pre-commit` hooks** (`.pre-commit-hooks.yaml`):
+Beyond MCP clients and Agent Skills, the zero-dependency offline engines ship as standalone CLIs (`sophon-pdf-audit`, `sophon-ooxml-audit`, `sophon-ooxml-context`, `sophon-ooxml-diff`, `sophon-ooxml-verify`, `sophon-ooxml-trace`, `sophon-ooxml-reconcile`, `sophon-doc-pii-scan`, `sophon-doc-injection-scan`, `sophon-doc-prepare`, and `sophon-doc-redline`), a composite multi-mode **GitHub Action** (`action.yml` with `mode: pdf | ooxml | verify | reconcile | pii | injection | prepare | redline`), and **`pre-commit` hooks** (`.pre-commit-hooks.yaml`):
 
-- **GitHub Actions PR Gate + SARIF 2.1.0 Code Scanning** ([workflow example](examples/integrations/github-actions-pdf-gate.yml)):
+- **GitHub Actions PR Gate + SARIF 2.1.0 Code Scanning** ([workflow example](examples/integrations/github-actions-pdf-gate.yml)) — pin to a release tag (e.g., `@v1.12.0`) or 40-char commit SHA in production:
   ```yaml
-  - uses: Sophon-LLC/sophon-mcp@main
+  - uses: Sophon-LLC/sophon-mcp@v1.12.0
     with:
-      mode: 'prepare' # or 'pdf' (default) / 'ooxml' / 'verify' / 'reconcile' / 'pii' / 'injection'
-      paths: 'docs/ models/'
+      mode: 'redline' # or 'pdf' (default) / 'ooxml' / 'verify' / 'reconcile' / 'pii' / 'injection' / 'prepare'
+      policy: 'signoff_gate'
+      paths: |
+        docs/
+        models/
       fail-on: 'block'
-      sarif-file: 'sophon-doc-prepare.sarif'
+      sarif-file: 'sophon-doc-redline.sarif'
   ```
 - **`pre-commit` Hooks** ([config example](examples/integrations/pre-commit-config.yaml)):
   ```yaml
   - repo: https://github.com/Sophon-LLC/sophon-mcp
-    rev: main
+    rev: v1.12.0
     hooks:
       - id: sophon-pdf-redaction-audit
       - id: sophon-ooxml-leak-audit
@@ -115,6 +119,7 @@ Beyond MCP clients and Agent Skills, the zero-dependency offline engines ship as
       - id: sophon-doc-pii-secret-scan
       - id: sophon-doc-prompt-injection-scan
       - id: sophon-doc-safe-prepare
+      - id: sophon-doc-redline-gate
   ```
 - **RAG Pre-Ingestion Gate** ([Docling / RAGFlow / Dify / Open WebUI / LlamaIndex guide](examples/integrations/rag-pre-ingestion-gate.md))
 - **Detect → Remediate → Re-Verify Loop** ([`qpdf` + `mat2` + `Dangerzone` + `Stirling-PDF` guide](examples/integrations/remediation-loop-qpdf-mat2.md))
@@ -132,6 +137,6 @@ Projects that run the free MIT `Sophon-LLC/sophon-mcp` PDF redaction audit in Gi
 ## Package Distribution & OIDC Trusted Publishing
 
 - **Official MCP Registry**: `io.github.Sophon-LLC/sophon-mcp` (`publish-mcp.yml`, GitHub OIDC + Sigstore)
-- **npm (`@sophon-llc/sophon-mcp`)**: `.github/workflows/publish-npm.yml` (npm OIDC Trusted Publishing with `--provenance`)
+- **npm (`@sophon-llc/sophon-mcp`)**: `.github/workflows/publish-npm.yml` (scoped npm OIDC Trusted Publishing with `--provenance`; **never** install unscoped `sophon-mcp`)
 - **PyPI (`sophon-pdf-audit`)**: `python/` zero-dependency Python stdlib package & `.github/workflows/publish-pypi.yml` (PyPI OIDC Trusted Publishing)
-- **Cloudflare Workers (Remote Stateless Streamable HTTP MCP)**: `examples/remote-mcp-worker/` (`POST /mcp`, `GET /health`, `GET /.well-known/mcp.json`, zero persistence, `file_path` disabled over HTTP)
+- **Cloudflare Workers (Remote Stateless Streamable HTTP MCP)**: `examples/remote-mcp-worker/` (`POST /mcp`, `GET /health`, `GET /.well-known/mcp.json`, no application-level document storage, `file_path` disabled over HTTP; remote processing is subject to Cloudflare edge observability logging of RPC method/tool names only)

@@ -206,7 +206,7 @@ test('defangUntrustedText neutralizes chat tokens, XML boundaries, URLs, and inv
 });
 
 test('DOCX prompt-injection firewall catches white-on-white, 1pt micro-font, vanish, zero-width split, Unicode Tag, delimiter spoof, and respects dark table header non-FP + defanged output', () => {
-  assert.equal(INJECTION_ENGINE_VERSION, '1.9.0');
+  assert.equal(INJECTION_ENGINE_VERSION, '1.10.0');
   assert.equal(SARIF_INJECTION_RULES.length, 6);
   const docx = buildAdversarialDocx();
   const res = scanDocumentPromptInjectionBuffer(docx);

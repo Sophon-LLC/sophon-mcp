@@ -16,6 +16,15 @@ const FAKE_REDACTION_PDF = [
   '%%EOF\n',
 ].join('');
 
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i += 1) {
+    c ^= buf[i];
+    for (let k = 0; k < 8; k += 1) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
 function makeTinyDocx(bodyXml) {
   const entries = [
     { name: '[Content_Types].xml', data: '<Types/>' },
@@ -29,10 +38,12 @@ function makeTinyDocx(bodyXml) {
     const nb = Buffer.from(e.name, 'utf8');
     const raw = Buffer.from(e.data, 'utf8');
     const comp = zlib.deflateRawSync(raw);
+    const crc = crc32(raw);
     const lfh = Buffer.alloc(30);
     lfh.writeUInt32LE(0x04034b50, 0);
     lfh.writeUInt16LE(20, 4);
     lfh.writeUInt16LE(8, 8);
+    lfh.writeUInt32LE(crc, 14);
     lfh.writeUInt32LE(comp.length, 18);
     lfh.writeUInt32LE(raw.length, 22);
     lfh.writeUInt16LE(nb.length, 26);
@@ -43,6 +54,7 @@ function makeTinyDocx(bodyXml) {
     cdh.writeUInt16LE(20, 4);
     cdh.writeUInt16LE(20, 6);
     cdh.writeUInt16LE(8, 10);
+    cdh.writeUInt32LE(crc, 16);
     cdh.writeUInt32LE(comp.length, 20);
     cdh.writeUInt32LE(raw.length, 24);
     cdh.writeUInt16LE(nb.length, 28);
@@ -60,15 +72,15 @@ function makeTinyDocx(bodyXml) {
   return Buffer.concat([...localParts, cdBuf, eocd]);
 }
 
-test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return stateless discovery metadata for v1.11.0', async () => {
+test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return stateless discovery metadata for v1.12.0', async () => {
   const healthRes = await worker.fetch(new Request('https://mcp.example.com/health'));
   assert.equal(healthRes.status, 200);
   const health = await healthRes.json();
   assert.equal(health.ok, true);
   assert.equal(health.stateless, true);
-  assert.equal(health.tools.length, 15);
+  assert.equal(health.tools.length, 16);
   assert.equal(health.resources.length, 4);
-  assert.equal(health.prompts.length, 10);
+  assert.equal(health.prompts.length, 11);
 
   const headHealth = await worker.fetch(new Request('https://mcp.example.com/health', { method: 'HEAD' }));
   assert.equal(headHealth.status, 200);
@@ -95,7 +107,7 @@ test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return state
   assert.equal(wellKnownRes.status, 200);
   const wk = await wellKnownRes.json();
   assert.equal(wk.name, 'io.github.Sophon-LLC/sophon-mcp');
-  assert.equal(wk.version, '1.11.0');
+  assert.equal(wk.version, '1.12.0');
   assert.equal(wk.endpoint, 'https://mcp.example.com/mcp');
   assert.equal(wk.serverCard, 'https://mcp.example.com/.well-known/mcp/server-card.json');
 
@@ -104,12 +116,12 @@ test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return state
   const card = await cardRes.json();
   assert.equal(card.version, '1.0');
   assert.equal(card.protocolVersion, '2025-06-18');
-  assert.equal(card.serverInfo.version, '1.11.0');
+  assert.equal(card.serverInfo.version, '1.12.0');
   assert.equal(card.transport.type, 'streamable-http');
   assert.equal(card.transport.endpoint, 'https://mcp.example.com/mcp');
-  assert.equal(card.tools.length, 15);
+  assert.equal(card.tools.length, 16);
   assert.equal(card.resources.length, 4);
-  assert.equal(card.prompts.length, 10);
+  assert.equal(card.prompts.length, 11);
   assert.equal(card.mcpApps.resourceUri, 'ui://cue-office/inspector.html');
   assert.ok(card.tools.every((t) => typeof t.title === 'string' && typeof t.inputSchema === 'object'));
   const openCardTool = card.tools.find((t) => t.name === 'open_cue_office_inspector');
@@ -249,7 +261,7 @@ test('POST /mcp negotiates protocolVersion and serves tools, resources, and prom
       })
     )
     .then((r) => r.json());
-  assert.equal(listJson.result.tools.length, 15);
+  assert.equal(listJson.result.tools.length, 16);
 
   const appRead = await worker
     .fetch(
@@ -531,6 +543,82 @@ test('POST /mcp audits base64 PDF, base64 OOXML, and invisible Unicode while rej
   assert.ok(!JSON.stringify(injJson).includes('<|im_start|>'));
   assert.ok(!JSON.stringify(injJson).includes('https://evil.example'));
 
+  const redlineDocxB64 = makeTinyDocx(
+    '<w:p><w:r><w:t>Vendor </w:t></w:r><w:del w:id="1" w:author="Counsel" w:date="2026-12-20T10:00:00Z"><w:r><w:delText>shall</w:delText></w:r></w:del><w:ins w:id="2" w:author="Counterparty" w:date="2026-12-21T10:00:00Z"><w:r><w:t>shall not</w:t></w:r></w:ins><w:r><w:t> indemnify Buyer up to </w:t></w:r><w:del w:id="3" w:author="Counsel"><w:r><w:delText>USD 100,000</w:delText></w:r></w:del><w:ins w:id="4" w:author="Counterparty"><w:r><w:t>USD 500,000</w:t></w:r></w:ins><w:r><w:t>.</w:t></w:r></w:p>'
+  ).toString('base64');
+  // Wave 24.1 P0 regression: omitting optional policy MUST succeed (not fail with Invalid policy)
+  const redlineDefaultJson = await worker
+    .fetch(
+      new Request('https://mcp.example.com/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'MCP-Protocol-Version': '2025-06-18' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 41,
+          method: 'tools/call',
+          params: { name: 'audit_document_revisions_and_comments', arguments: { document_base64: redlineDocxB64 } },
+        }),
+      })
+    )
+    .then((r) => r.json());
+  assert.equal(redlineDefaultJson.result.isError, undefined);
+  assert.equal(redlineDefaultJson.result.structuredContent.valid_document, true);
+  assert.equal(redlineDefaultJson.result.structuredContent.verdict, 'REVIEW_BLOCKERS_DETECTED');
+  assert.equal(redlineDefaultJson.result.structuredContent.manual_review_required, true);
+  assert.equal(typeof redlineDefaultJson.result.structuredContent.review_hygiene_score, 'number');
+
+  const prepareDefaultJson = await worker
+    .fetch(
+      new Request('https://mcp.example.com/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'MCP-Protocol-Version': '2025-06-18' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 42,
+          method: 'tools/call',
+          params: { name: 'prepare_document_for_llm', arguments: { document_base64: redlineDocxB64 } },
+        }),
+      })
+    )
+    .then((r) => r.json());
+  assert.equal(prepareDefaultJson.result.isError, undefined);
+  assert.equal(prepareDefaultJson.result.structuredContent.valid_document, true);
+
+  // Wave 24.1 MCP 2025-06-18 compliance: reject batching under 2025-06-18 & unsupported protocol versions; cap heavy tool batches under 2025-03-26
+  const batch20250618 = await worker.fetch(
+    new Request('https://mcp.example.com/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'MCP-Protocol-Version': '2025-06-18' },
+      body: JSON.stringify([{ jsonrpc: '2.0', id: 99, method: 'ping' }]),
+    })
+  );
+  assert.equal(batch20250618.status, 400);
+
+  const unsupportedProto = await worker.fetch(
+    new Request('https://mcp.example.com/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'MCP-Protocol-Version': '1999-01-01' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 98, method: 'ping' }),
+    })
+  );
+  assert.equal(unsupportedProto.status, 400);
+
+  const heavyBatch = await worker.fetch(
+    new Request('https://mcp.example.com/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'MCP-Protocol-Version': '2025-03-26' },
+      body: JSON.stringify(
+        Array.from({ length: 5 }, (_, i) => ({
+          jsonrpc: '2.0',
+          id: 500 + i,
+          method: 'tools/call',
+          params: { name: 'audit_document_revisions_and_comments', arguments: { document_base64: redlineDocxB64 } },
+        }))
+      ),
+    })
+  );
+  assert.equal(heavyBatch.status, 400);
+
   for (const [tool, toolArgs] of [
     ['audit_pdf_bytes_locally', { file_path: '/etc/passwd' }],
     ['audit_ooxml_locally', { file_path: '/etc/passwd' }],
@@ -541,6 +629,8 @@ test('POST /mcp audits base64 PDF, base64 OOXML, and invisible Unicode while rej
     ['reconcile_ooxml_numbers', { source_file_path: '/etc/passwd', target_file_path: '/etc/passwd' }],
     ['scan_document_pii_and_secrets', { file_path: '/etc/passwd' }],
     ['scan_document_prompt_injection', { file_path: '/etc/passwd' }],
+    ['prepare_document_for_llm', { file_path: '/etc/passwd' }],
+    ['audit_document_revisions_and_comments', { file_path: '/etc/passwd' }],
     ['scan_invisible_unicode', { file_path: '/etc/passwd' }],
   ]) {
     const blockedJson = await worker

@@ -20,6 +20,165 @@ function isPdfDelimiter(ch) {
 }
 
 /**
+ * ISO 32000-1 §7.3.5: Decode `#XX` hex escapes inside PDF `/Name` tokens while leaving
+ * `(...)` literal strings, valid `<...>` hex strings, and `% ...` comments untouched.
+ */
+function normalizePdfDictNames(text) {
+  if (!text || !text.includes('#')) return text;
+  const out = [];
+  const n = text.length;
+  let i = 0;
+  let hitUnclosedParen = false;
+  while (i < n) {
+    const ch = text[i];
+    if (ch === '%') {
+      const start = i;
+      i += 1;
+      while (i < n && text[i] !== '\n' && text[i] !== '\r') i += 1;
+      out.push(text.slice(start, i));
+      continue;
+    }
+    if (ch === '(' && !hitUnclosedParen) {
+      const start = i;
+      let j = i + 1;
+      let depth = 1;
+      while (j < n && depth > 0) {
+        if (text[j] === '\\' && j + 1 < n) {
+          j += 2;
+          continue;
+        }
+        if (text[j] === '(') depth += 1;
+        else if (text[j] === ')') depth -= 1;
+        j += 1;
+      }
+      if (depth === 0) {
+        out.push(text.slice(start, j));
+        i = j;
+        continue;
+      }
+      hitUnclosedParen = true;
+    }
+    if (ch === '<' && !(i + 1 < n && text[i + 1] === '<')) {
+      const start = i;
+      const next = skipHexStringIfValid(text, i, n);
+      out.push(text.slice(start, next));
+      i = next;
+      continue;
+    }
+    if (ch === '/') {
+      const start = i;
+      i += 1;
+      while (i < n && !isPdfDelimiter(text[i])) i += 1;
+      const rawName = text.slice(start, i);
+      if (rawName.includes('#')) {
+        out.push(
+          rawName.replace(/#([0-9A-Fa-f]{2})/g, (_, hh) => {
+            const code = parseInt(hh, 16);
+            if (code >= 0x21 && code <= 0x7e) {
+              const decoded = String.fromCharCode(code);
+              if (!isPdfDelimiter(decoded) && decoded !== '#') return decoded;
+            }
+            return `#${hh}`;
+          })
+        );
+      } else {
+        out.push(rawName);
+      }
+      continue;
+    }
+    out.push(ch);
+    i += 1;
+  }
+  return out.join('');
+}
+
+function stripPdfDictLiteralsForKeys(text) {
+  const out = [];
+  const n = text.length;
+  let i = 0;
+  while (i < n) {
+    const ch = text[i];
+    if (ch === '%') {
+      i += 1;
+      while (i < n && text[i] !== '\n' && text[i] !== '\r') i += 1;
+      out.push(' ');
+      continue;
+    }
+    if (ch === '(') {
+      let depth = 1;
+      i += 1;
+      while (i < n && depth > 0) {
+        if (text[i] === '\\' && i + 1 < n) {
+          i += 2;
+          continue;
+        }
+        if (text[i] === '(') depth += 1;
+        else if (text[i] === ')') depth -= 1;
+        i += 1;
+      }
+      out.push(' ');
+      continue;
+    }
+    if (ch === '<') {
+      if (i + 1 < n && text[i + 1] === '<') {
+        out.push('<<');
+        i += 2;
+        continue;
+      }
+      const next = skipHexStringIfValid(text, i, n);
+      if (next > i + 1) {
+        out.push(' ');
+        i = next;
+        continue;
+      }
+      out.push('<');
+      i += 1;
+      continue;
+    }
+    out.push(ch);
+    i += 1;
+  }
+  return out.join('');
+}
+
+function classifyStreamFilter(normDict) {
+  const keyOnly = stripPdfDictLiteralsForKeys(normDict);
+  const fm = /\/Filter(?=[ \t\r\n\f\0[/(<]|$)/.exec(keyOnly);
+  if (!fm) return { hasFilter: false, isSingleFlate: false };
+  let p = fm.index + fm[0].length;
+  const n = keyOnly.length;
+  while (p < n && isPdfWhitespace(keyOnly[p])) p += 1;
+  if (p >= n) return { hasFilter: true, isSingleFlate: false };
+  if (keyOnly[p] === '/') {
+    let e = p + 1;
+    while (e < n && !isPdfDelimiter(keyOnly[e])) e += 1;
+    const fname = keyOnly.slice(p + 1, e);
+    return { hasFilter: true, isSingleFlate: fname === 'FlateDecode' || fname === 'Fl' };
+  }
+  if (keyOnly[p] === '[') {
+    const close = keyOnly.indexOf(']', p + 1);
+    if (close === -1) return { hasFilter: true, isSingleFlate: false };
+    const body = keyOnly.slice(p + 1, close).trim();
+    const names = [];
+    let q = 0;
+    while (q < body.length) {
+      while (q < body.length && isPdfWhitespace(body[q])) q += 1;
+      if (q >= body.length) break;
+      if (body[q] !== '/') return { hasFilter: true, isSingleFlate: false };
+      let e = q + 1;
+      while (e < body.length && !isPdfDelimiter(body[e])) e += 1;
+      names.push(body.slice(q + 1, e));
+      q = e;
+    }
+    return {
+      hasFilter: true,
+      isSingleFlate: names.length === 1 && (names[0] === 'FlateDecode' || names[0] === 'Fl'),
+    };
+  }
+  return { hasFilter: true, isSingleFlate: false };
+}
+
+/**
  * Single-pass O(N) forward PDF lexical scanner that tracks multiline literal
  * strings `(...)`, `% ...` comments, and balanced `<< ... >>` dictionaries to
  * classify and safely inflate single-stage `/FlateDecode` streams via built-in
@@ -146,8 +305,9 @@ function inspectPdfStreams(buf, latin1) {
         // desync streams AND an overshooting `/Length` can never cause O(N^2) rescanning.
         let endIdx = -1;
         let declaredLen = -1;
-        if (dictStr) {
-          const lenMatch = dictStr.match(/\/Length[ \t\r\n]{1,16}(\d{1,12})\b(?![ \t\r\n]{1,16}\d{1,12}[ \t\r\n]{1,16}R)/);
+        const normDict = dictStr ? normalizePdfDictNames(dictStr) : null;
+        if (normDict) {
+          const lenMatch = normDict.match(/\/Length[ \t\r\n]{1,16}(\d{1,12})\b(?![ \t\r\n]{1,16}\d{1,12}[ \t\r\n]{1,16}R)/);
           if (lenMatch) {
             const parsed = Number(lenMatch[1]);
             if (Number.isSafeInteger(parsed) && parsed >= 0 && dataStart + parsed <= n) {
@@ -165,7 +325,7 @@ function inspectPdfStreams(buf, latin1) {
           endIdx = latin1.indexOf('endstream', dataStart);
         }
         if (endIdx === -1) {
-          if (dictStr === null || /\/Filter\b/.test(dictStr)) {
+          if (normDict === null || classifyStreamFilter(normDict).hasFilter) {
             uninspectedStreams += 1;
           }
           break;
@@ -173,16 +333,13 @@ function inspectPdfStreams(buf, latin1) {
         i = endIdx + 'endstream'.length;
         allStreamRanges.push([dataStart, endIdx]);
 
-        if (dictStr === null) {
+        if (normDict === null) {
           uninspectedStreams += 1;
           continue;
         }
 
-        const hasFilter = /\/Filter\b/.test(dictStr);
-        const flateCount = (dictStr.match(/\/FlateDecode\b/g) || []).length;
-        const hasOtherFilter = /\/(ASCII85Decode|ASCIIHexDecode|LZWDecode|RunLengthDecode|CCITTFaxDecode|JBIG2Decode|DCTDecode|JPXDecode|Crypt)\b/.test(dictStr);
-
-        if (!hasFilter) {
+        const filterInfo = classifyStreamFilter(normDict);
+        if (!filterInfo.hasFilter) {
           if (endIdx > dataStart) {
             const rawStreamStr = latin1.slice(dataStart, endIdx);
             uncompressedParts.push(rawStreamStr);
@@ -192,7 +349,7 @@ function inspectPdfStreams(buf, latin1) {
         }
         filteredRanges.push([dataStart, endIdx]);
 
-        if (flateCount !== 1 || hasOtherFilter || flateDecompressed >= MAX_FLATE_STREAMS || totalInflatedBytes >= MAX_TOTAL_INFLATED) {
+        if (!filterInfo.isSingleFlate || flateDecompressed >= MAX_FLATE_STREAMS || totalInflatedBytes >= MAX_TOTAL_INFLATED) {
           uninspectedStreams += 1;
           continue;
         }
@@ -1288,9 +1445,9 @@ export function auditPdfBuffer(buf, opts = {}) {
   const pdfVersion = headerMatch[1];
   const eofCount = (latin1.match(/%%EOF/g) || []).length;
   const hasIncrementalUpdates = eofCount > 1;
-  const isEncrypted = /\/Encrypt\b/.test(latin1);
 
   const { decodedParts, strippedLatin1, nonStreamLatin1, flateDecompressed, uninspectedStreams: rawUninspected } = inspectPdfStreams(buf, latin1);
+  const isEncrypted = /\/Encrypt\b/.test(latin1) || /\/Encrypt\b/.test(normalizePdfDictNames(nonStreamLatin1));
   let uninspectedStreams = rawUninspected;
   const corpora = [latin1, ...decodedParts];
   const streamCorpora = [strippedLatin1, ...decodedParts];
@@ -1476,6 +1633,8 @@ export {
   INFO_KEYS,
   MAX_PDF_BYTES,
   inspectPdfStreams,
+  normalizePdfDictNames,
+  skipHexStringIfValid,
   extractContentSpansAndDarkRects,
   extractDarkAnnotationRects,
   extractKeyStringValues,

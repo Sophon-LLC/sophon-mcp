@@ -2,8 +2,8 @@
   "manifest_version": "0.3",
   "name": "sophon-mcp",
   "display_name": "Sophon MCP",
-  "version": "1.11.0",
-  "description": "Zero-dependency read-only MIT MCP server (MCP 2025-06-18 + SEP-1865 + OpenAI ChatGPT Apps SDK) for Layer-Aware OOXML & PDF Prompt-Injection Firewalling, Layer-Aware OOXML & PDF PII/Secret Scanning, local PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security auditing, Progressive OOXML Context (L0-L2), L3 Semantic Diffing, OOXML Quality & Excel Formula-Graph Verification, OOXML Lineage & Impact Tracing, Cross-Document Numeric & Chart Reconciliation, invisible Unicode scanning, and 17 open voice-agent benchmarks + 25 PDF/OOXML fidelity fixtures.",
+  "version": "1.12.0",
+  "description": "Zero-dependency read-only MIT MCP server (MCP 2025-06-18 + SEP-1865 + OpenAI ChatGPT Apps SDK) for Document Redline, Track-Changes & Review-Comment Auditing, Safe LLM Document Ingestion & Unified Pre-Flight Firewall, Layer-Aware OOXML & PDF Prompt-Injection Firewalling, Layer-Aware OOXML & PDF PII/Secret Scanning, local PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security auditing, Progressive OOXML Context (L0-L2), L3 Semantic Diffing, OOXML Quality & Excel Formula-Graph Verification, OOXML Lineage & Impact Tracing, Cross-Document Numeric & Chart Reconciliation, invisible Unicode scanning, and 17 open voice-agent benchmarks + 25 PDF/OOXML fidelity fixtures.",
   "author": {
     "name": "Sophon LLC",
     "url": "https://sophoninc.com/"
@@ -64,6 +64,10 @@
     {
       "name": "prepare_document_for_llm",
       "description": "Unified Safe LLM Document Ingestion & Pre-Flight Firewall for .docx, .xlsx, .pptx, and .pdf files: drops all hidden layers and visually concealed spans (including PDF text under dark-box fake redactions), strips invisible Unicode, neutralizes visible prompt injections, inline-masks visible PII/secrets with Zero-Echo placeholders, enforces policy verdicts (rag_ingest, strict_zero_trust, external_share_gate), and outputs token-budgeted anchor-cited safe_chunks and fenced safe_markdown."
+    },
+    {
+      "name": "audit_document_revisions_and_comments",
+      "description": "Deterministic offline redline, track-changes & threaded review-comment audit engine (SOPHON-REDLINE-001..006) for .docx, .xlsx, .pptx, and .pdf files: audits Word tracked changes (<w:ins>/<w:del>/moves/formatting), DOCX/XLSX/PPTX threaded comments, Excel revision logs, and PDF review /Annots + %%EOF saves; flags commercial value/duration shifts (SOPHON-REDLINE-003), EN/ZH legal obligation polarity flips (SOPHON-REDLINE-004), and PII/prompt-injection hits (SOPHON-REDLINE-006) with Zero-Echo & Zero-Reinjection defanged output (static technical hygiene check only; manual review required)."
     },
     {
       "name": "scan_invisible_unicode",

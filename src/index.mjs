@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import http from 'node:http';
 import readline from 'node:readline';
-import { handleJsonRpcPayload, PROTOCOL_VERSION, PROMPTS, RESOURCES, SERVER_INFO, TOOLS } from './server.mjs';
+import { handleJsonRpcPayload, PROTOCOL_VERSION, PROMPTS, RESOURCES, SERVER_INFO, SUPPORTED_PROTOCOL_VERSIONS, TOOLS } from './server.mjs';
 import { INSPECTOR_APP_MIME, INSPECTOR_APP_URI } from './ui/inspector-app-html.mjs';
 
 const args = process.argv.slice(2);
@@ -142,7 +142,7 @@ if (useHttp) {
             title: 'Sophon MCP',
             version: SERVER_INFO.version,
             description:
-              'Zero-dependency MIT MCP server for local PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security auditing, L0-L2 progressive context, L3 semantic diffing, deterministic OOXML quality & formula-graph verification, invisible Unicode scanning, SEP-1865 MCP App UI, and 17 voice-agent benchmarks.',
+              'Zero-dependency MIT MCP server for offline Document Redline/Comment Auditing (audit_document_revisions_and_comments), Safe LLM Document Ingestion (prepare_document_for_llm), Prompt-Injection Firewalling, PII/Secret Scanning, PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security auditing, L0-L2 progressive context, L3 semantic diffing, deterministic OOXML quality & formula-graph verification, lineage tracing, cross-document numeric reconciliation, invisible Unicode scanning, SEP-1865 MCP App UI, and 17 voice-agent benchmarks.',
             documentationUrl: 'https://cueoffice.ai/docs/mcp',
           },
           transport: { type: 'streamable-http', endpoint: `${origin}/mcp` },
@@ -217,7 +217,22 @@ if (useHttp) {
           return;
         }
         try {
-          const { status, body } = handleJsonRpcPayload(parsed, { transport: 'http' });
+          const protoHdr = String(req.headers['mcp-protocol-version'] || '').trim();
+          if (protoHdr && !SUPPORTED_PROTOCOL_VERSIONS.includes(protoHdr)) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(
+              JSON.stringify({
+                jsonrpc: '2.0',
+                id: null,
+                error: {
+                  code: -32600,
+                  message: `Unsupported MCP-Protocol-Version header "${protoHdr.slice(0, 32)}". Supported: ${SUPPORTED_PROTOCOL_VERSIONS.join(', ')}`,
+                },
+              })
+            );
+            return;
+          }
+          const { status, body } = handleJsonRpcPayload(parsed, { transport: 'http', protocolVersion: protoHdr || undefined });
           if (body === null) {
             res.writeHead(status);
             res.end();

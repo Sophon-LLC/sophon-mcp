@@ -51,6 +51,158 @@ _PDF_DELIM = _PDF_WS | frozenset("()<>[]{}/%")
 _HEX_CHARS = frozenset("0123456789abcdefABCDEF")
 
 
+_RE_PDF_NAME_HEX = re.compile(r"#([0-9A-Fa-f]{2})")
+_RE_FILTER_KEY_TOK = re.compile(r"/Filter(?=[ \t\r\n\f\x00[/(<]|$)")
+
+
+def _normalize_pdf_dict_names(text: str) -> str:
+    """ISO 32000-1 §7.3.5: Decode #XX hex escapes inside PDF /Name tokens without introducing syntax delimiters."""
+    if not text or "#" not in text:
+        return text
+    out: list[str] = []
+    n = len(text)
+    i = 0
+    hit_unclosed_paren = False
+    while i < n:
+        ch = text[i]
+        if ch == "%":
+            start = i
+            i += 1
+            while i < n and text[i] not in ("\n", "\r"):
+                i += 1
+            out.append(text[start:i])
+            continue
+        if ch == "(" and not hit_unclosed_paren:
+            start = i
+            j = i + 1
+            depth = 1
+            while j < n and depth > 0:
+                if text[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if text[j] == "(":
+                    depth += 1
+                elif text[j] == ")":
+                    depth -= 1
+                j += 1
+            if depth == 0:
+                out.append(text[start:j])
+                i = j
+                continue
+            hit_unclosed_paren = True
+        if ch == "<" and not (i + 1 < n and text[i + 1] == "<"):
+            start = i
+            nxt = _skip_hex_string_if_valid(text, i, n)
+            out.append(text[start:nxt])
+            i = nxt
+            continue
+        if ch == "/":
+            start = i
+            i += 1
+            while i < n and text[i] not in _PDF_DELIM:
+                i += 1
+            raw_name = text[start:i]
+            if "#" in raw_name:
+                def _dec_hex(m: re.Match[str]) -> str:
+                    code = int(m.group(1), 16)
+                    if 0x21 <= code <= 0x7E:
+                        dec = chr(code)
+                        if dec not in _PDF_DELIM and dec != "#":
+                            return dec
+                    return m.group(0)
+                out.append(_RE_PDF_NAME_HEX.sub(_dec_hex, raw_name))
+            else:
+                out.append(raw_name)
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _strip_pdf_dict_literals_for_keys(text: str) -> str:
+    out: list[str] = []
+    n = len(text)
+    i = 0
+    while i < n:
+        ch = text[i]
+        if ch == "%":
+            i += 1
+            while i < n and text[i] not in ("\n", "\r"):
+                i += 1
+            out.append(" ")
+            continue
+        if ch == "(":
+            depth = 1
+            i += 1
+            while i < n and depth > 0:
+                if text[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if text[i] == "(":
+                    depth += 1
+                elif text[i] == ")":
+                    depth -= 1
+                i += 1
+            out.append(" ")
+            continue
+        if ch == "<":
+            if i + 1 < n and text[i + 1] == "<":
+                out.append("<<")
+                i += 2
+                continue
+            nxt = _skip_hex_string_if_valid(text, i, n)
+            if nxt > i + 1:
+                out.append(" ")
+                i = nxt
+                continue
+            out.append("<")
+            i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _classify_stream_filter(norm_dict: str) -> tuple[bool, bool]:
+    key_only = _strip_pdf_dict_literals_for_keys(norm_dict)
+    fm = _RE_FILTER_KEY_TOK.search(key_only)
+    if not fm:
+        return False, False
+    p = fm.end()
+    n = len(key_only)
+    while p < n and key_only[p] in _PDF_WS:
+        p += 1
+    if p >= n:
+        return True, False
+    if key_only[p] == "/":
+        e = p + 1
+        while e < n and key_only[e] not in _PDF_DELIM:
+            e += 1
+        fname = key_only[p + 1 : e]
+        return True, fname in ("FlateDecode", "Fl")
+    if key_only[p] == "[":
+        close = key_only.find("]", p + 1)
+        if close == -1:
+            return True, False
+        body = key_only[p + 1 : close].strip()
+        names: list[str] = []
+        q = 0
+        while q < len(body):
+            while q < len(body) and body[q] in _PDF_WS:
+                q += 1
+            if q >= len(body):
+                break
+            if body[q] != "/":
+                return True, False
+            e = q + 1
+            while e < len(body) and body[e] not in _PDF_DELIM:
+                e += 1
+            names.append(body[q + 1 : e])
+            q = e
+        return True, len(names) == 1 and names[0] in ("FlateDecode", "Fl")
+    return True, False
+
+
 def _safe_float(val: str) -> Optional[float]:
     try:
         f = float(val)
@@ -154,8 +306,9 @@ def _inspect_pdf_streams(
                 last_dict = None
                 end_idx = -1
                 declared_len = -1
-                if dict_str:
-                    lm = LENGTH_RE.search(dict_str)
+                norm_dict = _normalize_pdf_dict_names(dict_str) if dict_str else None
+                if norm_dict:
+                    lm = LENGTH_RE.search(norm_dict)
                     if lm:
                         parsed = int(lm.group(1))
                         if 0 <= parsed and data_start + parsed <= n:
@@ -169,16 +322,17 @@ def _inspect_pdf_streams(
                 if end_idx == -1:
                     end_idx = latin1.find("endstream", data_start)
                 if end_idx == -1:
-                    if dict_str is None or FILTER_KEY_RE.search(dict_str):
+                    if norm_dict is None or _classify_stream_filter(norm_dict)[0]:
                         uninspected_streams += 1
                     break
                 i = end_idx + 9
                 all_stream_ranges.append((data_start, end_idx))
 
-                if dict_str is None:
+                if norm_dict is None:
                     uninspected_streams += 1
                     continue
-                if not FILTER_KEY_RE.search(dict_str):
+                has_filter, is_single_flate = _classify_stream_filter(norm_dict)
+                if not has_filter:
                     if end_idx > data_start and (uncompressed_out is not None or ordered_out is not None):
                         raw_stream_str = latin1[data_start:end_idx]
                         if uncompressed_out is not None:
@@ -187,11 +341,8 @@ def _inspect_pdf_streams(
                             ordered_out.append(raw_stream_str)
                     continue
                 filtered_ranges.append((data_start, end_idx))
-                flate_count = len(re.findall(r"/FlateDecode\b", dict_str))
-                has_other = bool(OTHER_FILTER_RE.search(dict_str))
                 if (
-                    flate_count != 1
-                    or has_other
+                    not is_single_flate
                     or flate_decompressed >= MAX_FLATE_STREAMS
                     or total_inflated >= MAX_TOTAL_INFLATED
                 ):
@@ -1155,7 +1306,7 @@ def audit_pdf_bytes_stdlib(pdf_bytes: bytes, canary: Optional[str] = None) -> di
 
     eof_count = latin1.count("%%EOF")
     has_incremental = eof_count > 1
-    is_encrypted = bool(re.search(r"/Encrypt\b", latin1))
+    is_encrypted = bool(re.search(r"/Encrypt\b", latin1) or re.search(r"/Encrypt\b", _normalize_pdf_dict_names(non_stream_latin1)))
     has_xmp = any(bool(XMP_RE.search(c)) for c in corpora)
     has_acroform = any(bool(re.search(r"/AcroForm\b", c)) for c in corpora)
     has_optional_content = any(bool(re.search(r"/OCProperties\b", c)) for c in corpora)

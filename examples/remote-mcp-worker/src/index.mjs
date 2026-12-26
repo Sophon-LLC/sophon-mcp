@@ -9,13 +9,14 @@ import { reconcileOoxmlBuffers } from '../../../src/ooxml-reconcile.mjs';
 import { scanDocumentPiiBuffer } from '../../../src/doc-pii.mjs';
 import { scanDocumentPromptInjectionBuffer } from '../../../src/doc-injection.mjs';
 import { prepareDocumentForLlmBuffer, VALID_POLICIES } from '../../../src/doc-prepare.mjs';
+import { auditDocumentRevisionsBuffer, VALID_REDLINE_POLICIES } from '../../../src/doc-redline.mjs';
 import { scanUnicodeText } from '../../../src/unicode-scan.mjs';
 import { INSPECTOR_APP_HTML, INSPECTOR_APP_MIME, INSPECTOR_APP_URI } from '../../../src/ui/inspector-app-html.mjs';
 import { BENCHMARKS, FIXTURES } from './catalog-data.mjs';
 
 export const SERVER_INFO = {
   name: 'sophon-mcp',
-  version: '1.11.0',
+  version: '1.12.0',
 };
 
 function buildUiToolMeta(invoking, invoked, extra = {}) {
@@ -83,7 +84,8 @@ Run these stateless, zero-persistence checks before sharing Office/PDF documents
 8. **Layer-Aware PII & Secret Scanner (\`.docx\`/\`.xlsx\`/\`.pptx\`/\`.pdf\`)**: Call \`scan_document_pii_and_secrets\` with \`document_base64\` to detect credentials, Luhn payment cards, SSNs, China Resident IDs, IBANs, JWTs, emails, phones, and internal IPs/paths across visible and hidden layers (including PDF dark-box overlays, \`<w:del>\`, \`veryHidden\` sheets, and speaker notes) with zero-echo masked previews.
 9. **Layer-Aware Prompt-Injection & Concealment Firewall (\`.docx\`/\`.xlsx\`/\`.pptx\`/\`.pdf\`)**: Call \`scan_document_prompt_injection\` with \`document_base64\` to detect multilingual instruction overrides, agent tool/exfiltration hijacks, PDF \`3 Tr\` invisible text, white-on-white / \`<=2pt\` micro-font, off-slide PPTX text, Unicode Tag / Bidi / zero-width stealth, chat-template spoofing, and ATS/LLM-judge bias manipulation with zero-reinjection defanged output.
 10. **Safe LLM Document Ingestion & Unified Pre-Flight Gate (\`.docx\`/\`.xlsx\`/\`.pptx\`/\`.pdf\`)**: Call \`prepare_document_for_llm\` with \`document_base64\` (and \`policy\`: \`rag_ingest\`, \`strict_zero_trust\`, or \`external_share_gate\`) to strip hidden/concealed layers (including PDF text hidden under dark-box fake redactions), neutralize visible prompt injections, inline-mask PII/secrets with Zero-Echo placeholders, and output token-budgeted anchor-cited \`safe_markdown\`.
-11. **Text / prompts**: Call \`scan_invisible_unicode\` with \`text\` (optional \`include_cleaned: true\`).
+11. **Contract & Document Redline, Track-Changes & Review-Comment Audit (\`.docx\`/\`.xlsx\`/\`.pptx\`/\`.pdf\`)**: Call \`audit_document_revisions_and_comments\` with \`document_base64\` (and \`policy\`: \`review_audit\` or \`signoff_gate\`) to audit Word tracked changes, threaded comments, Excel revision logs, PowerPoint comments, and PDF review \`/Annots\` — flagging commercial value/duration shifts (\`SOPHON-REDLINE-003\`) and EN/ZH legal obligation polarity flips (\`SOPHON-REDLINE-004\`) with Zero-Echo + Zero-Reinjection guarantees.
+12. **Text / prompts**: Call \`scan_invisible_unicode\` with \`text\` (optional \`include_cleaned: true\`).
 
 Docs: https://cueoffice.ai/docs/mcp · Zero-upload Tools: https://cueoffice.ai/tools/ooxml-security-checker
 `;
@@ -415,6 +417,33 @@ export const TOOLS = [
     },
   },
   {
+    name: 'audit_document_revisions_and_comments',
+    title: 'Audit Document Redlines, Track Changes & Review Comments (Stateless)',
+    description:
+      'Stateless offline redline, track-changes & threaded review-comment audit engine (SOPHON-REDLINE-001..006) for base64-encoded .docx, .xlsx, .pptx, or .pdf bytes in memory (zero persistence, max 5 MiB): audits Word tracked changes (<w:ins>, <w:del>, moves, formatting changes), threaded DOCX/XLSX/PPTX comments, Excel revision logs, and PDF review /Annots + %%EOF saves; flags commercial value/duration shifts (SOPHON-REDLINE-003), EN/ZH legal obligation polarity flips (SOPHON-REDLINE-004), and PII/injection hits (SOPHON-REDLINE-006) with Zero-Echo & Zero-Reinjection output.',
+    annotations: {
+      title: 'Audit Document Redlines, Track Changes & Review Comments (Stateless)',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    _meta: buildUiToolMeta('Auditing tracked changes, redlines & review comments...', 'Redline & review-comment audit complete'),
+    inputSchema: {
+      type: 'object',
+      properties: {
+        document_base64: { type: 'string', description: 'Base64-encoded .docx, .xlsx, .pptx, or .pdf bytes (max 5 MiB).' },
+        policy: { type: 'string', enum: ['review_audit', 'signoff_gate'] },
+        include_previews: { type: 'boolean' },
+        max_preview_tokens: { type: 'integer', minimum: 128, maximum: 8000 },
+        include_markdown_digest: { type: 'boolean' },
+        include_resolved_comments: { type: 'boolean' },
+      },
+      required: ['document_base64'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'scan_invisible_unicode',
     title: 'Scan Invisible Unicode & Prompt Injections (Stateless)',
     description:
@@ -571,6 +600,15 @@ export const PROMPTS = [
     arguments: [
       { name: 'file_path', description: 'Document name (.docx, .xlsx, .pptx, or .pdf).', required: true },
       { name: 'policy', description: 'Gate policy: rag_ingest (default), strict_zero_trust, or external_share_gate.', required: false },
+    ],
+  },
+  {
+    name: 'audit-contract-redlines-and-comments',
+    title: 'Audit Contract Redlines, Track Changes & Review Comments Before Sign-Off',
+    description: 'Audit a DOCX, XLSX, PPTX, or PDF for unaccepted tracked changes, unresolved threaded comments, commercial value/duration shifts (SOPHON-REDLINE-003), legal obligation polarity flips (SOPHON-REDLINE-004), and embedded PII/prompt-injection risks.',
+    arguments: [
+      { name: 'file_path', description: 'Document name (.docx, .xlsx, .pptx, or .pdf).', required: true },
+      { name: 'policy', description: 'Gate policy: review_audit (default) or signoff_gate.', required: false },
     ],
   },
   {
@@ -1222,6 +1260,60 @@ function handleToolCall(name, args = {}) {
     }
   }
 
+  if (name === 'audit_document_revisions_and_comments') {
+    const allowedKeys = new Set([
+      'document_base64',
+      'file_path',
+      'policy',
+      'include_previews',
+      'max_preview_tokens',
+      'include_markdown_digest',
+      'include_resolved_comments',
+    ]);
+    for (const k of Object.keys(args || {})) {
+      if (!allowedKeys.has(k)) {
+        return errTool(`Unknown parameter "${k}" for audit_document_revisions_and_comments.`);
+      }
+    }
+    if (args.file_path !== undefined && args.file_path !== null && args.file_path !== '') {
+      return errTool('file_path is disabled over remote HTTP transport for security; pass document_base64 instead.');
+    }
+    if (!args.document_base64 || typeof args.document_base64 !== 'string') {
+      return errTool('Provide document_base64 (base64-encoded .docx, .xlsx, .pptx, or .pdf bytes, max 5 MiB).');
+    }
+    if (args.policy !== undefined && (typeof args.policy !== 'string' || !VALID_REDLINE_POLICIES.includes(args.policy))) {
+      return errTool(`Parameter "policy" must be one of: ${VALID_REDLINE_POLICIES.join(', ')}.`);
+    }
+    const prevRes = readOptBool(args, 'include_previews');
+    if (!prevRes.ok) return errTool(prevRes.error);
+    const tokRes = readOptInt(args, 'max_preview_tokens');
+    if (!tokRes.ok) return errTool(tokRes.error);
+    if (tokRes.value !== undefined && (tokRes.value < 128 || tokRes.value > 8000)) {
+      return errTool('Parameter "max_preview_tokens" must be an integer between 128 and 8000.');
+    }
+    const mdRes = readOptBool(args, 'include_markdown_digest');
+    if (!mdRes.ok) return errTool(mdRes.error);
+    const resComRes = readOptBool(args, 'include_resolved_comments');
+    if (!resComRes.ok) return errTool(resComRes.error);
+    try {
+      const dec = decodeBase64Bounded(args.document_base64, MAX_EDGE_DECODED_BYTES, 'redline & comment audit');
+      if (dec.error) return errTool(dec.error);
+      const report = auditDocumentRevisionsBuffer(dec.buffer, {
+        policy: args.policy || 'review_audit',
+        include_previews: prevRes.value !== undefined ? prevRes.value : true,
+        max_preview_tokens: tokRes.value,
+        include_markdown_digest: mdRes.value !== undefined ? mdRes.value : true,
+        include_resolved_comments: resComRes.value !== undefined ? resComRes.value : true,
+      });
+      if (!report.valid_document) {
+        return errTool(report.findings?.[0]?.message || 'Unable to audit document revisions and comments.');
+      }
+      return okTool(report);
+    } catch (err) {
+      return errTool(String(err && err.message ? err.message : err));
+    }
+  }
+
   if (name === 'scan_invisible_unicode') {
     if (args.file_path !== undefined && args.file_path !== null && args.file_path !== '') {
       return errTool('file_path is disabled over remote HTTP transport for security; pass text instead.');
@@ -1506,6 +1598,30 @@ function handlePromptGet(name, args = {}) {
       },
     };
   }
+  if (name === 'audit-contract-redlines-and-comments') {
+    const fpRes = readOptString(args, 'file_path');
+    if (!fpRes.ok) return { error: fpRes.error };
+    const cleanPath = sanitizePromptArg(fpRes.value);
+    if (!cleanPath) return { error: 'Missing required prompt argument: file_path' };
+    const polRes = readOptString(args, 'policy');
+    if (!polRes.ok) return { error: polRes.error };
+    const policy = polRes.value && VALID_REDLINE_POLICIES.includes(polRes.value) ? polRes.value : 'review_audit';
+    const quotedPath = JSON.stringify(cleanPath);
+    return {
+      result: {
+        description: `Stateless contract redline, track-changes & review-comment audit (${policy}) for ${cleanPath}`,
+        messages: [
+          {
+            role: 'user',
+            content: {
+              type: 'text',
+              text: `Call \`audit_document_revisions_and_comments\` on base64 bytes of ${quotedPath} with policy ${JSON.stringify(policy)}, flag all SOPHON-REDLINE-004 legal polarity flips, SOPHON-REDLINE-003 commercial value shifts, SOPHON-REDLINE-006 masked PII/injections, and unresolved review comments, and report verdict, review_hygiene_score, and inspection_coverage (noting static hygiene audit disclaimer).`,
+            },
+          },
+        ],
+      },
+    };
+  }
   if (name === 'compare-voice-agent-benchmarks') {
     const fRes = readOptString(args, 'focus');
     if (!fRes.ok) return { error: fRes.error };
@@ -1655,9 +1771,36 @@ export function handleJsonRpc(msg) {
 }
 
 const MAX_JSONRPC_BATCH = 20;
+const MAX_HEAVY_DOC_BATCH = 4;
+const HEAVY_DOC_TOOLS = new Set([
+  'audit_pdf_bytes_locally',
+  'audit_ooxml_locally',
+  'inspect_ooxml_context',
+  'diff_ooxml_documents',
+  'verify_ooxml_quality',
+  'trace_ooxml_lineage',
+  'reconcile_ooxml_numbers',
+  'scan_document_pii_and_secrets',
+  'scan_document_prompt_injection',
+  'prepare_document_for_llm',
+  'audit_document_revisions_and_comments',
+]);
 
-export function handleJsonRpcPayload(payload) {
+export function handleJsonRpcPayload(payload, context = {}) {
   if (Array.isArray(payload)) {
+    if (context && context.protocolVersion === '2025-06-18') {
+      return {
+        status: 400,
+        body: {
+          jsonrpc: '2.0',
+          id: null,
+          error: {
+            code: -32600,
+            message: 'Invalid Request: JSON-RPC batching was removed in MCP protocol 2025-06-18; send a single JSON-RPC message.',
+          },
+        },
+      };
+    }
     if (payload.length === 0) {
       return {
         status: 400,
@@ -1668,6 +1811,22 @@ export function handleJsonRpcPayload(payload) {
       return {
         status: 400,
         body: { jsonrpc: '2.0', id: null, error: { code: -32600, message: `Invalid Request: batch exceeds max ${MAX_JSONRPC_BATCH} items` } },
+      };
+    }
+    const heavyCount = payload.filter(
+      (item) => item && item.method === 'tools/call' && item.params && HEAVY_DOC_TOOLS.has(item.params.name)
+    ).length;
+    if (heavyCount > MAX_HEAVY_DOC_BATCH) {
+      return {
+        status: 400,
+        body: {
+          jsonrpc: '2.0',
+          id: null,
+          error: {
+            code: -32600,
+            message: `Invalid Request: batch contains ${heavyCount} heavy document tool calls (max ${MAX_HEAVY_DOC_BATCH} per request).`,
+          },
+        },
       };
     }
     const replies = [];
@@ -1808,7 +1967,7 @@ export default {
           title: 'Sophon MCP',
           version: SERVER_INFO.version,
           description:
-            'Read-only, zero-persistence MIT MCP server for Safe LLM Document Ingestion & Unified Pre-Flight Gate (prepare_document_for_llm), Layer-Aware OOXML & PDF Prompt-Injection Firewalling (SOPHON-INJ-001..006, Zero-Reinjection Defanged), Layer-Aware OOXML & PDF PII/Secret Scanning (SOPHON-PII-001..008, Zero-Echo Masked), PDF redaction & metadata auditing, OOXML (.docx/.xlsx/.pptx) security auditing, L0-L2 progressive context, L3 semantic diffing, deterministic OOXML quality & formula-graph verification, OOXML lineage & impact tracing, cross-document OOXML numeric & chart reconciliation, invisible Unicode scanning, OOXML fidelity fixtures, and 17 source-audited voice-agent benchmarks.',
+            'Read-only, zero-persistence MIT MCP server for Document Redline, Track-Changes & Review-Comment Auditing (audit_document_revisions_and_comments, SOPHON-REDLINE-001..006), Safe LLM Document Ingestion & Unified Pre-Flight Gate (prepare_document_for_llm), Layer-Aware OOXML & PDF Prompt-Injection Firewalling (SOPHON-INJ-001..006, Zero-Reinjection Defanged), Layer-Aware OOXML & PDF PII/Secret Scanning (SOPHON-PII-001..008, Zero-Echo Masked), PDF redaction & metadata auditing, OOXML (.docx/.xlsx/.pptx) security auditing, L0-L2 progressive context, L3 semantic diffing, deterministic OOXML quality & formula-graph verification, OOXML lineage & impact tracing, cross-document OOXML numeric & chart reconciliation, invisible Unicode scanning, OOXML fidelity fixtures, and 17 source-audited voice-agent benchmarks.',
           documentationUrl: 'https://cueoffice.ai/docs/mcp',
         },
         transport: {
@@ -1876,6 +2035,20 @@ export default {
     }
 
     if (request.method === 'POST' && pathname === '/mcp') {
+      const protoHdr = String(request.headers.get('mcp-protocol-version') || '').trim();
+      if (protoHdr && !SUPPORTED_PROTOCOL_VERSIONS.includes(protoHdr)) {
+        return jsonResponse(
+          {
+            jsonrpc: '2.0',
+            id: null,
+            error: {
+              code: -32600,
+              message: `Unsupported MCP-Protocol-Version header "${protoHdr.slice(0, 32)}". Supported: ${SUPPORTED_PROTOCOL_VERSIONS.join(', ')}`,
+            },
+          },
+          400
+        );
+      }
       const { tooLarge, text } = await readBoundedText(request, MAX_REQUEST_BYTES);
       if (tooLarge) {
         return jsonResponse(
@@ -1898,7 +2071,7 @@ export default {
         );
       }
 
-      const { status, body } = handleJsonRpcPayload(payload);
+      const { status, body } = handleJsonRpcPayload(payload, { protocolVersion: protoHdr || undefined });
       if (body === null) {
         return new Response(null, { status, headers: corsHeaders() });
       }

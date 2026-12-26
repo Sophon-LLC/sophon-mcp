@@ -39,3 +39,10 @@
   entry: sophon-doc-prepare --policy rag_ingest --fail-on block
   language: node
   files: (?i)\.(docx|xlsx|pptx|docm|xlsm|pptm|pdf)$
+
+- id: sophon-doc-redline-gate
+  name: Sophon Contract Redline, Track-Changes & Review-Comment Sign-Off Gate
+  description: Offline zero-dependency redline & review-comment gate blocking unaccepted tracked changes, unresolved threaded comments, commercial value/duration shifts (SOPHON-REDLINE-003), legal obligation polarity flips (SOPHON-REDLINE-004), and embedded PII/prompt-injection payloads in DOCX, XLSX, PPTX, and PDF files.
+  entry: sophon-doc-redline --policy signoff_gate --fail-on block
+  language: node
+  files: (?i)\.(docx|xlsx|pptx|docm|xlsm|pptm|pdf)$

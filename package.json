@@ -1,7 +1,7 @@
 {
   "name": "@sophon-llc/sophon-mcp",
-  "version": "1.11.0",
-  "description": "Zero-dependency MIT MCP server (stdio + Streamable HTTP, MCP 2025-06-18 + SEP-1865 + OpenAI ChatGPT Apps SDK) for Safe LLM Document Ingestion & Unified Pre-Flight Firewall (prepare_document_for_llm), Layer-Aware OOXML & PDF Prompt-Injection Firewalling (Zero-Reinjection Defanged), Layer-Aware Document PII & Secret Scanning (Zero-Echo Masked), local PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security auditing, Progressive OOXML Context (L0-L2), L3 Semantic Diffing, Deterministic OOXML Quality & Formula-Graph Verification, OOXML Lineage & Impact Tracing, Cross-Document OOXML Numeric & Chart Reconciliation, invisible Unicode scanning, and 17 open voice-agent benchmarks + 25 PDF/OOXML fixtures.",
+  "version": "1.12.0",
+  "description": "Zero-dependency MIT MCP server (stdio + Streamable HTTP, MCP 2025-06-18 + SEP-1865 + OpenAI ChatGPT Apps SDK) for Document Redline, Track-Changes & Review-Comment Auditing (audit_document_revisions_and_comments), Safe LLM Document Ingestion & Unified Pre-Flight Firewall (prepare_document_for_llm), Layer-Aware OOXML & PDF Prompt-Injection Firewalling (Zero-Reinjection Defanged), Layer-Aware Document PII & Secret Scanning (Zero-Echo Masked), local PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security auditing, Progressive OOXML Context (L0-L2), L3 Semantic Diffing, Deterministic OOXML Quality & Formula-Graph Verification, OOXML Lineage & Impact Tracing, Cross-Document OOXML Numeric & Chart Reconciliation, invisible Unicode scanning, and 17 open voice-agent benchmarks + 25 PDF/OOXML fixtures.",
   "license": "MIT",
   "type": "module",
   "main": "src/index.mjs",
@@ -16,7 +16,8 @@
     "sophon-ooxml-reconcile": "bin/ooxml-reconcile.mjs",
     "sophon-doc-pii-scan": "bin/doc-pii-scan.mjs",
     "sophon-doc-injection-scan": "bin/doc-injection-scan.mjs",
-    "sophon-doc-prepare": "bin/doc-prepare.mjs"
+    "sophon-doc-prepare": "bin/doc-prepare.mjs",
+    "sophon-doc-redline": "bin/doc-redline.mjs"
   },
   "scripts": {
     "start": "node src/index.mjs",
