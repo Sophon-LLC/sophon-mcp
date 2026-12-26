@@ -60,14 +60,14 @@ Deterministically reconciles currency figures, percentages, basis points, table 
 
 Layer-Aware OOXML & PDF PII, Secret & Credential Scanner (`SOPHON-PII-001`–`008`) scanning both visible and hidden/residual document layers (`<w:del>`, `<w:vanish>`, `veryHidden` sheets, hidden slides, notes, comments, OOXML/PDF metadata, `/Annots`, `/AcroForm`, and text under PDF dark overlays) with mathematical validation (Luhn cards, Mod-97 IBAN, SSA SSN, GB 11643-1999 China ID, JWT headers, PEM/API keys & credentialed URIs) and **Zero-Echo Masked Output**.
 
-- **`doc_base64`** / **`file_path`** — Input `.docx`, `.xlsx`, `.pptx`, or `.pdf`.
+- **`document_base64`** / **`file_path`** — Input `.docx`, `.xlsx`, `.pptx`, or `.pdf`.
 - **`categories`** *(optional array)*, **`include_hidden`** *(default `false`)*, **`max_tokens`** (`100..16000`, default `2000`).
 
 ## 9. `scan_document_prompt_injection`
 
 Layer-Aware OOXML & PDF Prompt-Injection & Steganographic Concealment Firewall (`SOPHON-INJ-001`–`006`) across `.docx`, `.xlsx`, `.pptx`, and `.pdf`: detects multilingual instruction overrides & system-role hijacks, tool/shell/secret exfiltration & Markdown beacons, visually concealed text (`3 Tr` invisible PDF text on digital PDFs with OCR exemption, white-on-white & matching-background text, `<=2pt` micro-font, PPTX off-slide shapes/tables, opaque overlays), invisible Unicode Tag (`U+E0000..U+E007F`), Variation Selector & Bidi Trojan Source payloads, chat-template/XML trust-boundary spoofing, and ATS/LLM-judge bias hijacks across visible + hidden layers, with guaranteed **Zero-Reinjection Defanged Output (`defanged_output: true`)**.
 
-- **`doc_base64`** / **`file_path`** — Input `.docx`, `.xlsx`, `.pptx`, or `.pdf`.
+- **`document_base64`** / **`file_path`** — Input `.docx`, `.xlsx`, `.pptx`, or `.pdf`.
 - **`include_hidden`** *(default `false`)*, **`max_tokens`** (`100..16000`, default `2000`).
 
 ## 10. `scan_invisible_unicode`
