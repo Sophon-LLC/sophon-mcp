@@ -2,7 +2,7 @@
 
 ## Scope & Threat Model
 
-`sophon-mcp` (`io.github.Sophon-LLC/sophon-mcp` `v1.12.0`) is a **strictly read-only, zero-dependency** Node.js (`>=20`) & pure-Python 3.9+ stdlib MCP server, CLI toolkit, and MIT Agent Skill suite (`16` read-only MCP tools, `11` prompts, `4` resources, `11` CLI binaries):
+`sophon-mcp` (`io.github.Sophon-LLC/sophon-mcp` `v1.13.0`) is a **strictly read-only, zero-dependency** Node.js (`>=20`) & pure-Python 3.9+ stdlib MCP server, CLI toolkit, and MIT Agent Skill suite (`16` read-only MCP tools with `--toolset full|core|security` context-diet profiles, `11` prompts, `4` resources, `11` CLI binaries):
 
 - **Local-first offline execution**: All PDF, OOXML (`.docx`/`.xlsx`/`.pptx`), PII/secret scanning, indirect prompt-injection firewalling, safe LLM ingestion preparation, contract redline/comment auditing, lineage tracing, formula-graph verification, cross-document reconciliation, and invisible Unicode scanning run 100% locally offline using built-in runtime modules (`node:fs`, `node:zlib`, `node:crypto`, Python stdlib) with zero network egress.
 - **Zero file mutation**: All `16` exposed MCP tools carry `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, and `openWorldHint: false` annotations, and enforce `additionalProperties: false` unknown-parameter rejection.
@@ -15,17 +15,17 @@
   - Infrastructure invocation logs & traces are enabled in Cloudflare Workers Observability (recording method/tool names and boolean `isError` only — never document bytes or extracted text). For confidential documents subject to strict residency, GDPR DPA, or SOC 2 boundaries, run `sophon-mcp` locally via `stdio`, `.mcpb`, zero-upload browser tools, or a self-hosted Worker.
 - **Fail-closed archive & parser boundaries**:
   - OOXML archives with Zip-Slip path traversal, duplicate ZIP entry shadowing, CD/LFH filename mismatch, CRC-32 mismatch, unsupported compression methods, encryption flags, or >4 MB XML parts fail closed.
-  - PDF streams with ISO 32000-1 `#XX` Name hex escapes (`/Filter`, `/FlateDecode`, `/Fl`, `/Encrypt`, `/Subtype`), `\r`/`\n` EOL comments, and lone non-hex `<` tokens are handled linearly; encrypted PDFs (`/Encrypt`), multi-stage/unsupported filter chains, and rasterized scans without text layers are flagged rather than silently marked clean.
-  - **Honest limitations**: Deterministic rule-based PII masking, prompt-injection defanging, and redline/comment hygiene checks operate on supported static document layers only. Subsetted CIDFont PDFs requiring complex `/ToUnicode` CMap decoding may emit `<hex>` tokens. Extracted document text remains untrusted data, and technical revision hygiene audits do not constitute legal advice or sign-off approval.
+  - PDF streams with ISO 32000-1 `#XX` Name hex escapes (`/Filter`, `/FlateDecode`, `/Fl`, `/Encrypt`, `/Subtype`), `\r`/`\n` EOL comments, lone non-hex `<` tokens, PDF 1.5+ compressed `/ObjStm` objects, and ISO 32000-1 §9.10.3 `/ToUnicode` CMap + standard `/Encoding` (`/WinAnsiEncoding`, `/MacRomanEncoding`, `/PDFDocEncoding`, `/StandardEncoding`, `/Differences`) subsetted Type0/CIDFont/Type1/Type3/TrueType fonts are decoded linearly with strict bounds (`MAX_FLATE_STREAMS = 512`, `MAX_CMAPS_PER_PDF = 128`, `MAX_CMAP_MAPPINGS = 16384`, `MAX_BFRANGE_SPAN = 4096`); encrypted PDFs (`/Encrypt`), multi-stage/unsupported filter chains, and rasterized scans without text layers are flagged rather than silently marked clean.
+  - **Honest limitations**: Deterministic rule-based PII masking, prompt-injection defanging, and redline/comment hygiene checks operate on supported static document layers only. Non-Flate/multi-stage streams, encrypted PDFs, custom glyph-only fonts lacking both `/ToUnicode` CMaps and standard `/Encoding`, and rasterized image scans without OCR text layers cannot be decoded statically. Extracted document text remains untrusted data, and technical revision hygiene audits do not constitute legal advice or sign-off approval.
 - **No external runtime dependencies**: `package.json` and `python/pyproject.toml` ship zero third-party runtime dependencies. Always install via the scoped package `@sophon-llc/sophon-mcp` or pinned GitHub release tags — never install unscoped `sophon-mcp`.
 
 ## Supported Versions
 
 | Version | Supported |
 | --- | --- |
-| `1.12.x` | Yes |
-| `1.11.x` | Upgrade to `1.12.x` |
-| `<= 1.10.x` | Upgrade to `1.12.x` |
+| `1.13.x` | Yes |
+| `1.12.x` | Upgrade to `1.13.x` |
+| `<= 1.11.x` | Upgrade to `1.13.x` |
 
 ## Reporting a Vulnerability
 

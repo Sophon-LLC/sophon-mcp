@@ -386,7 +386,9 @@ export function prepareDocumentForLlmBuffer(buffer, options = {}) {
     preserve_ocr_layer: preserveOcrLayer,
   };
 
-  const extracted = extractDocumentUnitsForPrepare(buf);
+  // Per-call zero-global-state parse cache: decompresses ZIP / PDF & builds ToUnicode CMaps ONCE
+  const docCache = {};
+  const extracted = extractDocumentUnitsForPrepare(buf, docCache);
   if (!extracted.ok) {
     return failClosedPrepare(
       extracted.format,
@@ -400,8 +402,8 @@ export function prepareDocumentForLlmBuffer(buffer, options = {}) {
 
   const { format, bytes, etag, units, pdfHasRealImageStream, pdfUninspectedStreams, audit } = extracted;
 
-  const injRes = scanDocumentPromptInjectionBuffer(buf, { include_hidden: false, max_tokens: 4000 });
-  const piiRes = scanDocumentPiiBuffer(buf, { include_hidden: false, max_tokens: 4000 });
+  const injRes = scanDocumentPromptInjectionBuffer(buf, { include_hidden: false, max_tokens: 4000, _cache: docCache });
+  const piiRes = scanDocumentPiiBuffer(buf, { include_hidden: false, max_tokens: 4000, _cache: docCache });
 
   const activeExploits = collectActiveExploits(format, audit);
   const hasActiveExploit = activeExploits.length > 0;

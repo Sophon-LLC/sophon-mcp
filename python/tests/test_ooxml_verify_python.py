@@ -28,7 +28,7 @@ def make_zip(parts: list[tuple[str, str | bytes]]) -> bytes:
 
 class TestOoxmlVerifyPython(unittest.TestCase):
     def test_xlsx_cycle_missing_cache_dangling_sheet_and_hardcoded_plug(self) -> None:
-        self.assertEqual(VERIFY_ENGINE_VERSION, "1.10.0")
+        self.assertEqual(VERIFY_ENGINE_VERSION, "1.11.0")
         xlsx = make_zip([
             ("[Content_Types].xml", CONTENT_TYPES),
             ("_rels/.rels", ROOT_RELS),

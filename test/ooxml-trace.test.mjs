@@ -232,7 +232,7 @@ function buildDeckPptx({ missingAlt = false, microText = false, fontDrift = fals
 }
 
 test('traceOoxmlBuffer v1.5.0 traces 3-sheet Excel formula precedents, TaxRate <definedName> binding, and downstream blast radius', () => {
-  assert.equal(TRACE_ENGINE_VERSION, '1.10.0');
+  assert.equal(TRACE_ENGINE_VERSION, '1.11.0');
   assert.equal(SARIF_VERIFY_RULES.length, 14);
   const xlsx = buildFinancialModelXlsx();
 

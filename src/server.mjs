@@ -21,7 +21,7 @@ const DATA_DIR = path.resolve(__dirname, '../data');
 
 export const SERVER_INFO = {
   name: 'sophon-mcp',
-  version: '1.12.0',
+  version: '1.13.0',
 };
 
 function buildUiToolMeta(invoking, invoked, extra = {}) {
@@ -809,6 +809,96 @@ export const TOOLS = [
     },
   },
 ];
+
+export const VALID_TOOLSETS = ['full', 'core', 'security'];
+
+const TOOLSET_NAMES = Object.freeze({
+  full: null, // all tools
+  core: new Set([
+    'inspect_ooxml_context',
+    'diff_ooxml_documents',
+    'verify_ooxml_quality',
+    'reconcile_ooxml_numbers',
+    'prepare_document_for_llm',
+    'audit_document_revisions_and_comments',
+    'open_cue_office_inspector',
+  ]),
+  security: new Set([
+    'audit_pdf_bytes_locally',
+    'audit_ooxml_locally',
+    'scan_document_pii_and_secrets',
+    'scan_document_prompt_injection',
+    'prepare_document_for_llm',
+    'audit_document_revisions_and_comments',
+  ]),
+});
+
+const CORE_CALLABLE_TOOLS = new Set([
+  ...TOOLSET_NAMES.core,
+  // Inspector UI workbench tools invoked via app.callServerTool from open_cue_office_inspector
+  'audit_pdf_bytes_locally',
+  'audit_ooxml_locally',
+  'scan_document_pii_and_secrets',
+  'scan_document_prompt_injection',
+  'trace_ooxml_lineage',
+  'scan_invisible_unicode',
+]);
+
+export function getToolsForToolset(toolset = 'full') {
+  const allow = TOOLSET_NAMES[toolset];
+  if (!allow) return TOOLS;
+  return TOOLS.filter((t) => allow.has(t.name));
+}
+
+export function isToolAllowedInToolset(toolName, toolset = 'full') {
+  if (toolset === 'core') return CORE_CALLABLE_TOOLS.has(toolName);
+  const allow = TOOLSET_NAMES[toolset];
+  if (!allow) return true;
+  return allow.has(toolName);
+}
+
+export function resolveToolset(raw, fallback = 'full') {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return { ok: true, toolset: fallback, tools: getToolsForToolset(fallback) };
+  }
+  const norm = String(raw).trim().toLowerCase();
+  if (!VALID_TOOLSETS.includes(norm)) {
+    return {
+      ok: false,
+      error: `Invalid toolset "${String(raw).slice(0, 32)}". Supported toolsets: ${VALID_TOOLSETS.join(', ')}.`,
+    };
+  }
+  return { ok: true, toolset: norm, tools: getToolsForToolset(norm) };
+}
+
+export function resolveToolsetFromSearchParams(searchParams, fallback = 'full') {
+  if (!searchParams || typeof searchParams.getAll !== 'function') {
+    return { ok: true, toolset: fallback, tools: getToolsForToolset(fallback) };
+  }
+  const vals = searchParams.getAll('toolset');
+  if (vals.length === 0) {
+    return { ok: true, toolset: fallback, tools: getToolsForToolset(fallback) };
+  }
+  if (vals.length > 1) {
+    return {
+      ok: false,
+      error: `Duplicate "toolset" query parameter is not allowed. Supported toolsets: ${VALID_TOOLSETS.join(', ')}.`,
+    };
+  }
+  if (String(vals[0]).trim() === '') {
+    return {
+      ok: false,
+      error: `Empty "toolset" query parameter. Supported toolsets: ${VALID_TOOLSETS.join(', ')}.`,
+    };
+  }
+  return resolveToolset(vals[0], fallback);
+}
+
+export const TOOLSET_SUMMARY = Object.freeze({
+  full: TOOLS.length,
+  core: getToolsForToolset('core').length,
+  security: getToolsForToolset('security').length,
+});
 
 export const RESOURCES = [
   {
@@ -2500,10 +2590,11 @@ export function handleJsonRpc(msg, context = { transport: 'stdio' }) {
     }
 
     if (method === 'tools/list') {
+      const ts = context && context.toolset ? context.toolset : 'full';
       return {
         jsonrpc: '2.0',
         id,
-        result: { tools: TOOLS },
+        result: { tools: getToolsForToolset(ts) },
       };
     }
 
@@ -2514,6 +2605,17 @@ export function handleJsonRpc(msg, context = { transport: 'stdio' }) {
           jsonrpc: '2.0',
           id,
           error: { code: -32602, message: 'Missing or invalid params.name' },
+        };
+      }
+      const ts = context && context.toolset ? context.toolset : 'full';
+      if (!isToolAllowedInToolset(toolName, ts)) {
+        return {
+          jsonrpc: '2.0',
+          id,
+          error: {
+            code: -32602,
+            message: `Tool "${toolName.slice(0, 64)}" is not enabled in the active "${ts}" toolset. Enabled tools: ${getToolsForToolset(ts).map((t) => t.name).join(', ')}.`,
+          },
         };
       }
       if (params && params.arguments !== undefined && !isPlainObject(params.arguments)) {

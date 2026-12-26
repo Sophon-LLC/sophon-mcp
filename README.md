@@ -12,7 +12,7 @@ All tools declare explicit MCP safety annotations (`readOnlyHint: true`, `destru
 
 | Tool | Description |
 | :--- | :--- |
-| `audit_pdf_bytes_locally` | Single-pass `O(N)` in-memory PDF auditor inspecting raw bytes and single-stage `/FlateDecode` streams (via built-in `node:zlib`) for geometric text-under-dark-box redaction overlays (literal `(...)` and hex-encoded `<...>` `Tj`/`TJ` text under `0 g`, `0 0 0 rg`, `0 0 0 1 k` CMYK rects or dark `/Redact`/`/Square` annotations; ignoring `<4pt` thin table rules and `1.0 g` white boxes), residual `/Info` (literal and hex UTF-16BE `<FEFF...>`, including inside PDF 1.5+ compressed `/ObjStm` streams) & XMP metadata, unflattened `/Annots` `/Contents`, incremental `%%EOF` save history, unflattened `/AcroForm` fields, `/Encrypt` flags, optional content layers, and leaked canary strings (zero network uploads). |
+| `audit_pdf_bytes_locally` | Single-pass `O(N)` in-memory PDF auditor inspecting raw bytes and single-stage `/FlateDecode` streams (via built-in `node:zlib`) with **ISO 32000-1 §9.10.3 `/ToUnicode` CMap**, PDF 1.5+ `/ObjStm` object-stream, and `/Encoding` (`/WinAnsiEncoding`, `/MacRomanEncoding`, `/PDFDocEncoding`, `/Differences`) decoding across real Chrome/Word/LibreOffice/CJK subsetted fonts — checking geometric text-under-dark-box redaction overlays, residual `/Info` & XMP metadata, unflattened `/Annots` `/Contents`, incremental `%%EOF` save history, unflattened `/AcroForm` fields, `/Encrypt` flags, optional content layers, and leaked canary strings (zero network uploads). |
 | `audit_ooxml_locally` | Zero-dependency offline OOXML (`.docx`, `.xlsx`, `.pptx`) security & outbound leak auditor using built-in `node:zlib`. Detects VBA/XLM/ActiveX macros, Word/Excel DDE (including split-run & CDATA fields) & `WEBSERVICE`/`FILTERXML`/`RTD` formulas, external relationship beacons/remote templates/UNC targets, XML `<!DOCTYPE`/`<!ENTITY` XXE, Zip-Slip & duplicate ZIP shadowing, unaccepted tracked deletions (`<w:del>`/`<w:delText>`), vanished text (`<w:vanish>`), `veryHidden`/hidden sheets, hidden slides, speaker notes, comments, embedded files, residual metadata/`customXml`, dangling internal rels, cached Excel formula errors, and embedded invisible Unicode prompt injections. |
 | `inspect_ooxml_context` | Zero-dependency **Progressive OOXML Context Protocol (`L0` Manifest / `L1` Structural Outline & Sheet Schema / `L2` Targeted Anchor Slice)** for reading `.docx`, `.xlsx`, and `.pptx` files inside tight agent token budgets (`max_tokens`, `etag_sha256`, `sec:N`, `tbl:N`, `sheet:Name!A1:F30`, `slide:1-3`). Wraps every extract in an untrusted-content security envelope (`content_trust: "untrusted_document_data"`), fails closed on Zip-Slip/duplicate ZIP shadowing, strips invisible Unicode Tag/Bidi injections by default, strictly enforces `include_hidden: false` on hidden sheets/slides/speaker notes, and returns an inline `security_summary`. |
 | `diff_ooxml_documents` | Zero-dependency **`L3` Structural & Semantic OOXML Diff Engine** comparing two revisions of a `.docx`, `.xlsx`, or `.pptx` offline without RSID/XML formatting noise: DOCX paragraph LCS + table + comment diffs, XLSX sheet/cell/formula changes + explicit **`formula_hardcoded_override`** & formula-error regression detection, PPTX slide/visibility/notes diffs, plus inline `security_delta` (`risk_escalated`, `new_risks`) with untrusted-data fencing and strict `max_tokens` capping. |
@@ -43,7 +43,7 @@ npm test
 node src/index.mjs
 ```
 
-Example MCP client config (tag-pinned `v1.12.0` tarball via `npx`, zero clone required):
+Example MCP client config (tag-pinned `v1.13.0` tarball via `npx`, zero clone required — add `--toolset core` to cut `tools/list` schema tokens by >55%):
 
 ```json
 {
@@ -52,7 +52,9 @@ Example MCP client config (tag-pinned `v1.12.0` tarball via `npx`, zero clone re
       "command": "npx",
       "args": [
         "-y",
-        "https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.12.0.tar.gz"
+        "https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.13.0.tar.gz",
+        "--toolset",
+        "core"
       ],
       "env": {
         "SOPHON_MCP_ALLOWED_ROOTS": "/path/to/your/workspace"
@@ -64,14 +66,14 @@ Example MCP client config (tag-pinned `v1.12.0` tarball via `npx`, zero clone re
 
 ### 2. Hosted Stateless Streamable HTTP Endpoint & Self-Hosted Mode (ChatGPT Apps / Claude Connectors / Antigravity)
 
-- **Hosted Production Endpoint (Sophon LLC, Cloudflare Workers, zero persistence):** `https://mcp.cueoffice.ai/mcp`
+- **Hosted Production Endpoint (Sophon LLC, Cloudflare Workers, zero persistence):** `https://mcp.cueoffice.ai/mcp` (or `https://mcp.cueoffice.ai/mcp?toolset=core` for 7 flagship tools / `?toolset=security` for 6 security gate tools)
 - **SEP-1649 Server Card:** `https://mcp.cueoffice.ai/.well-known/mcp/server-card.json`
 - **Antigravity Native Plugin (with SEP-1865 MCP App UI):** https://github.com/Sophon-LLC/cue-office-antigravity
 
 Or run locally in Streamable HTTP mode:
 
 ```bash
-node src/index.mjs --http --port 3333
+node src/index.mjs --http --port 3333 [--toolset full|core|security]
 # Health check: GET http://127.0.0.1:3333/health
 # MCP endpoint: POST http://127.0.0.1:3333/mcp
 ```
@@ -96,9 +98,9 @@ MIT — see [LICENSE](LICENSE). Bundled benchmark catalogs follow their MIT / CC
 
 Beyond MCP clients and Agent Skills, the zero-dependency offline engines ship as standalone CLIs (`sophon-pdf-audit`, `sophon-ooxml-audit`, `sophon-ooxml-context`, `sophon-ooxml-diff`, `sophon-ooxml-verify`, `sophon-ooxml-trace`, `sophon-ooxml-reconcile`, `sophon-doc-pii-scan`, `sophon-doc-injection-scan`, `sophon-doc-prepare`, and `sophon-doc-redline`), a composite multi-mode **GitHub Action** (`action.yml` with `mode: pdf | ooxml | verify | reconcile | pii | injection | prepare | redline`), and **`pre-commit` hooks** (`.pre-commit-hooks.yaml`):
 
-- **GitHub Actions PR Gate + SARIF 2.1.0 Code Scanning** ([workflow example](examples/integrations/github-actions-pdf-gate.yml)) — pin to a release tag (e.g., `@v1.12.0`) or 40-char commit SHA in production:
+- **GitHub Actions PR Gate + SARIF 2.1.0 Code Scanning** ([workflow example](examples/integrations/github-actions-pdf-gate.yml)) — pin to a release tag (e.g., `@v1.13.0`) or 40-char commit SHA in production:
   ```yaml
-  - uses: Sophon-LLC/sophon-mcp@v1.12.0
+  - uses: Sophon-LLC/sophon-mcp@v1.13.0
     with:
       mode: 'redline' # or 'pdf' (default) / 'ooxml' / 'verify' / 'reconcile' / 'pii' / 'injection' / 'prepare'
       policy: 'signoff_gate'
@@ -111,7 +113,7 @@ Beyond MCP clients and Agent Skills, the zero-dependency offline engines ship as
 - **`pre-commit` Hooks** ([config example](examples/integrations/pre-commit-config.yaml)):
   ```yaml
   - repo: https://github.com/Sophon-LLC/sophon-mcp
-    rev: v1.12.0
+    rev: v1.13.0
     hooks:
       - id: sophon-pdf-redaction-audit
       - id: sophon-ooxml-leak-audit

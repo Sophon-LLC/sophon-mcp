@@ -4,7 +4,7 @@ description: Deterministic offline contract & document redline, track-changes, a
 license: MIT
 metadata:
   author: Sophon LLC
-  version: "1.12.0"
+  version: "1.13.0"
   homepage: https://cueoffice.ai/docs/skills
 ---
 
@@ -24,10 +24,10 @@ Call `audit_document_revisions_and_comments`:
 ### 2. Via Zero-Dependency CLI (Node.js or Pure Python 3.9+ Stdlib)
 ```bash
 # Review mode (default) — full redline, comment & commercial/legal risk report
-npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.12.0 sophon-doc-redline contract.docx
+npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.13.0 sophon-doc-redline contract.docx
 
 # Strict outbound revision hygiene gate (fails exit code 1 on ANY unaccepted edit or open comment)
-npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.12.0 sophon-doc-redline \
+npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.13.0 sophon-doc-redline \
   --policy signoff_gate --fail-on block --sarif redline.sarif --markdown-out digest.md contract.docx
 
 # Pure Python 3.9+ stdlib equivalent

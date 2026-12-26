@@ -72,7 +72,7 @@ function makeTinyDocx(bodyXml) {
   return Buffer.concat([...localParts, cdBuf, eocd]);
 }
 
-test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return stateless discovery metadata for v1.12.0', async () => {
+test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return stateless discovery metadata for v1.13.0', async () => {
   const healthRes = await worker.fetch(new Request('https://mcp.example.com/health'));
   assert.equal(healthRes.status, 200);
   const health = await healthRes.json();
@@ -107,7 +107,7 @@ test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return state
   assert.equal(wellKnownRes.status, 200);
   const wk = await wellKnownRes.json();
   assert.equal(wk.name, 'io.github.Sophon-LLC/sophon-mcp');
-  assert.equal(wk.version, '1.12.0');
+  assert.equal(wk.version, '1.13.0');
   assert.equal(wk.endpoint, 'https://mcp.example.com/mcp');
   assert.equal(wk.serverCard, 'https://mcp.example.com/.well-known/mcp/server-card.json');
 
@@ -116,7 +116,7 @@ test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return state
   const card = await cardRes.json();
   assert.equal(card.version, '1.0');
   assert.equal(card.protocolVersion, '2025-06-18');
-  assert.equal(card.serverInfo.version, '1.12.0');
+  assert.equal(card.serverInfo.version, '1.13.0');
   assert.equal(card.transport.type, 'streamable-http');
   assert.equal(card.transport.endpoint, 'https://mcp.example.com/mcp');
   assert.equal(card.tools.length, 16);

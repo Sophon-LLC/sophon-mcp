@@ -31,7 +31,7 @@ Use this skill whenever an AI agent needs to compare two versions of a `.docx`, 
    Call `diff_ooxml_documents` with `before_file_path` + `after_file_path` (stdio) or `before_base64` + `after_base64` (stdio/HTTP), plus optional `max_tokens` (100..16000, default 2000) and `include_hidden` (default `false`).
 2. **Via CLI (Node.js >=20, zero dependencies)**:
    ```bash
-   npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.10.1 sophon-ooxml-diff before.xlsx after.xlsx --max-tokens 2000
+   npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.13.0 sophon-ooxml-diff before.xlsx after.xlsx --max-tokens 2000
    ```
 3. **Via Python 3.9+ stdlib**:
    ```bash

@@ -12,14 +12,14 @@ Use this skill whenever an AI agent needs to understand **upstream drivers, down
 
 ```bash
 # Exit codes: 0 = valid lineage trace emitted; 2 = usage error, missing/corrupt/oversized (>10 MiB) file, hidden target blocked, or Zip-Slip/duplicate-ZIP archive
-npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.10.1 sophon-ooxml-trace model.xlsx
-npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.10.1 sophon-ooxml-trace model.xlsx --target "Summary!B5" --direction both --max-depth 4
-npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.10.1 sophon-ooxml-trace model.xlsx --target "TaxRate" --direction dependents
-npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.10.1 sophon-ooxml-trace contract.docx --target "Effective Date"
-npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.10.1 sophon-ooxml-trace deck.pptx --target "slide:2"
+npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.13.0 sophon-ooxml-trace model.xlsx
+npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.13.0 sophon-ooxml-trace model.xlsx --target "Summary!B5" --direction both --max-depth 4
+npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.13.0 sophon-ooxml-trace model.xlsx --target "TaxRate" --direction dependents
+npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.13.0 sophon-ooxml-trace contract.docx --target "Effective Date"
+npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.13.0 sophon-ooxml-trace deck.pptx --target "slide:2"
 ```
 
-For MCP hosts (Google Antigravity, Claude Desktop, Claude Code, ChatGPT, Cursor, Codex), call `trace_ooxml_lineage` (Official MCP Registry: `io.github.Sophon-LLC/sophon-mcp` v1.10.1; prompt: `trace-office-impact-and-lineage`).
+For MCP hosts (Google Antigravity, Claude Desktop, Claude Code, ChatGPT, Cursor, Codex), call `trace_ooxml_lineage` (Official MCP Registry: `io.github.Sophon-LLC/sophon-mcp` v1.13.0; prompt: `trace-office-impact-and-lineage`).
 
 ## What It Traces
 

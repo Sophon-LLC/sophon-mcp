@@ -405,7 +405,8 @@ def prepare_document_for_llm_bytes(
         "preserve_ocr_layer": p_ocr,
     }
 
-    extracted = extract_document_units_for_prepare(buf)
+    doc_cache: dict[str, Any] = {}
+    extracted = extract_document_units_for_prepare(buf, _cache=doc_cache)
     if not extracted.get("ok"):
         return _fail_closed_prepare(
             extracted["format"],
@@ -424,8 +425,8 @@ def prepare_document_for_llm_bytes(
     pdf_uninspected_streams = int(extracted.get("pdfUninspectedStreams") or 0)
     audit = extracted.get("audit") or {}
 
-    inj_res = scan_document_prompt_injection_bytes(buf, include_hidden=False, max_tokens=4000)
-    pii_res = scan_document_pii_bytes(buf, include_hidden=False, max_tokens=4000)
+    inj_res = scan_document_prompt_injection_bytes(buf, include_hidden=False, max_tokens=4000, _cache=doc_cache)
+    pii_res = scan_document_pii_bytes(buf, include_hidden=False, max_tokens=4000, _cache=doc_cache)
 
     active_exploits = _collect_active_exploits(fmt, audit)
     has_active_exploit = len(active_exploits) > 0

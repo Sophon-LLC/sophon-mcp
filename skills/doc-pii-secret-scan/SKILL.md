@@ -42,11 +42,11 @@ Call `scan_document_pii_and_secrets` with `file_path` (local stdio) or `document
 ### Via Zero-Install CLI (Node.js or Python stdlib)
 ```bash
 # Node.js CLI with OASIS SARIF 2.1.0 output
-npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.10.1 sophon-doc-pii-scan \
+npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.13.0 sophon-doc-pii-scan \
   ./board-pack.docx --fail-on high --sarif pii-audit.sarif
 
 # Fail on ANY hidden-layer PII/secret leak (even medium/low)
-npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.10.1 sophon-doc-pii-scan \
+npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.13.0 sophon-doc-pii-scan \
   ./financial-model.xlsx --fail-on hidden
 
 # Pure Python 3.9+ stdlib CLI

@@ -20,13 +20,16 @@ from typing import Any
 from .core import (
     INFO_KEYS,
     MAX_PDF_BYTES,
+    _ensure_valid_cache,
     _extract_content_spans_and_dark_rects,
     _extract_dark_annot_rects,
     _extract_key_string_values,
+    _get_pdf_streams_and_fonts,
     _inspect_pdf_streams,
     _overlaps,
     audit_pdf_bytes_stdlib,
 )
+from .pdf_cmap import is_safe_to_skip_binary_stream
 from .ooxml import MAX_OOXML_BYTES, OOXML_ENGINE_VERSION, audit_ooxml_bytes
 from .ooxml_context import (
     UNTRUSTED_NOTICE,
@@ -1982,24 +1985,49 @@ def _span_overlaps_grid(sp: tuple[str, float, float], grid: dict[Any, list[tuple
     return False
 
 
-def _extract_pdf_units(data: bytes, strip_invisible: bool) -> list[dict[str, Any]]:
-    latin1 = data.decode("latin-1")
-    decoded_parts, stripped_latin1, non_stream_latin1, _, _ = _inspect_pdf_streams(data, latin1)
+def _extract_pdf_units(
+    data: bytes, strip_invisible: bool, _cache: dict[str, Any] | None = None
+) -> list[dict[str, Any]]:
+    valid_cache = _ensure_valid_cache(_cache, data)
+    parsed_pdf = _get_pdf_streams_and_fonts(data, valid_cache)
+    latin1 = parsed_pdf["latin1"]
+    decoded_parts = parsed_pdf["decoded_parts"]
+    stream_entries = parsed_pdf["stream_entries"]
+    non_stream_latin1 = parsed_pdf["non_stream_latin1"]
+    font_ctx = parsed_pdf["font_ctx"]
+    global_fonts = font_ctx["global_fonts"]
+    stream_fonts_map = font_ctx["stream_fonts_by_obj_key"]
     corpora = [latin1, *decoded_parts]
-    stream_corpora = [stripped_latin1, *decoded_parts]
     annot_corpora = [non_stream_latin1, *decoded_parts]
     scan_state = {"hit_cap": False, "total_spans": 0, "total_rects": 0}
 
     per_stream: list[tuple[int, list[tuple[str, float, float]], list[tuple[float, float, float, float]]]] = []
     all_dark_rects: list[tuple[float, float, float, float]] = []
     all_annot_dark_rects: list[tuple[float, float, float, float]] = []
-    for ci, sc in enumerate(stream_corpora):
-        spans, rects = _extract_content_spans_and_dark_rects(sc, scan_state)
-        annot_rects = _extract_dark_annot_rects(annot_corpora[ci], scan_state)
-        all_dark_rects.extend(rects)
+
+    for ac in annot_corpora:
+        annot_rects = _extract_dark_annot_rects(ac, scan_state)
         all_dark_rects.extend(annot_rects)
         all_annot_dark_rects.extend(annot_rects)
-        per_stream.append((ci, spans, rects))
+
+    stream_out_idx = 0
+
+    def _scan_stream_pii(content: str, ft: dict[str, dict[str, Any]]) -> None:
+        nonlocal stream_out_idx
+        spans, rects = _extract_content_spans_and_dark_rects(content, scan_state, ft)
+        all_dark_rects.extend(rects)
+        if spans or rects:
+            per_stream.append((stream_out_idx, spans, rects))
+            stream_out_idx += 1
+
+    if "BT" in non_stream_latin1 or "re" in non_stream_latin1:
+        _scan_stream_pii(non_stream_latin1, global_fonts)
+    for entry in stream_entries:
+        if not entry or not entry.get("content") or is_safe_to_skip_binary_stream(entry, font_ctx):
+            continue
+        obj_k = entry.get("obj_key")
+        ft = (stream_fonts_map.get(obj_k) if obj_k else None) or global_fonts
+        _scan_stream_pii(entry["content"], ft)
 
     all_dark_grid = _build_rect_spatial_grid(all_dark_rects)
 
@@ -2180,6 +2208,7 @@ def scan_document_pii_bytes(
     max_tokens: int | None = None,
     strip_invisible_unicode: bool = True,
     include_hidden: bool = False,
+    _cache: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     max_tok = _clamp_max_tokens("L2", max_tokens)
     strip_inv = bool(strip_invisible_unicode)
@@ -2187,8 +2216,10 @@ def scan_document_pii_bytes(
 
     is_bytes = isinstance(data, (bytes, bytearray))
     raw_bytes = bytes(data) if is_bytes else b""
+    valid_cache = _ensure_valid_cache(_cache, raw_bytes) if is_bytes else None
+    _cache = valid_cache
     byte_len = len(raw_bytes)
-    etag = _sha256_hex(raw_bytes) if is_bytes else ""
+    etag = (valid_cache["etag"] if (valid_cache is not None and "etag" in valid_cache) else _sha256_hex(raw_bytes)) if is_bytes else ""
 
     invalid_base: dict[str, Any] = {
         "engine_version": PII_ENGINE_VERSION,
@@ -2220,7 +2251,7 @@ def scan_document_pii_bytes(
     if is_pdf:
         if byte_len > MAX_PDF_BYTES:
             return {**invalid_base, "format": "pdf", "error": f"PDF exceeds {MAX_PDF_BYTES} byte local audit limit."}
-        pdf_audit = audit_pdf_bytes_stdlib(raw_bytes)
+        pdf_audit = audit_pdf_bytes_stdlib(raw_bytes, _cache=_cache)
         if not pdf_audit.get("valid_pdf_header"):
             findings_list = pdf_audit.get("findings") or []
             return {**invalid_base, "format": "pdf", "error": findings_list[0] if findings_list else "Invalid PDF header."}
@@ -2232,11 +2263,13 @@ def scan_document_pii_bytes(
             "possible_overlay_redaction_risk": bool(sigs.get("possible_overlay_redaction_risk")),
             "uninspected_streams": int(sigs.get("uninspected_streams") or 0),
         }
-        units = _extract_pdf_units(raw_bytes, strip_inv)
+        units = _extract_pdf_units(raw_bytes, strip_inv, _cache)
     else:
         if byte_len > MAX_OOXML_BYTES:
             return {**invalid_base, "error": f"Document exceeds {MAX_OOXML_BYTES} byte local audit limit."}
-        ooxml_audit = audit_ooxml_bytes(raw_bytes)
+        ooxml_audit = _cache["ooxml_audit"] if (_cache is not None and "ooxml_audit" in _cache) else audit_ooxml_bytes(raw_bytes)
+        if _cache is not None and "ooxml_audit" not in _cache:
+            _cache["ooxml_audit"] = ooxml_audit
         if not ooxml_audit.get("valid_ooxml_package") or ooxml_audit.get("format") not in ("docx", "xlsx", "pptx"):
             findings_list = ooxml_audit.get("findings") or []
             reason = findings_list[0] if findings_list else "not a valid PDF or OOXML (.docx/.xlsx/.pptx) file."
@@ -2255,7 +2288,9 @@ def scan_document_pii_bytes(
                 "error": "Archive rejected (fail-closed): Zip-Slip path traversal or duplicate ZIP entry shadowing detected.",
             }
         fmt = ooxml_audit["format"]
-        part_map = _read_bounded_xml_parts(raw_bytes)
+        part_map = _cache["part_map"] if (_cache is not None and "part_map" in _cache) else _read_bounded_xml_parts(raw_bytes)
+        if _cache is not None and "part_map" not in _cache:
+            _cache["part_map"] = part_map
         if fmt == "docx":
             units = _extract_docx_units(part_map, strip_inv, inc_hid)
         elif fmt == "xlsx":

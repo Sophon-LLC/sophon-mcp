@@ -19,10 +19,18 @@ from typing import Any
 from .core import (
     INFO_KEYS,
     MAX_PDF_BYTES,
+    _ensure_valid_cache,
     _extract_dark_annot_rects,
+    _get_pdf_streams_and_fonts,
     _inspect_pdf_streams,
     _overlaps,
     audit_pdf_bytes_stdlib,
+)
+from .pdf_cmap import (
+    decode_pdf_bytes_with_font,
+    decode_pdf_name_token,
+    has_pdf_content_operators_linear,
+    is_safe_to_skip_binary_stream,
 )
 from .ooxml import (
     MAX_OOXML_BYTES,
@@ -3201,7 +3209,13 @@ def _decode_pdf_name(raw: str) -> str:
     return _RE_PDF_NAME_HEX.sub(lambda m: chr(int(m.group(1), 16)), raw)
 
 
-def _scan_pdf_lit(src: str, start: int, end: int, resync_state: dict[str, int] | None = None) -> tuple[str, int]:
+def _scan_pdf_lit(
+    src: str,
+    start: int,
+    end: int,
+    resync_state: dict[str, int] | None = None,
+    active_font: dict[str, Any] | None = None,
+) -> tuple[str, int]:
     cap = min(end, start + 65536)
     i = start + 1
     depth = 1
@@ -3261,6 +3275,10 @@ def _scan_pdf_lit(src: str, start: int, end: int, resync_state: dict[str, int] |
             resync_state["resyncs"] += 1
             return "", start + 1
         return "", cap
+    if active_font is not None and bts:
+        font_dec = decode_pdf_bytes_with_font(bytes(bts), active_font, False)
+        if font_dec is not None:
+            return font_dec, i
     return _decode_pdf_byte_array(bts), i
 
 
@@ -3268,16 +3286,20 @@ def _is_pdf_hex_digit(ch: str) -> bool:
     return ("0" <= ch <= "9") or ("a" <= ch <= "f") or ("A" <= ch <= "F")
 
 
-def _decode_pdf_hex(hex_raw: str) -> str:
+def _decode_pdf_hex(hex_raw: str, active_font: dict[str, Any] | None = None) -> str:
     clean = re.sub(r"[\x00 \t\n\r\f]+", "", hex_raw)
     if not clean or len(clean) > 32768 or not re.match(r"^[0-9a-fA-F]+$", clean):
         return ""
     padded = clean + "0" if len(clean) % 2 == 1 else clean
     bts = [int(padded[i : i + 2], 16) for i in range(0, len(padded), 2)]
+    if active_font is not None and bts:
+        font_dec = decode_pdf_bytes_with_font(bytes(bts), active_font, False)
+        if font_dec is not None:
+            return font_dec
     return _decode_pdf_byte_array(bts)
 
 
-def _scan_pdf_hex(src: str, start: int, end: int) -> tuple[bool, str, int]:
+def _scan_pdf_hex(src: str, start: int, end: int, active_font: dict[str, Any] | None = None) -> tuple[bool, str, int]:
     j = start + 1
     while j < end:
         c = src[j]
@@ -3286,7 +3308,7 @@ def _scan_pdf_hex(src: str, start: int, end: int) -> tuple[bool, str, int]:
         else:
             break
     if j < end and src[j] == ">":
-        return True, _decode_pdf_hex(src[start + 1 : j]), j + 1
+        return True, _decode_pdf_hex(src[start + 1 : j], active_font), j + 1
     return False, "", start + 1
 
 
@@ -3475,20 +3497,53 @@ _RE_REAL_IMG_STREAM = re.compile(r"<<[^<>]{0,2048}>>[ \t\r\n]{0,32}stream(?:\r\n
 _RE_SUBTYPE_IMG = re.compile(r"/Subtype\s*/Image(?![A-Za-z0-9_])")
 _RE_POS_WIDTH = re.compile(r"/Width\s+([1-9][0-9]*)")
 _RE_POS_HEIGHT = re.compile(r"/Height\s+([1-9][0-9]*)")
+_RE_PRECEDING_OBJ = re.compile(r"(\d+)\s+(\d+)\s+obj\s*$")
 
 
-def _has_real_pdf_image_stream(corpora: list[str]) -> bool:
+def _has_real_pdf_image_stream(
+    corpora: list[str],
+    stream_entries: list[dict[str, Any]] | None = None,
+    font_ctx: dict[str, Any] | None = None,
+) -> bool:
+    non_image_keys: set[str] = set((font_ctx or {}).get("content_stream_obj_keys") or set())
+    for entry in (stream_entries or []):
+        if not entry:
+            continue
+        d = entry.get("dict") or ""
+        if _RE_SUBTYPE_IMG.search(d) and _RE_POS_WIDTH.search(d) and _RE_POS_HEIGHT.search(d):
+            if is_safe_to_skip_binary_stream(entry, font_ctx):
+                return True
+            if entry.get("obj_key"):
+                non_image_keys.add(str(entry["obj_key"]))
     for src in corpora:
         if not src or "/Image" not in src:
             continue
         for m in _RE_REAL_IMG_STREAM.finditer(src):
             d = m.group(0)
-            if _RE_SUBTYPE_IMG.search(d) and _RE_POS_WIDTH.search(d) and _RE_POS_HEIGHT.search(d):
-                return True
+            if not (_RE_SUBTYPE_IMG.search(d) and _RE_POS_WIDTH.search(d) and _RE_POS_HEIGHT.search(d)):
+                continue
+            pre_slice = src[max(0, m.start() - 48) : m.start()]
+            obj_m = _RE_PRECEDING_OBJ.search(pre_slice)
+            if obj_m and f"{obj_m.group(1)} {obj_m.group(2)}" in non_image_keys:
+                continue
+            stream_start = m.end()
+            end_idx = src.find("endstream", stream_start)
+            stream_head = src[stream_start : (min(end_idx, stream_start + 131072) if end_idx != -1 else stream_start + 131072)]
+            if has_pdf_content_operators_linear(stream_head):
+                continue
+            return True
     return False
 
 
-def _has_real_pdf_image_object(corpora: list[str]) -> bool:
+def _has_real_pdf_image_object(
+    corpora: list[str],
+    stream_entries: list[dict[str, Any]] | None = None,
+    font_ctx: dict[str, Any] | None = None,
+) -> bool:
+    non_image_keys: set[str] = set((font_ctx or {}).get("content_stream_obj_keys") or set())
+    for entry in (stream_entries or []):
+        if entry and entry.get("obj_key") and entry.get("is_binary_asset") and not is_safe_to_skip_binary_stream(entry, font_ctx):
+            non_image_keys.add(str(entry["obj_key"]))
     resync_state = {"resyncs": 0}
     for src in corpora:
         if not src:
@@ -3497,6 +3552,9 @@ def _has_real_pdf_image_object(corpora: list[str]) -> bool:
         i = 0
         dict_depth = 0
         saw_subtype = False
+        current_obj_key = ""
+        prev_tok2 = ""
+        prev_tok1 = ""
         while i < n:
             ch = src[i]
             if ch == "%":
@@ -3526,12 +3584,30 @@ def _has_real_pdf_image_object(corpora: list[str]) -> bool:
                     i += 1
                 name = "/" + _decode_pdf_name(src[start + 1 : i])
                 if dict_depth > 0:
-                    if saw_subtype and name == "/Image":
+                    if saw_subtype and name == "/Image" and current_obj_key not in non_image_keys:
                         return True
                     saw_subtype = name == "/Subtype"
                 continue
             if _is_pdf_ws(ch):
                 i += 1
+                continue
+            if dict_depth == 0 and not _is_pdf_delim(ch):
+                t_start = i
+                while i < n and not _is_pdf_ws(src[i]) and not _is_pdf_delim(src[i]):
+                    i += 1
+                tok = src[t_start:i]
+                if tok == "obj" and prev_tok2.isdigit() and prev_tok1.isdigit():
+                    current_obj_key = f"{prev_tok2} {prev_tok1}"
+                    prev_tok2 = ""
+                    prev_tok1 = ""
+                elif tok == "endobj":
+                    current_obj_key = ""
+                    prev_tok2 = ""
+                    prev_tok1 = ""
+                else:
+                    prev_tok2 = prev_tok1
+                    prev_tok1 = tok
+                saw_subtype = False
                 continue
             saw_subtype = False
             i += 1
@@ -3542,7 +3618,8 @@ def _extract_pdf_concealment_spans(
     stream_content: str,
     annot_dark_rects: list[tuple[float, float, float, float]],
     lit_resync_state: dict[str, int] | None = None,
-) -> tuple[list[dict[str, Any]], bool]:
+    font_table: dict[str, dict[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], bool, list[tuple[float, float, float, float]]]:
     if lit_resync_state is None:
         lit_resync_state = {"resyncs": 0}
     raw_spans: list[dict[str, Any]] = []
@@ -3555,9 +3632,11 @@ def _extract_pdf_concealment_spans(
     stroke_lum = 0.0
     font_size = 12.0
     font_size_set = False
+    active_font: dict[str, Any] | None = None
     text_render_mode = 0
-    gs_stack: list[tuple[list[float], float, float, float, bool, int]] = []
+    gs_stack: list[tuple[list[float], float, float, float, bool, dict[str, Any] | None, int]] = []
     in_text = False
+    can_coalesce = False
     tm = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
     tlm = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
     tl = 0.0
@@ -3572,9 +3651,14 @@ def _extract_pdf_concealment_spans(
             op_stack.pop(0)
         op_stack.append(item)
 
+    def _has_tag(s: str) -> bool:
+        return any(0xE0000 <= ord(c) <= 0xE007F for c in s)
+
     def record_span(text: str) -> None:
-        if not text or len(raw_spans) >= 8000:
+        nonlocal can_coalesce
+        if not text:
             return
+        is_tag = _has_tag(text)
         px, py = _apply_mat(ctm, tm[4], tm[5])
         if not math.isfinite(px) or not math.isfinite(py):
             return
@@ -3583,6 +3667,25 @@ def _extract_pdf_concealment_spans(
         ctm_scale_x = math.hypot(ctm[0], ctm[1])
         ctm_scale_y = math.hypot(ctm[2], ctm[3])
         eff_font_pt = abs(font_size) * min(tm_scale_x, tm_scale_y) * min(ctm_scale_x, ctm_scale_y)
+        if can_coalesce and not is_tag and raw_spans:
+            prev = raw_spans[-1]
+            same_white_fill = (prev["fill_lum"] >= 0.95) == (fill_lum >= 0.95)
+            same_white_stroke = (prev["stroke_lum"] >= 0.95) == (stroke_lum >= 0.95)
+            same_micro_font = (0.0 <= prev["eff_pt"] <= 2.0) == (0.0 <= eff_font_pt <= 2.0)
+            if (
+                not _has_tag(prev["text"])
+                and len(prev["text"]) + len(text) <= 16384
+                and prev["mode"] == text_render_mode
+                and same_white_fill
+                and same_white_stroke
+                and same_micro_font
+                and prev["x"] == px
+                and prev["y"] == py
+            ):
+                prev["text"] += text
+                return
+        if len(raw_spans) >= 8000:
+            return
         raw_spans.append(
             {
                 "text": text,
@@ -3596,6 +3699,7 @@ def _extract_pdf_concealment_spans(
                 "font_size_set": font_size_set,
             }
         )
+        can_coalesce = not is_tag
 
     def nums(k: int) -> list[float] | None:
         if len(op_stack) < k:
@@ -3648,7 +3752,7 @@ def _extract_pdf_concealment_spans(
                 i += 1
             continue
         if ch == "(":
-            txt, i = _scan_pdf_lit(stream_content, i, n, lit_resync_state)
+            txt, i = _scan_pdf_lit(stream_content, i, n, lit_resync_state, active_font if (dict_depth == 0 and in_text) else None)
             if dict_depth == 0 and in_text:
                 push_op(("str", txt))
             continue
@@ -3664,7 +3768,7 @@ def _extract_pdf_concealment_spans(
             i += 2
             continue
         if ch == "<":
-            ok, txt, i = _scan_pdf_hex(stream_content, i, n)
+            ok, txt, i = _scan_pdf_hex(stream_content, i, n, active_font if (dict_depth == 0 and in_text) else None)
             if ok and dict_depth == 0 and in_text:
                 push_op(("str", txt))
             continue
@@ -3674,15 +3778,37 @@ def _extract_pdf_concealment_spans(
         if ch == "[":
             i += 1
             arr_parts: list[str] = []
+            arr_char_len = 0
             while i < n and stream_content[i] != "]":
                 c = stream_content[i]
                 if c == "(":
-                    txt, i = _scan_pdf_lit(stream_content, i, n, lit_resync_state)
-                    arr_parts.append(txt)
-                elif c == "<" and i + 1 < n and stream_content[i + 1] != "<":
-                    ok, txt, i = _scan_pdf_hex(stream_content, i, n)
-                    if ok:
+                    txt, i = _scan_pdf_lit(stream_content, i, n, lit_resync_state, active_font if in_text else None)
+                    if txt and arr_char_len < 16384:
                         arr_parts.append(txt)
+                        arr_char_len += len(txt)
+                elif c == "<" and i + 1 < n and stream_content[i + 1] != "<":
+                    ok, txt, i = _scan_pdf_hex(stream_content, i, n, active_font if in_text else None)
+                    if ok and txt and arr_char_len < 16384:
+                        arr_parts.append(txt)
+                        arr_char_len += len(txt)
+                elif c == "%":
+                    i += 1
+                    while i < n and stream_content[i] not in "\n\r":
+                        i += 1
+                elif in_text and (c in "-+." or ("0" <= c <= "9")):
+                    ns = i
+                    i += 1
+                    while i < n and not _is_pdf_ws(stream_content[i]) and not _is_pdf_delim(stream_content[i]):
+                        i += 1
+                    ntok = stream_content[ns:i]
+                    if len(ntok) <= 32 and _RE_PDF_NUM.match(ntok):
+                        try:
+                            nv = float(ntok)
+                            if math.isfinite(nv) and nv <= -180.0 and arr_parts and arr_char_len < 16384 and not arr_parts[-1][-1:].isspace():
+                                arr_parts.append(" ")
+                                arr_char_len += 1
+                        except ValueError:
+                            pass
                 else:
                     i += 1
             if i < n and stream_content[i] == "]":
@@ -3715,12 +3841,15 @@ def _extract_pdf_concealment_spans(
 
         op_seq += 1
         if tok == "q":
+            can_coalesce = False
             if len(gs_stack) < 32:
-                gs_stack.append((list(ctm), fill_lum, stroke_lum, font_size, font_size_set, text_render_mode))
+                gs_stack.append((list(ctm), fill_lum, stroke_lum, font_size, font_size_set, active_font, text_render_mode))
         elif tok == "Q":
+            can_coalesce = False
             if gs_stack:
-                ctm, fill_lum, stroke_lum, font_size, font_size_set, text_render_mode = gs_stack.pop()
+                ctm, fill_lum, stroke_lum, font_size, font_size_set, active_font, text_render_mode = gs_stack.pop()
         elif tok == "cm":
+            can_coalesce = False
             v = nums(6)
             if v:
                 ctm = _mul_mat(ctm, v)
@@ -3776,6 +3905,7 @@ def _extract_pdf_concealment_spans(
                 if max_x - min_x >= 4.0 and max_y - min_y >= 4.0:
                     pending_rects.append((min_x, min_y, max_x, max_y))
         elif tok in ("f", "F", "f*", "B", "B*", "b", "b*"):
+            can_coalesce = False
             if len(path_pts) >= 3 and len(pending_rects) < 64:
                 min_x = min(p[0] for p in path_pts)
                 max_x = max(p[0] for p in path_pts)
@@ -3796,15 +3926,21 @@ def _extract_pdf_concealment_spans(
             has_do = True
         elif tok == "BT":
             in_text = True
+            can_coalesce = False
             tm = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
             tlm = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
         elif tok == "ET":
             in_text = False
+            can_coalesce = False
         elif tok == "Tf":
             v = nums(1)
             if v:
                 font_size = abs(v[0])
                 font_size_set = True
+            if font_table is not None and len(op_stack) >= 2 and op_stack[-2][0] == "name":
+                raw_name = str(op_stack[-2][1])
+                norm_name = "/" + decode_pdf_name_token(raw_name[1:])
+                active_font = font_table.get(norm_name)
         elif tok == "Tr":
             v = nums(1)
             if v:
@@ -3814,6 +3950,7 @@ def _extract_pdf_concealment_spans(
             if v:
                 tm = list(v)
                 tlm = list(v)
+                can_coalesce = False
         elif tok in ("Td", "TD"):
             v = nums(2)
             if v:
@@ -3821,6 +3958,7 @@ def _extract_pdf_concealment_spans(
                     tl = -v[1]
                 tlm = _mul_mat(tlm, [1.0, 0.0, 0.0, 1.0, v[0], v[1]])
                 tm = list(tlm)
+                can_coalesce = False
         elif tok == "TL":
             v = nums(1)
             if v:
@@ -3828,10 +3966,12 @@ def _extract_pdf_concealment_spans(
         elif tok == "T*":
             tlm = _mul_mat(tlm, [1.0, 0.0, 0.0, 1.0, 0.0, -tl])
             tm = list(tlm)
+            can_coalesce = False
         elif tok in ("Tj", "'", '"'):
             if tok in ("'", '"'):
                 tlm = _mul_mat(tlm, [1.0, 0.0, 0.0, 1.0, 0.0, -tl])
                 tm = list(tlm)
+                can_coalesce = False
             if op_stack and op_stack[-1][0] == "str":
                 record_span(op_stack[-1][1])
         elif tok == "TJ":
@@ -3892,21 +4032,28 @@ def _extract_pdf_concealment_spans(
     return spans, has_do, dark_rects
 
 
-def _extract_pdf_units(buf: bytes) -> tuple[list[dict[str, Any]], bool, int, bool]:
+def _extract_pdf_units(
+    buf: bytes, _cache: dict[str, Any] | None = None
+) -> tuple[list[dict[str, Any]], bool, int, bool]:
+    valid_cache = _ensure_valid_cache(_cache, buf)
+    if valid_cache is not None and "pdf_inj_extracted" in valid_cache:
+        return valid_cache["pdf_inj_extracted"]
     units: list[dict[str, Any]] = []
-    latin1 = buf.decode("latin-1")
-    uncompressed_parts: list[str] = []
-    ordered_streams: list[str] = []
-    decoded_parts, _stripped_latin1, non_stream_latin1, _flate_cnt, _uninsp = _inspect_pdf_streams(
-        buf, latin1, uncompressed_out=uncompressed_parts, ordered_out=ordered_streams
-    )
+    parsed_pdf = _get_pdf_streams_and_fonts(buf, valid_cache)
+    latin1 = parsed_pdf["latin1"]
+    decoded_parts = parsed_pdf["decoded_parts"]
+    uncompressed_parts = parsed_pdf["uncompressed_parts"]
+    stream_entries = parsed_pdf["stream_entries"]
+    non_stream_latin1 = parsed_pdf["non_stream_latin1"]
+    font_ctx = parsed_pdf["font_ctx"]
+    global_fonts = font_ctx["global_fonts"]
+    stream_fonts_map = font_ctx["stream_fonts_by_obj_key"]
     corpora = [latin1, *decoded_parts]
-    content_streams = ordered_streams if ordered_streams else [*uncompressed_parts, *decoded_parts]
     annot_corpora = [non_stream_latin1, *decoded_parts]
     scan_state = {"hit_cap": False, "total_spans": 0, "total_rects": 0}
 
-    has_image = _has_real_pdf_image_object(annot_corpora)
-    has_real_image_stream = _has_real_pdf_image_stream([latin1, *decoded_parts])
+    has_image = _has_real_pdf_image_object(annot_corpora, stream_entries, font_ctx)
+    has_real_image_stream = _has_real_pdf_image_stream([latin1, *decoded_parts], stream_entries, font_ctx)
     all_annot_dark: list[tuple[float, float, float, float]] = []
     for ac in annot_corpora:
         all_annot_dark.extend(_extract_dark_annot_rects(ac, scan_state))
@@ -3914,13 +4061,17 @@ def _extract_pdf_units(buf: bytes) -> tuple[list[dict[str, Any]], bool, int, boo
     pdf_text_stream_count = 0
     stream_lit_resync = {"resyncs": 0}
     parsed_streams: list[tuple[int, list[dict[str, Any]], bool, list[tuple[float, float, float, float]]]] = []
-    for ci, st_text in enumerate(content_streams):
-        if not st_text:
+    stream_idx = 0
+    for entry in stream_entries:
+        if not entry or not entry.get("content") or is_safe_to_skip_binary_stream(entry, font_ctx):
             continue
-        spans, has_do, dark_rects = _extract_pdf_concealment_spans(st_text, all_annot_dark, stream_lit_resync)
+        obj_k = entry.get("obj_key")
+        ft = (stream_fonts_map.get(obj_k) if obj_k else None) or global_fonts
+        spans, has_do, dark_rects = _extract_pdf_concealment_spans(entry["content"], all_annot_dark, stream_lit_resync, ft)
         if spans:
             pdf_text_stream_count += 1
-        parsed_streams.append((ci, spans, has_do, dark_rects))
+        parsed_streams.append((stream_idx, spans, has_do, dark_rects))
+        stream_idx += 1
 
     for si, (_ci, spans, _has_do, _dr) in enumerate(parsed_streams):
         if not spans:
@@ -4069,7 +4220,10 @@ def _extract_pdf_units(buf: bytes) -> tuple[list[dict[str, Any]], bool, int, boo
                     }
                 )
 
-    return units, has_image, pdf_text_stream_count, has_real_image_stream
+    result = (units, has_image, pdf_text_stream_count, has_real_image_stream)
+    if valid_cache is not None:
+        valid_cache["pdf_inj_extracted"] = result
+    return result
 
 
 # ---------------- Budget & Top-Level Orchestrator ----------------
@@ -4156,12 +4310,15 @@ def scan_document_prompt_injection_bytes(
     *,
     max_tokens: int | None = None,
     include_hidden: bool = False,
+    _cache: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     buf = bytes(data or b"")
+    valid_cache = _ensure_valid_cache(_cache, buf)
+    _cache = valid_cache
     byte_len = len(buf)
     inc_hid = bool(include_hidden)
     mt = _clamp_max_tokens("L2", max_tokens)
-    etag = _sha256_hex(buf)
+    etag = valid_cache["etag"] if (valid_cache is not None and "etag" in valid_cache) else _sha256_hex(buf)
 
     if byte_len == 0:
         return _fail_closed("unknown", 0, etag, inc_hid, mt, "Empty buffer; fail-closed.")
@@ -4182,7 +4339,7 @@ def scan_document_prompt_injection_bytes(
         fmt = "pdf"
         if byte_len > MAX_PDF_BYTES:
             return _fail_closed("pdf", byte_len, etag, inc_hid, mt, f"PDF exceeds {MAX_PDF_BYTES} byte limit; fail-closed.")
-        pdf_audit = audit_pdf_bytes_stdlib(buf)
+        pdf_audit = audit_pdf_bytes_stdlib(buf, _cache=_cache)
         if not pdf_audit.get("valid_pdf_header"):
             return _fail_closed("pdf", byte_len, etag, inc_hid, mt, "Invalid PDF structure; fail-closed.")
         sigs = pdf_audit.get("signals") or {}
@@ -4203,7 +4360,7 @@ def scan_document_prompt_injection_bytes(
                 doc_sec,
             )
         pdf_uninspected_streams = doc_sec["uninspected_streams"]
-        units, pdf_has_image, pdf_text_stream_count, _has_img_stream = _extract_pdf_units(buf)
+        units, pdf_has_image, pdf_text_stream_count, _has_img_stream = _extract_pdf_units(buf, _cache)
     elif is_ole2:
         return _fail_closed(
             "encrypted_ooxml",
@@ -4216,7 +4373,9 @@ def scan_document_prompt_injection_bytes(
     elif is_zip:
         if byte_len > MAX_OOXML_BYTES:
             return _fail_closed("ooxml", byte_len, etag, inc_hid, mt, f"OOXML exceeds {MAX_OOXML_BYTES} byte limit; fail-closed.")
-        audit = audit_ooxml_bytes(buf)
+        audit = _cache["ooxml_audit"] if (_cache is not None and "ooxml_audit" in _cache) else audit_ooxml_bytes(buf)
+        if _cache is not None and "ooxml_audit" not in _cache:
+            _cache["ooxml_audit"] = audit
         fmt = audit.get("format") or "unknown"
         doc_sec = _build_security_summary(
             audit,
@@ -4239,15 +4398,22 @@ def scan_document_prompt_injection_bytes(
                 "Unsafe or malformed OOXML archive (Zip-Slip, duplicate entry shadowing, or ZIP cap exceeded); fail-closed.",
                 doc_sec,
             )
-        part_map = _read_bounded_xml_parts(buf)
-        if fmt == "docx":
-            units = _extract_docx_units(part_map, inc_hid)
-        elif fmt == "xlsx":
-            units = _extract_xlsx_units(part_map, inc_hid)
-        elif fmt == "pptx":
-            units = _extract_pptx_units(part_map, inc_hid)
+        part_map = _cache["part_map"] if (_cache is not None and "part_map" in _cache) else _read_bounded_xml_parts(buf)
+        if _cache is not None and "part_map" not in _cache:
+            _cache["part_map"] = part_map
+        if not inc_hid and _cache is not None and "ooxml_inj_units_hidden_false" in _cache:
+            units = _cache["ooxml_inj_units_hidden_false"]
         else:
-            return _fail_closed(fmt, byte_len, etag, inc_hid, mt, f"Unsupported OOXML format ({fmt}); fail-closed.", doc_sec)
+            if fmt == "docx":
+                units = _extract_docx_units(part_map, inc_hid)
+            elif fmt == "xlsx":
+                units = _extract_xlsx_units(part_map, inc_hid)
+            elif fmt == "pptx":
+                units = _extract_pptx_units(part_map, inc_hid)
+            else:
+                return _fail_closed(fmt, byte_len, etag, inc_hid, mt, f"Unsupported OOXML format ({fmt}); fail-closed.", doc_sec)
+            if not inc_hid and _cache is not None:
+                _cache["ooxml_inj_units_hidden_false"] = units
     else:
         return _fail_closed(
             "unknown",
@@ -4845,10 +5011,16 @@ def _defang_cred_url_preserve_placeholders(scheme: str, rest: str) -> str:
     return _defang_url_token(scheme, rest)
 
 
-def extract_document_units_for_prepare(data: bytes | bytearray) -> dict[str, Any]:
+def extract_document_units_for_prepare(
+    data: bytes | bytearray,
+    *,
+    _cache: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     buf = bytes(data or b"")
+    valid_cache = _ensure_valid_cache(_cache, buf)
+    _cache = valid_cache
     byte_len = len(buf)
-    etag = _sha256_hex(buf)
+    etag = valid_cache["etag"] if (valid_cache is not None and "etag" in valid_cache) else _sha256_hex(buf)
     if byte_len == 0:
         return {"ok": False, "format": "unknown", "bytes": 0, "etag": etag, "error": "Empty buffer; fail-closed.", "units": []}
 
@@ -4860,7 +5032,7 @@ def extract_document_units_for_prepare(data: bytes | bytearray) -> dict[str, Any
     if is_pdf:
         if byte_len > MAX_PDF_BYTES:
             return {"ok": False, "format": "pdf", "bytes": byte_len, "etag": etag, "error": f"PDF exceeds {MAX_PDF_BYTES} byte limit; fail-closed.", "units": []}
-        pdf_audit = audit_pdf_bytes_stdlib(buf)
+        pdf_audit = audit_pdf_bytes_stdlib(buf, _cache=_cache)
         if not pdf_audit.get("valid_pdf_header"):
             return {"ok": False, "format": "pdf", "bytes": byte_len, "etag": etag, "error": "Invalid PDF structure; fail-closed.", "units": [], "audit": pdf_audit}
         sigs = pdf_audit.get("signals") or {}
@@ -4874,7 +5046,7 @@ def extract_document_units_for_prepare(data: bytes | bytearray) -> dict[str, Any
                 "units": [],
                 "audit": pdf_audit,
             }
-        units, pdf_has_image, pdf_text_stream_count, pdf_has_real_img_stream = _extract_pdf_units(buf)
+        units, pdf_has_image, pdf_text_stream_count, pdf_has_real_img_stream = _extract_pdf_units(buf, _cache)
         return {
             "ok": True,
             "format": "pdf",
@@ -4899,7 +5071,9 @@ def extract_document_units_for_prepare(data: bytes | bytearray) -> dict[str, Any
     if is_zip:
         if byte_len > MAX_OOXML_BYTES:
             return {"ok": False, "format": "ooxml", "bytes": byte_len, "etag": etag, "error": f"OOXML exceeds {MAX_OOXML_BYTES} byte limit; fail-closed.", "units": []}
-        audit = audit_ooxml_bytes(buf)
+        audit = _cache["ooxml_audit"] if (_cache is not None and "ooxml_audit" in _cache) else audit_ooxml_bytes(buf)
+        if _cache is not None and "ooxml_audit" not in _cache:
+            _cache["ooxml_audit"] = audit
         fmt = audit.get("format") or "unknown"
         sigs = audit.get("signals") or {}
         if (
@@ -4917,7 +5091,9 @@ def extract_document_units_for_prepare(data: bytes | bytearray) -> dict[str, Any
                 "units": [],
                 "audit": audit,
             }
-        part_map = _read_bounded_xml_parts(buf)
+        part_map = _cache["part_map"] if (_cache is not None and "part_map" in _cache) else _read_bounded_xml_parts(buf)
+        if _cache is not None and "part_map" not in _cache:
+            _cache["part_map"] = part_map
         if fmt == "docx":
             units = _extract_docx_units(part_map, False)
         elif fmt == "xlsx":
@@ -4926,6 +5102,8 @@ def extract_document_units_for_prepare(data: bytes | bytearray) -> dict[str, Any
             units = _extract_pptx_units(part_map, False)
         else:
             return {"ok": False, "format": fmt, "bytes": byte_len, "etag": etag, "error": f"Unsupported OOXML format ({fmt}); fail-closed.", "units": [], "audit": audit}
+        if _cache is not None:
+            _cache["ooxml_inj_units_hidden_false"] = units
         return {
             "ok": True,
             "format": fmt,

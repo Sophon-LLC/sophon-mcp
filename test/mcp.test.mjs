@@ -19,7 +19,7 @@ const OOXML_CLI = path.resolve(__dirname, '../bin/audit-ooxml.mjs');
 test('initialize negotiates MCP protocolVersion and exposes 16 read-only tools, 4 resources (incl. SEP-1865 + OpenAI Apps SDK MCP App), and 11 prompts', () => {
   const initDefault = handleJsonRpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
   assert.equal(initDefault.result.serverInfo.name, 'sophon-mcp');
-  assert.equal(initDefault.result.serverInfo.version, '1.12.0');
+  assert.equal(initDefault.result.serverInfo.version, '1.13.0');
   assert.equal(initDefault.result.protocolVersion, '2025-06-18');
   assert.ok(initDefault.result.capabilities.resources);
   assert.ok(initDefault.result.capabilities.prompts);
@@ -79,7 +79,7 @@ test('initialize negotiates MCP protocolVersion and exposes 16 read-only tools, 
     params: { name: 'open_cue_office_inspector', arguments: {} },
   });
   assert.equal(openRes.result.structuredContent.view, 'cue_office_inspector_home');
-  assert.equal(openRes.result.structuredContent.version, '1.12.0');
+  assert.equal(openRes.result.structuredContent.version, '1.13.0');
 
   const resList = handleJsonRpc({ jsonrpc: '2.0', id: 201, method: 'resources/list' });
   assert.equal(resList.result.resources.length, 4);
@@ -615,7 +615,7 @@ test('Streamable HTTP transport serves /health, POST /mcp, and enforces P1-2 DNS
     assert.equal(badHostStatus, 403);
 
     const card = await fetch(`http://127.0.0.1:${port}/.well-known/mcp/server-card.json`).then((r) => r.json());
-    assert.equal(card.serverInfo.version, '1.12.0');
+    assert.equal(card.serverInfo.version, '1.13.0');
     assert.equal(card.transport.endpoint, `http://127.0.0.1:${port}/mcp`);
     assert.equal(card.tools.length, 16);
 

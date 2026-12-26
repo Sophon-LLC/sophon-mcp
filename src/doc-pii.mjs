@@ -60,11 +60,14 @@ import {
   MAX_PDF_BYTES,
   auditPdfBuffer,
   inspectPdfStreams,
+  getPdfStreamsAndFonts,
+  ensureValidCache,
   extractContentSpansAndDarkRects,
   extractDarkAnnotationRects,
   extractKeyStringValues,
   spanOverlapsRect,
 } from './pdf-audit.mjs';
+import { isSafeToSkipBinaryStream } from './pdf-cmap.mjs';
 
 export const PII_ENGINE_VERSION = OOXML_ENGINE_VERSION;
 
@@ -1981,26 +1984,44 @@ function spanOverlapsGrid(sp, grid) {
   return false;
 }
 
-function extractPdfUnits(buf, stripInvisible) {
-  const latin1 = buf.toString('latin1');
-  const { decodedParts, strippedLatin1, nonStreamLatin1 } = inspectPdfStreams(buf, latin1);
+function extractPdfUnits(buf, stripInvisible, cache = null) {
+  const validCache = ensureValidCache(cache, buf);
+  const { latin1, streams, fontCtx } = getPdfStreamsAndFonts(buf, validCache);
+  const { decodedParts, streamEntries, nonStreamLatin1 } = streams;
   const corpora = [latin1, ...decodedParts];
-  const streamCorpora = [strippedLatin1, ...decodedParts];
   const annotCorpora = [nonStreamLatin1, ...decodedParts];
   const scanState = { hitCap: false, totalSpans: 0, totalRects: 0 };
 
   const perStream = [];
   const allDarkRects = [];
   const allAnnotDarkRects = [];
-  for (let ci = 0; ci < streamCorpora.length; ci += 1) {
-    const { spans, rects } = extractContentSpansAndDarkRects(streamCorpora[ci], scanState);
-    const annotRects = extractDarkAnnotationRects(annotCorpora[ci], scanState);
-    for (const rc of rects) allDarkRects.push(rc);
+
+  for (let ai = 0; ai < annotCorpora.length; ai += 1) {
+    const annotRects = extractDarkAnnotationRects(annotCorpora[ai], scanState);
     for (const rc of annotRects) {
       allDarkRects.push(rc);
       allAnnotDarkRects.push(rc);
     }
-    perStream.push({ idx: ci, spans, streamRects: rects });
+  }
+
+  let streamOutIdx = 0;
+  const scanStreamPii = (content, fontTable) => {
+    const { spans, rects } = extractContentSpansAndDarkRects(content, scanState, fontTable);
+    for (const rc of rects) allDarkRects.push(rc);
+    if (spans.length > 0 || rects.length > 0) {
+      perStream.push({ idx: streamOutIdx, spans, streamRects: rects });
+      streamOutIdx += 1;
+    }
+  };
+
+  if (nonStreamLatin1.includes('BT') || nonStreamLatin1.includes('re')) {
+    scanStreamPii(nonStreamLatin1, fontCtx.globalFonts);
+  }
+  for (let ei = 0; ei < streamEntries.length; ei += 1) {
+    const entry = streamEntries[ei];
+    if (!entry || !entry.content || isSafeToSkipBinaryStream(entry, fontCtx)) continue;
+    const ft = (entry.objKey && fontCtx.streamFontsByObjKey.get(entry.objKey)) || fontCtx.globalFonts;
+    scanStreamPii(entry.content, ft);
   }
 
   const allDarkGrid = buildRectSpatialGrid(allDarkRects);
@@ -2222,8 +2243,9 @@ export function scanDocumentPiiBuffer(buf, options = {}) {
   const includeHidden = Boolean(safeOpts.include_hidden);
 
   const isBuf = Buffer.isBuffer(buf);
+  const cache = isBuf ? ensureValidCache(options && options._cache ? options._cache : null, buf) : null;
   const byteLen = isBuf ? buf.length : 0;
-  const etag = isBuf ? sha256Hex(buf) : '';
+  const etag = isBuf ? ((cache && cache.etag) || sha256Hex(buf)) : '';
 
   const invalidBase = {
     engine_version: PII_ENGINE_VERSION,
@@ -2257,7 +2279,7 @@ export function scanDocumentPiiBuffer(buf, options = {}) {
     if (byteLen > MAX_PDF_BYTES) {
       return { ...invalidBase, format: 'pdf', error: `PDF exceeds ${MAX_PDF_BYTES} byte local audit limit.` };
     }
-    const pdfAudit = auditPdfBuffer(buf, {});
+    const pdfAudit = auditPdfBuffer(buf, cache ? { _cache: cache } : {});
     if (!pdfAudit.valid_pdf_header) {
       return {
         ...invalidBase,
@@ -2272,12 +2294,12 @@ export function scanDocumentPiiBuffer(buf, options = {}) {
       possible_overlay_redaction_risk: Boolean(pdfAudit.signals && pdfAudit.signals.possible_overlay_redaction_risk),
       uninspected_streams: Number((pdfAudit.signals && pdfAudit.signals.uninspected_streams) || 0),
     };
-    units = extractPdfUnits(buf, stripInvisible);
+    units = extractPdfUnits(buf, stripInvisible, cache);
   } else {
     if (byteLen > MAX_OOXML_BYTES) {
       return { ...invalidBase, error: `Document exceeds ${MAX_OOXML_BYTES} byte local audit limit.` };
     }
-    const ooxmlAudit = auditOoxmlBuffer(buf, {});
+    const ooxmlAudit = auditOoxmlBuffer(buf, cache ? { _cache: cache } : {});
     if (!ooxmlAudit.valid_ooxml_package || !['docx', 'xlsx', 'pptx'].includes(ooxmlAudit.format)) {
       return {
         ...invalidBase,
@@ -2298,8 +2320,10 @@ export function scanDocumentPiiBuffer(buf, options = {}) {
       };
     }
     format = ooxmlAudit.format;
-    const pkg = parseZipPackage(buf);
-    const partMap = buildPartMap(pkg.xmlTexts);
+    const pkg = (cache && cache.zipPkg) || parseZipPackage(buf);
+    if (cache && !cache.zipPkg) cache.zipPkg = pkg;
+    const partMap = (cache && cache.partMap) || buildPartMap(pkg.xmlTexts);
+    if (cache && !cache.partMap) cache.partMap = partMap;
     if (format === 'docx') units = extractDocxUnits(partMap, stripInvisible, includeHidden);
     else if (format === 'xlsx') units = extractXlsxUnits(partMap, stripInvisible, includeHidden);
     else units = extractPptxUnits(partMap, stripInvisible, includeHidden);

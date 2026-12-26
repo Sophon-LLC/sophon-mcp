@@ -1,10 +1,18 @@
+import crypto from 'node:crypto';
 import zlib from 'node:zlib';
+import {
+  buildPdfFontContext,
+  decodePdfBytesWithFont,
+  decodePdfNameToken,
+  isPdfBinaryAssetStreamDict,
+  isSafeToSkipBinaryStream,
+} from './pdf-cmap.mjs';
 
 const INFO_KEYS = ['Author', 'Creator', 'Producer', 'Title', 'Subject', 'Keywords', 'CreationDate', 'ModDate'];
 const MAX_PDF_BYTES = 5 * 1024 * 1024; // 5 MiB safety cap
-const MAX_FLATE_STREAMS = 64;
+const MAX_FLATE_STREAMS = 512;
 const MAX_INFLATED_PER_STREAM = 2 * 1024 * 1024; // 2 MiB per-stream zip-bomb guard
-const MAX_TOTAL_INFLATED = 8 * 1024 * 1024; // 8 MiB aggregate cap
+const MAX_TOTAL_INFLATED = 16 * 1024 * 1024; // 16 MiB aggregate cap
 
 function isPdfWhitespace(ch) {
   return ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n' || ch === '\f' || ch === '\0';
@@ -188,8 +196,11 @@ function classifyStreamFilter(normDict) {
  */
 function inspectPdfStreams(buf, latin1) {
   const decodedParts = [];
+  const decodedEntries = [];
   const uncompressedParts = [];
   const orderedStreams = [];
+  const streamEntries = [];
+  const streamByObj = new Map();
   const filteredRanges = [];
   const allStreamRanges = [];
   let flateDecompressed = 0;
@@ -202,6 +213,9 @@ function inspectPdfStreams(buf, latin1) {
   let dictDepth = 0;
   let currentDictStart = -1;
   let lastDictStr = null;
+  let currentObjKey = null;
+  let tokPrev2 = '';
+  let tokPrev1 = '';
 
   while (i < n) {
     const ch = latin1[i];
@@ -246,7 +260,11 @@ function inspectPdfStreams(buf, latin1) {
           i = scanLimit;
         }
       }
-      if (dictDepth === 0) lastDictStr = null;
+      if (dictDepth === 0) {
+        lastDictStr = null;
+        tokPrev2 = '';
+        tokPrev1 = '';
+      }
       continue;
     }
 
@@ -255,6 +273,8 @@ function inspectPdfStreams(buf, latin1) {
       if (dictDepth === 0) {
         currentDictStart = i;
         lastDictStr = null;
+        tokPrev2 = '';
+        tokPrev1 = '';
       }
       dictDepth += 1;
       i += 2;
@@ -275,7 +295,11 @@ function inspectPdfStreams(buf, latin1) {
     // 5. Hex string `<...>` (not `<<`) — non-hex unclosed `<` never blinds downstream streams
     if (ch === '<') {
       i = skipHexStringIfValid(latin1, i, n);
-      if (dictDepth === 0) lastDictStr = null;
+      if (dictDepth === 0) {
+        lastDictStr = null;
+        tokPrev2 = '';
+        tokPrev1 = '';
+      }
       continue;
     }
 
@@ -299,6 +323,8 @@ function inspectPdfStreams(buf, latin1) {
       if (dataStart !== -1) {
         const dictStr = lastDictStr;
         lastDictStr = null;
+        tokPrev2 = '';
+        tokPrev1 = '';
 
         // Respect direct integer `/Length N` (ignoring indirect `N 0 R` refs) using a
         // bounded O(1) ISO 32000-1 whitespace probe so embedded `endstream` bytes don't
@@ -335,15 +361,39 @@ function inspectPdfStreams(buf, latin1) {
 
         if (normDict === null) {
           uninspectedStreams += 1;
+          if (endIdx > dataStart) {
+            const rawStreamStr = latin1.slice(dataStart, endIdx);
+            uncompressedParts.push(rawStreamStr);
+            orderedStreams.push(rawStreamStr);
+            const entry = {
+              objKey: currentObjKey,
+              dict: '',
+              content: rawStreamStr,
+              isFiltered: false,
+              isBinaryAsset: false,
+            };
+            streamEntries.push(entry);
+            if (currentObjKey) streamByObj.set(currentObjKey, entry);
+          }
           continue;
         }
 
+        const isBinaryAsset = isPdfBinaryAssetStreamDict(normDict);
         const filterInfo = classifyStreamFilter(normDict);
         if (!filterInfo.hasFilter) {
           if (endIdx > dataStart) {
             const rawStreamStr = latin1.slice(dataStart, endIdx);
             uncompressedParts.push(rawStreamStr);
             orderedStreams.push(rawStreamStr);
+            const entry = {
+              objKey: currentObjKey,
+              dict: normDict,
+              content: rawStreamStr,
+              isFiltered: false,
+              isBinaryAsset,
+            };
+            streamEntries.push(entry);
+            if (currentObjKey) streamByObj.set(currentObjKey, entry);
           }
           continue;
         }
@@ -379,14 +429,44 @@ function inspectPdfStreams(buf, latin1) {
           const decStr = inflated.toString('latin1');
           decodedParts.push(decStr);
           orderedStreams.push(decStr);
+          const entry = {
+            objKey: currentObjKey,
+            dict: normDict,
+            content: decStr,
+            isFiltered: true,
+            isBinaryAsset,
+          };
+          decodedEntries.push(entry);
+          streamEntries.push(entry);
+          if (currentObjKey) streamByObj.set(currentObjKey, entry);
         }
         continue;
       }
     }
 
-    // 7. Any other top-level token invalidates lastDictStr
+    // 7. Track top-level `N G obj` / `endobj` boundaries; any other top-level token invalidates lastDictStr
     if (dictDepth === 0) {
       lastDictStr = null;
+      if (!isPdfDelimiter(ch)) {
+        const tStart = i;
+        while (i < n && !isPdfDelimiter(latin1[i])) i += 1;
+        const tok = latin1.slice(tStart, i);
+        if (tok === 'obj' && /^\d+$/.test(tokPrev2) && /^\d+$/.test(tokPrev1)) {
+          currentObjKey = `${tokPrev2} ${tokPrev1}`;
+          tokPrev2 = '';
+          tokPrev1 = '';
+        } else if (tok === 'endobj') {
+          currentObjKey = null;
+          tokPrev2 = '';
+          tokPrev1 = '';
+        } else {
+          tokPrev2 = tokPrev1;
+          tokPrev1 = tok;
+        }
+        continue;
+      }
+      tokPrev2 = '';
+      tokPrev1 = '';
     }
     i += 1;
   }
@@ -407,7 +487,42 @@ function inspectPdfStreams(buf, latin1) {
   const strippedLatin1 = stripRanges(filteredRanges);
   const nonStreamLatin1 = stripRanges(allStreamRanges);
 
-  return { decodedParts, uncompressedParts, orderedStreams, strippedLatin1, nonStreamLatin1, flateDecompressed, uninspectedStreams };
+  return {
+    decodedParts,
+    decodedEntries,
+    uncompressedParts,
+    orderedStreams,
+    streamEntries,
+    streamByObj,
+    strippedLatin1,
+    nonStreamLatin1,
+    flateDecompressed,
+    uninspectedStreams,
+  };
+}
+
+export function ensureValidCache(cache, buf) {
+  if (!cache || typeof cache !== 'object' || !Buffer.isBuffer(buf)) return null;
+  const etag = crypto.createHash('sha256').update(buf).digest('hex');
+  if (cache._etag && cache._etag !== etag) {
+    for (const k of Object.keys(cache)) {
+      delete cache[k];
+    }
+  }
+  cache._etag = etag;
+  cache.etag = etag;
+  return cache;
+}
+
+function getPdfStreamsAndFonts(buf, cache = null) {
+  const validCache = ensureValidCache(cache, buf);
+  if (validCache && validCache.pdfParsed) return validCache.pdfParsed;
+  const latin1 = buf.toString('latin1');
+  const streams = inspectPdfStreams(buf, latin1);
+  const fontCtx = buildPdfFontContext(streams.nonStreamLatin1, streams.streamEntries, streams.streamByObj);
+  const parsed = { latin1, streams, fontCtx };
+  if (validCache) validCache.pdfParsed = parsed;
+  return parsed;
 }
 
 const MAX_SPANS_TOTAL = 25000;
@@ -476,7 +591,7 @@ function decodePdfByteBuffer(bytes, trimResult = true, stripTabsNewlines = false
   return trimResult ? decoded.trim() : decoded;
 }
 
-function decodeHexStringToken(rawHex, trimResult = true) {
+function decodeHexStringToken(rawHex, trimResult = true, activeFont = null) {
   let clean = '';
   for (let i = 0; i < rawHex.length; i += 1) {
     if (isHexChar(rawHex[i])) clean += rawHex[i];
@@ -485,6 +600,10 @@ function decodeHexStringToken(rawHex, trimResult = true) {
   if (clean.length <= 32768) {
     const padded = clean.length % 2 === 1 ? clean + '0' : clean;
     const bytes = Buffer.from(padded, 'hex');
+    if (activeFont) {
+      const fontDec = decodePdfBytesWithFont(bytes, activeFont, trimResult);
+      if (fontDec !== null) return fontDec;
+    }
     if (bytes.length >= 2 && ((bytes[0] === 0xfe && bytes[1] === 0xff) || (bytes[0] === 0xff && bytes[1] === 0xfe))) {
       const dec = decodePdfByteBuffer(bytes, trimResult, false);
       if (dec) return dec;
@@ -536,7 +655,7 @@ function decodeHexStringToken(rawHex, trimResult = true) {
   return '<hex>';
 }
 
-function scanPdfLiteralString(str, startIdx, endIdx, captureText, trimResult = true) {
+function scanPdfLiteralString(str, startIdx, endIdx, captureText, trimResult = true, activeFont = null) {
   let i = startIdx + 1; // skip '('
   let depth = 1;
   const bytes = captureText ? [] : null;
@@ -589,7 +708,12 @@ function scanPdfLiteralString(str, startIdx, endIdx, captureText, trimResult = t
     if (bytes && bytes.length < 8192) bytes.push(ch.charCodeAt(0) & 0xff);
     i += 1;
   }
-  const cleaned = bytes && bytes.length > 0 ? decodePdfByteBuffer(Buffer.from(bytes), trimResult, false) : '';
+  let cleaned = '';
+  if (bytes && bytes.length > 0) {
+    const rawBuf = Buffer.from(bytes);
+    const fontDec = activeFont ? decodePdfBytesWithFont(rawBuf, activeFont, trimResult) : null;
+    cleaned = fontDec !== null ? fontDec : decodePdfByteBuffer(rawBuf, trimResult, false);
+  }
   return { text: cleaned, next: i, closed: depth === 0 };
 }
 
@@ -636,7 +760,7 @@ function getAllTrailingNums(opStack) {
  * lexical `BT`/`ET` text state with full 6-element `Tm`/`Tlm`/`Td`/`TD`/`TL`/`T*` projected through CTM,
  * and O(1)-memory unlimited-vertex path bounding boxes (`re`, `m`/`l`/`c`/`v`/`y`/`h`) in shared page space.
  */
-function extractContentSpansAndDarkRects(streamContent, state) {
+function extractContentSpansAndDarkRects(streamContent, state, fontTable = null) {
   const spans = [];
   const rects = [];
   const n = streamContent.length;
@@ -644,8 +768,10 @@ function extractContentSpansAndDarkRects(streamContent, state) {
   let dictDepth = 0;
   let darkFill = true; // ISO 32000-1 §8.4.1 Table 52 default non-stroking color is DeviceGray 0.0 (black)
   let ctm = [1, 0, 0, 1, 0, 0];
+  let activeFont = null;
   const gsStack = [];
   let inText = false;
+  let canCoalesce = false;
   let tm = [1, 0, 0, 1, 0, 0];
   let tlm = [1, 0, 0, 1, 0, 0];
   let tl = 0;
@@ -661,8 +787,10 @@ function extractContentSpansAndDarkRects(streamContent, state) {
   const resetStreamState = () => {
     darkFill = true;
     ctm = [1, 0, 0, 1, 0, 0];
+    activeFont = null;
     gsStack.length = 0;
     inText = false;
+    canCoalesce = false;
     tm = [1, 0, 0, 1, 0, 0];
     tlm = [1, 0, 0, 1, 0, 0];
     tl = 0;
@@ -671,8 +799,25 @@ function extractContentSpansAndDarkRects(streamContent, state) {
     currentBbox = null;
   };
 
+  const hasUnicodeTagSurrogate = (s) => /[\udb40][\udc00-\udc7f]/.test(s);
+
   const emitTextSpan = (text) => {
     if (!text) return;
+    const isTagSpan = hasUnicodeTagSurrogate(text);
+    if (
+      canCoalesce &&
+      !isTagSpan &&
+      spans.length > 0 &&
+      text !== '<hex>' &&
+      spans[spans.length - 1].text !== '<hex>' &&
+      !hasUnicodeTagSurrogate(spans[spans.length - 1].text)
+    ) {
+      const prev = spans[spans.length - 1];
+      if (prev.text.length + text.length <= 16384) {
+        prev.text += text;
+        return;
+      }
+    }
     const [px, py] = applyCtm(ctm, tm[4], tm[5]);
     if (!Number.isFinite(px) || !Number.isFinite(py)) return;
     if (state.totalSpans >= MAX_SPANS_TOTAL) {
@@ -681,6 +826,7 @@ function extractContentSpansAndDarkRects(streamContent, state) {
     }
     state.totalSpans += 1;
     spans.push({ text, x: px, y: py });
+    canCoalesce = !isTagSpan && text !== '<hex>';
   };
 
   while (i < n) {
@@ -695,7 +841,7 @@ function extractContentSpansAndDarkRects(streamContent, state) {
       continue;
     }
     if (ch === '(') {
-      const res = scanPdfLiteralString(streamContent, i, n, dictDepth === 0 && inText);
+      const res = scanPdfLiteralString(streamContent, i, n, dictDepth === 0 && inText, false, activeFont);
       if (dictDepth === 0) {
         if (inText) pushOp({ type: 'str', text: res.text });
         else opStack.length = 0;
@@ -722,7 +868,7 @@ function extractContentSpansAndDarkRects(streamContent, state) {
         break;
       }
       if (dictDepth === 0) {
-        if (inText) pushOp({ type: 'hex', text: decodeHexStringToken(streamContent.slice(i + 1, close)) });
+        if (inText) pushOp({ type: 'hex', text: decodeHexStringToken(streamContent.slice(i + 1, close), false, activeFont) });
         else opStack.length = 0;
       }
       i = close + 1;
@@ -741,7 +887,7 @@ function extractContentSpansAndDarkRects(streamContent, state) {
         while (i < n && arrDepth > 0) {
           const ac = streamContent[i];
           if (ac === '(') {
-            const res = scanPdfLiteralString(streamContent, i, n, true, false);
+            const res = scanPdfLiteralString(streamContent, i, n, true, false, activeFont);
             if (res.text && parts.length < 16384) parts += res.text;
             i = res.next;
           } else if (
@@ -755,7 +901,7 @@ function extractContentSpansAndDarkRects(streamContent, state) {
               i = n;
               break;
             }
-            const dec = decodeHexStringToken(streamContent.slice(i + 1, close), false);
+            const dec = decodeHexStringToken(streamContent.slice(i + 1, close), false, activeFont);
             if (dec === '<hex>') {
               sawOpaqueHex = true;
             } else if (dec && parts.length < 16384) {
@@ -771,11 +917,22 @@ function extractContentSpansAndDarkRects(streamContent, state) {
           } else if (ac === ']') {
             arrDepth -= 1;
             i += 1;
+          } else if (ac === '-' || ac === '+' || (ac >= '0' && ac <= '9') || ac === '.') {
+            const ns = i;
+            i += 1;
+            while (i < n && !isPdfDelimiter(streamContent[i])) i += 1;
+            const nTok = streamContent.slice(ns, i);
+            if (nTok.length <= 32 && NUM_TOKEN_RE.test(nTok)) {
+              const nv = Number(nTok);
+              if (Number.isFinite(nv) && nv <= -180 && parts.length > 0 && parts.length < 16384 && !/\s$/.test(parts)) {
+                parts += ' ';
+              }
+            }
           } else {
             i += 1;
           }
         }
-        pushOp({ type: 'arr', text: parts.trim() || (sawOpaqueHex ? '<hex>' : '') });
+        pushOp({ type: 'arr', text: parts || (sawOpaqueHex ? '<hex>' : '') });
       } else {
         let arrDepth = 1;
         while (i < n && arrDepth > 0) {
@@ -836,17 +993,20 @@ function extractContentSpansAndDarkRects(streamContent, state) {
       resetStreamState();
     } else if (tok === 'BT') {
       inText = true;
+      canCoalesce = false;
       tm = [1, 0, 0, 1, 0, 0];
       tlm = [1, 0, 0, 1, 0, 0];
       opStack.length = 0;
     } else if (tok === 'ET') {
       inText = false;
+      canCoalesce = false;
       opStack.length = 0;
     } else if (inText && tok === 'Tm') {
       const vals = getTrailingNums(opStack, 6);
       if (vals) {
         tm = vals;
         tlm = vals.slice();
+        canCoalesce = false;
       }
       opStack.length = 0;
     } else if (inText && (tok === 'Td' || tok === 'TD')) {
@@ -855,6 +1015,7 @@ function extractContentSpansAndDarkRects(streamContent, state) {
         if (tok === 'TD') tl = -vals[1];
         tlm = concatCtm([1, 0, 0, 1, vals[0], vals[1]], tlm);
         tm = tlm.slice();
+        canCoalesce = false;
       }
       opStack.length = 0;
     } else if (tok === 'TL') {
@@ -864,6 +1025,7 @@ function extractContentSpansAndDarkRects(streamContent, state) {
     } else if (inText && tok === 'T*') {
       tlm = concatCtm([1, 0, 0, 1, 0, -tl], tlm);
       tm = tlm.slice();
+      canCoalesce = false;
       opStack.length = 0;
     } else if (inText && tok === 'Tj') {
       const top = opStack[opStack.length - 1];
@@ -874,6 +1036,7 @@ function extractContentSpansAndDarkRects(streamContent, state) {
     } else if (inText && (tok === "'" || tok === '"')) {
       tlm = concatCtm([1, 0, 0, 1, 0, -tl], tlm);
       tm = tlm.slice();
+      canCoalesce = false;
       const top = opStack[opStack.length - 1];
       if (top && (top.type === 'str' || top.type === 'hex') && top.text) {
         emitTextSpan(top.text);
@@ -885,22 +1048,35 @@ function extractContentSpansAndDarkRects(streamContent, state) {
         emitTextSpan(top.text);
       }
       opStack.length = 0;
+    } else if (tok === 'Tf') {
+      if (fontTable && opStack.length >= 2) {
+        const fNameItem = opStack[opStack.length - 2];
+        if (fNameItem && fNameItem.type === 'name') {
+          const normName = '/' + decodePdfNameToken(fNameItem.val.slice(1));
+          activeFont = fontTable.get(normName) || null;
+        }
+      }
+      opStack.length = 0;
     } else if (tok === 'q') {
+      canCoalesce = false;
       if (gsStack.length < 64) {
-        gsStack.push({ darkFill, ctm: ctm.slice(), tl });
+        gsStack.push({ darkFill, ctm: ctm.slice(), tl, activeFont });
       } else {
         state.hitCap = true;
       }
       opStack.length = 0;
     } else if (tok === 'Q') {
+      canCoalesce = false;
       if (gsStack.length > 0) {
         const prev = gsStack.pop();
         darkFill = prev.darkFill;
         ctm = prev.ctm;
         tl = prev.tl;
+        activeFont = prev.activeFont;
       }
       opStack.length = 0;
     } else if (tok === 'cm') {
+      canCoalesce = false;
       const vals = getTrailingNums(opStack, 6);
       if (vals) ctm = concatCtm(vals, ctm);
       opStack.length = 0;
@@ -1028,6 +1204,7 @@ function extractContentSpansAndDarkRects(streamContent, state) {
       currentBbox = null;
       opStack.length = 0;
     } else if (tok === 'f' || tok === 'F' || tok === 'f*' || tok === 'B' || tok === 'B*' || tok === 'b' || tok === 'b*') {
+      canCoalesce = false;
       if (darkFill && pendingPaths.length > 0) {
         for (const box of pendingPaths) {
           if (box.count < 3 || box.x2 - box.x1 < 4 || box.y2 - box.y1 < 4) continue;
@@ -1051,7 +1228,12 @@ function extractContentSpansAndDarkRects(streamContent, state) {
       opStack.length = 0;
     }
   }
-  return { spans, rects };
+  const finalSpans = [];
+  for (let si = 0; si < spans.length; si += 1) {
+    const trimmed = spans[si].text.trim();
+    if (trimmed) finalSpans.push({ text: trimmed, x: spans[si].x, y: spans[si].y });
+  }
+  return { spans: finalSpans, rects };
 }
 
 function polygonMinThickness(pts) {
@@ -1429,28 +1611,35 @@ export function auditPdfBuffer(buf, opts = {}) {
   if (buf.length > MAX_PDF_BYTES) {
     throw new Error(`PDF exceeds ${MAX_PDF_BYTES} byte local audit limit.`);
   }
+  const hasCanary = Boolean(opts && typeof opts.canary === 'string' && opts.canary.trim().length > 0);
+  const validCache = ensureValidCache(opts && opts._cache ? opts._cache : null, buf);
+  if (!hasCanary && validCache && validCache.pdfAudit) {
+    return validCache.pdfAudit;
+  }
 
-  const latin1 = buf.toString('latin1');
+  const parsedPdf = getPdfStreamsAndFonts(buf, validCache);
+  const { latin1, streams, fontCtx } = parsedPdf;
   const headerMatch = latin1.slice(0, 1024).match(/%PDF-(\d+\.\d+)/);
   if (!headerMatch) {
-    return {
+    const inv = {
       valid_pdf_header: false,
       bytes: buf.length,
       risk_level: 'invalid',
       findings: ['Missing %PDF-x.y header within first 1024 bytes.'],
       remediation: ['Verify the input is a valid PDF file before auditing.'],
     };
+    if (!hasCanary && validCache) validCache.pdfAudit = inv;
+    return inv;
   }
 
   const pdfVersion = headerMatch[1];
   const eofCount = (latin1.match(/%%EOF/g) || []).length;
   const hasIncrementalUpdates = eofCount > 1;
 
-  const { decodedParts, strippedLatin1, nonStreamLatin1, flateDecompressed, uninspectedStreams: rawUninspected } = inspectPdfStreams(buf, latin1);
+  const { decodedParts, streamEntries, nonStreamLatin1, flateDecompressed, uninspectedStreams: rawUninspected } = streams;
   const isEncrypted = /\/Encrypt\b/.test(latin1) || /\/Encrypt\b/.test(normalizePdfDictNames(nonStreamLatin1));
   let uninspectedStreams = rawUninspected;
   const corpora = [latin1, ...decodedParts];
-  const streamCorpora = [strippedLatin1, ...decodedParts];
   const annotCorpora = [nonStreamLatin1, ...decodedParts];
   const scanState = { hitCap: false, totalSpans: 0, totalRects: 0 };
 
@@ -1507,26 +1696,45 @@ export function auditPdfBuffer(buf, opts = {}) {
     }
   }
 
-  // Geometric overlap check: detect live text spans (literal and hex-encoded strings)
+  // Geometric overlap check: detect live text spans (literal, hex, and /ToUnicode CMap-decoded strings)
   // positioned underneath dark filled rectangles (grayscale 0 g, RGB 0 0 0 rg, CMYK 0 0 0 1 k,
   // ignoring <4pt table rules) or dark /Square|/Redact PDF annotations across raw & decompressed streams.
   const allSpans = [];
   const allDarkRects = [];
+  const decodedStreamTexts = [];
   let possibleOverlayRedactionRisk = false;
-  for (let ci = 0; ci < streamCorpora.length; ci += 1) {
-    const { spans, rects } = extractContentSpansAndDarkRects(streamCorpora[ci], scanState);
-    const annotRects = extractDarkAnnotationRects(annotCorpora[ci], scanState);
-    for (const sp of spans) allSpans.push(sp);
-    for (const rc of rects) allDarkRects.push(rc);
+
+  for (let ai = 0; ai < annotCorpora.length; ai += 1) {
+    const annotRects = extractDarkAnnotationRects(annotCorpora[ai], scanState);
     for (const rc of annotRects) allDarkRects.push(rc);
-    if (!possibleOverlayRedactionRisk && spans.length > 0 && (rects.length > 0 || annotRects.length > 0)) {
-      possibleOverlayRedactionRisk = hasAnySpanRectOverlap(spans, [...rects, ...annotRects], scanState);
+  }
+
+  const scanOneStream = (content, fontTable) => {
+    const { spans, rects } = extractContentSpansAndDarkRects(content, scanState, fontTable);
+    for (const sp of spans) allSpans.push(sp);
+    if (hasCanary && spans.length > 0) {
+      decodedStreamTexts.push(spans.map((s) => s.text).join(' '));
+      decodedStreamTexts.push(spans.map((s) => s.text).join(''));
     }
+    for (const rc of rects) allDarkRects.push(rc);
+    if (!possibleOverlayRedactionRisk && spans.length > 0 && rects.length > 0) {
+      possibleOverlayRedactionRisk = hasAnySpanRectOverlap(spans, rects, scanState);
+    }
+  };
+
+  if (nonStreamLatin1.includes('BT') || nonStreamLatin1.includes('re')) {
+    scanOneStream(nonStreamLatin1, fontCtx.globalFonts);
+  }
+  for (let ei = 0; ei < streamEntries.length; ei += 1) {
+    const entry = streamEntries[ei];
+    if (!entry || !entry.content || isSafeToSkipBinaryStream(entry, fontCtx)) continue;
+    const ft = (entry.objKey && fontCtx.streamFontsByObjKey.get(entry.objKey)) || fontCtx.globalFonts;
+    scanOneStream(entry.content, ft);
   }
   if (!possibleOverlayRedactionRisk && allSpans.length > 0 && allDarkRects.length > 0) {
     possibleOverlayRedactionRisk = hasAnySpanRectOverlap(allSpans, allDarkRects, scanState);
   }
-  if (scanState.hitCap) {
+  if (scanState.hitCap || fontCtx.hitCap) {
     uninspectedStreams += 1;
   }
 
@@ -1535,8 +1743,11 @@ export function auditPdfBuffer(buf, opts = {}) {
   const annotationContentsCount = annotContents.length;
 
   let canaryFound = null;
-  if (opts.canary && typeof opts.canary === 'string' && opts.canary.trim().length > 0) {
-    canaryFound = corpora.some((txt) => txt.includes(opts.canary));
+  if (hasCanary) {
+    canaryFound =
+      corpora.some((txt) => txt.includes(opts.canary)) ||
+      allSpans.some((sp) => sp.text && sp.text.includes(opts.canary)) ||
+      decodedStreamTexts.some((txt) => txt.includes(opts.canary));
   }
 
   const findings = [];
@@ -1591,9 +1802,9 @@ export function auditPdfBuffer(buf, opts = {}) {
   }
 
   const scopeNote =
-    'Static audit inspects raw PDF bytes and single-stage /FlateDecode streams (including PDF 1.5+ compressed /ObjStm literal and hex UTF-16BE metadata/annotations) via built-in node:zlib, checking geometric overlap between literal or hex-encoded text spans (global cap 25,000) and dark rectangles/annotations (grayscale, RGB, CMYK; ignoring <4pt rules; global cap 10,000; 2D spatial index with bounded comparison budget). Exceeding static caps, encrypted streams, non-FlateDecode/multi-filter streams, and rasterized image text are flagged as uninspected rather than silently passed clean.';
+    'Static audit inspects raw PDF bytes and single-stage /FlateDecode streams (including PDF 1.5+ compressed /ObjStm objects and ISO 32000-1 /ToUnicode CMap + standard /Encoding font decoding) via built-in node:zlib, checking geometric overlap between literal, hex, or CMap-decoded text spans (global cap 25,000) and dark rectangles/annotations (grayscale, RGB, CMYK; ignoring <4pt rules; global cap 10,000; 2D spatial index with bounded comparison budget). Exceeding static caps, encrypted streams, non-FlateDecode/multi-filter streams, and rasterized image text are flagged as uninspected rather than silently passed clean.';
 
-  return {
+  const report = {
     valid_pdf_header: true,
     pdf_version: pdfVersion,
     bytes: buf.length,
@@ -1605,6 +1816,7 @@ export function auditPdfBuffer(buf, opts = {}) {
       is_encrypted: isEncrypted,
       flate_streams_decompressed: flateDecompressed,
       uninspected_streams: uninspectedStreams,
+      cmap_fonts_decoded: fontCtx.cmapFontsCount,
       info_metadata: infoMetadata,
       has_xmp_metadata: hasXmpMetadata,
       has_acroform: hasAcroForm,
@@ -1627,12 +1839,15 @@ export function auditPdfBuffer(buf, opts = {}) {
           'Interactive zero-upload browser checker: https://cueoffice.ai/tools/pdf-redaction-checker',
         ],
   };
+  if (!hasCanary && validCache) validCache.pdfAudit = report;
+  return report;
 }
 
 export {
   INFO_KEYS,
   MAX_PDF_BYTES,
   inspectPdfStreams,
+  getPdfStreamsAndFonts,
   normalizePdfDictNames,
   skipHexStringIfValid,
   extractContentSpansAndDarkRects,

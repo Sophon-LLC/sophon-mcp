@@ -101,7 +101,7 @@ print(json.dumps(res))
 }
 
 test('v1.12.0 redline engine metadata and clean DOCX/XLSX/PPTX/PDF sign-off readiness (1:1 JS vs Python)', () => {
-  assert.equal(REDLINE_ENGINE_VERSION, '1.10.0');
+  assert.equal(REDLINE_ENGINE_VERSION, '1.11.0');
   assert.equal(SARIF_REDLINE_RULES.length, 6);
 
   const cleanDocx = makeZip([

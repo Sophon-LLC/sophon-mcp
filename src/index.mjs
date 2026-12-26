@@ -1,7 +1,18 @@
 #!/usr/bin/env node
 import http from 'node:http';
 import readline from 'node:readline';
-import { handleJsonRpcPayload, PROTOCOL_VERSION, PROMPTS, RESOURCES, SERVER_INFO, SUPPORTED_PROTOCOL_VERSIONS, TOOLS } from './server.mjs';
+import {
+  handleJsonRpcPayload,
+  PROTOCOL_VERSION,
+  PROMPTS,
+  RESOURCES,
+  SERVER_INFO,
+  SUPPORTED_PROTOCOL_VERSIONS,
+  TOOLS,
+  TOOLSET_SUMMARY,
+  resolveToolset,
+  resolveToolsetFromSearchParams,
+} from './server.mjs';
 import { INSPECTOR_APP_MIME, INSPECTOR_APP_URI } from './ui/inspector-app-html.mjs';
 
 const args = process.argv.slice(2);
@@ -9,6 +20,37 @@ const useHttp = args.includes('--http');
 const portIdx = args.indexOf('--port');
 const port = portIdx !== -1 && args[portIdx + 1] ? Number(args[portIdx + 1]) : Number(process.env.PORT || 3333);
 const host = process.env.HOST || '127.0.0.1';
+
+let cliToolsetSpecified = false;
+let cliToolsetRaw = '';
+for (let ai = 0; ai < args.length; ai += 1) {
+  if (args[ai] === '--toolset') {
+    cliToolsetSpecified = true;
+    const nextArg = args[ai + 1];
+    if (nextArg === undefined || nextArg.startsWith('--')) {
+      process.stderr.write('sophon-mcp: Missing value for --toolset. Supported toolsets: full, core, security.\n');
+      process.exit(2);
+    }
+    cliToolsetRaw = nextArg;
+    ai += 1;
+  } else if (args[ai].startsWith('--toolset=')) {
+    cliToolsetSpecified = true;
+    cliToolsetRaw = args[ai].slice('--toolset='.length);
+  }
+}
+if (cliToolsetSpecified && String(cliToolsetRaw).trim() === '') {
+  process.stderr.write('sophon-mcp: Invalid empty value for --toolset. Supported toolsets: full, core, security.\n');
+  process.exit(2);
+}
+const defaultToolsetRes = resolveToolset(
+  cliToolsetSpecified ? cliToolsetRaw : (process.env.SOPHON_MCP_TOOLSET || ''),
+  'full',
+);
+if (!defaultToolsetRes.ok) {
+  process.stderr.write(`sophon-mcp: ${defaultToolsetRes.error}\n`);
+  process.exit(2);
+}
+const defaultToolset = defaultToolsetRes.toolset;
 const MAX_BODY = 10 * 1024 * 1024;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
@@ -76,7 +118,6 @@ function formatBoundOrigin(boundHost, boundPort) {
 
 if (useHttp) {
   const server = http.createServer((req, res) => {
-    const urlPath = (req.url || '/').split('?')[0];
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
 
@@ -101,6 +142,24 @@ if (useHttp) {
       res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id, Mcp-Protocol-Version');
     }
 
+    const rawUrl = typeof req.url === 'string' && req.url.length > 0 ? req.url : '/';
+    const rawPathPart = rawUrl.split('?', 1)[0];
+    if (!rawUrl.startsWith('/') || rawUrl.startsWith('//') || /[\x00-\x1f\x7f\\]/.test(rawPathPart)) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Bad Request: invalid request URL.' }));
+      return;
+    }
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(rawUrl, 'http://127.0.0.1');
+    } catch {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Bad Request: malformed request URL.' }));
+      return;
+    }
+    const urlPath = parsedUrl.pathname;
+    const reqToolsetRes = resolveToolsetFromSearchParams(parsedUrl.searchParams, defaultToolset);
+
     if (req.method === 'OPTIONS') {
       res.writeHead(204);
       res.end();
@@ -108,19 +167,34 @@ if (useHttp) {
     }
 
     if (req.method === 'HEAD' && urlPath === '/health') {
+      if (!reqToolsetRes.ok) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end();
+        return;
+      }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end();
       return;
     }
 
     if (req.method === 'GET' && urlPath === '/health') {
+      if (!reqToolsetRes.ok) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: reqToolsetRes.error }));
+        return;
+      }
+      const origin = formatBoundOrigin(host, port);
+      const endpointSuffix = reqToolsetRes.toolset === 'full' ? '' : `?toolset=${reqToolsetRes.toolset}`;
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(
         JSON.stringify({
           status: 'ok',
           protocolVersion: PROTOCOL_VERSION,
           server: SERVER_INFO,
-          tools: TOOLS.map((t) => t.name),
+          mcpEndpoint: `${origin}/mcp${endpointSuffix}`,
+          toolset: reqToolsetRes.toolset,
+          toolsets: TOOLSET_SUMMARY,
+          tools: reqToolsetRes.tools.map((t) => t.name),
           resources: RESOURCES.map((r) => r.uri),
           prompts: PROMPTS.map((p) => p.name),
         })
@@ -129,7 +203,13 @@ if (useHttp) {
     }
 
     if (req.method === 'GET' && urlPath === '/.well-known/mcp/server-card.json') {
+      if (!reqToolsetRes.ok) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: reqToolsetRes.error }));
+        return;
+      }
       const origin = formatBoundOrigin(host, port);
+      const endpointSuffix = reqToolsetRes.toolset === 'full' ? '' : `?toolset=${reqToolsetRes.toolset}`;
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(
         JSON.stringify({
@@ -142,16 +222,18 @@ if (useHttp) {
             title: 'Sophon MCP',
             version: SERVER_INFO.version,
             description:
-              'Zero-dependency MIT MCP server for offline Document Redline/Comment Auditing (audit_document_revisions_and_comments), Safe LLM Document Ingestion (prepare_document_for_llm), Prompt-Injection Firewalling, PII/Secret Scanning, PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security auditing, L0-L2 progressive context, L3 semantic diffing, deterministic OOXML quality & formula-graph verification, lineage tracing, cross-document numeric reconciliation, invisible Unicode scanning, SEP-1865 MCP App UI, and 17 voice-agent benchmarks.',
+              'Zero-dependency MIT MCP server for offline Document Redline/Comment Auditing (audit_document_revisions_and_comments), Safe LLM Document Ingestion (prepare_document_for_llm), Prompt-Injection Firewalling, PII/Secret Scanning, PDF redaction/metadata auditing (with ISO 32000-1 /ToUnicode CMap decoding), OOXML (.docx/.xlsx/.pptx) security auditing, L0-L2 progressive context, L3 semantic diffing, deterministic OOXML quality & formula-graph verification, lineage tracing, cross-document numeric reconciliation, invisible Unicode scanning, SEP-1865 MCP App UI, and 17 voice-agent benchmarks.',
             documentationUrl: 'https://cueoffice.ai/docs/mcp',
           },
-          transport: { type: 'streamable-http', endpoint: `${origin}/mcp` },
+          transport: { type: 'streamable-http', endpoint: `${origin}/mcp${endpointSuffix}` },
+          toolset: reqToolsetRes.toolset,
+          toolsets: TOOLSET_SUMMARY,
           capabilities: {
             tools: { listChanged: false },
             resources: { subscribe: false, listChanged: false },
             prompts: { listChanged: false },
           },
-          tools: TOOLS,
+          tools: reqToolsetRes.tools,
           resources: RESOURCES,
           prompts: PROMPTS,
           mcpApps: {
@@ -177,6 +259,17 @@ if (useHttp) {
     }
 
     if (req.method === 'POST' && urlPath === '/mcp') {
+      if (!reqToolsetRes.ok) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: null,
+            error: { code: -32600, message: reqToolsetRes.error },
+          })
+        );
+        return;
+      }
       const declared = Number(req.headers['content-length'] || 0);
       if (Number.isFinite(declared) && declared > MAX_BODY) {
         res.writeHead(413, { 'Content-Type': 'application/json' });
@@ -232,7 +325,11 @@ if (useHttp) {
             );
             return;
           }
-          const { status, body } = handleJsonRpcPayload(parsed, { transport: 'http', protocolVersion: protoHdr || undefined });
+          const { status, body } = handleJsonRpcPayload(parsed, {
+            transport: 'http',
+            protocolVersion: protoHdr || undefined,
+            toolset: reqToolsetRes.toolset,
+          });
           if (body === null) {
             res.writeHead(status);
             res.end();
@@ -280,7 +377,7 @@ if (useHttp) {
       return;
     }
     try {
-      const { body } = handleJsonRpcPayload(parsed, { transport: 'stdio' });
+      const { body } = handleJsonRpcPayload(parsed, { transport: 'stdio', toolset: defaultToolset });
       if (body !== null) {
         process.stdout.write(JSON.stringify(body) + '\n');
       }

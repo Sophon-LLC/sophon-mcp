@@ -1,6 +1,6 @@
 {
   "name": "sophon-mcp",
-  "version": "1.12.0",
+  "version": "1.13.0",
   "description": "Read-only, zero-dependency Node.js MCP server (MCP 2025-06-18 + SEP-1865 + OpenAI ChatGPT Apps SDK) and Agent Skills for Document Redline, Track-Changes & Review-Comment Auditing (audit_document_revisions_and_comments), Safe LLM Document Ingestion & Unified Pre-Flight Firewall (prepare_document_for_llm), Layer-Aware OOXML & PDF Prompt-Injection Firewalling (Zero-Reinjection Defanged), Layer-Aware Document PII & Secret Scanning (Zero-Echo Masked), offline PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security auditing, Progressive OOXML Context (L0-L2), L3 Semantic Diffing, Deterministic OOXML Quality & Formula-Graph Verification, OOXML Lineage & Impact Tracing, Cross-Document OOXML Numeric & Chart Reconciliation, invisible Unicode scanning, and 17 open voice-agent benchmarks.",
   "author": {
     "name": "Sophon LLC",

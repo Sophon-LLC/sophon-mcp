@@ -1,7 +1,8 @@
+import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { scanUnicodeText } from './unicode-scan.mjs';
 
-export const OOXML_ENGINE_VERSION = '1.10.0';
+export const OOXML_ENGINE_VERSION = '1.11.0';
 export const MAX_OOXML_BYTES = 10 * 1024 * 1024;
 const MAX_ZIP_ENTRIES = 2000;
 const MAX_ENTRY_UNCOMPRESSED = 4 * 1024 * 1024;
@@ -763,6 +764,20 @@ function extractTextRunsForScan(partName, xml) {
 }
 
 export function auditOoxmlBuffer(buf, opts = {}) {
+  const hasCanary = Boolean(opts && typeof opts.canary === 'string' && opts.canary.length > 0);
+  let validCache = null;
+  if (Buffer.isBuffer(buf) && opts && opts._cache && typeof opts._cache === 'object') {
+    const etag = crypto.createHash('sha256').update(buf).digest('hex');
+    if (opts._cache._etag && opts._cache._etag !== etag) {
+      for (const k of Object.keys(opts._cache)) delete opts._cache[k];
+    }
+    opts._cache._etag = etag;
+    opts._cache.etag = etag;
+    validCache = opts._cache;
+  }
+  if (!hasCanary && validCache && validCache.ooxmlAudit) {
+    return validCache.ooxmlAudit;
+  }
   if (!Buffer.isBuffer(buf) || buf.length === 0) {
     return {
       valid_ooxml_package: false,
@@ -830,7 +845,10 @@ export function auditOoxmlBuffer(buf, opts = {}) {
     };
   }
 
-  const pkg = parseZipPackage(buf);
+  const pkg = validCache && validCache.zipPkg ? validCache.zipPkg : parseZipPackage(buf);
+  if (validCache && !validCache.zipPkg) {
+    validCache.zipPkg = pkg;
+  }
   if (!pkg.validZip) {
     return {
       valid_ooxml_package: false,
@@ -1253,7 +1271,7 @@ export function auditOoxmlBuffer(buf, opts = {}) {
     riskLevel = 'low';
   }
 
-  return {
+  const report = {
     valid_ooxml_package: opcValid,
     format,
     engine_version: OOXML_ENGINE_VERSION,
@@ -1309,6 +1327,10 @@ export function auditOoxmlBuffer(buf, opts = {}) {
             'Developer security docs & local tools: https://cueoffice.ai/docs/mcp',
           ],
   };
+  if (!hasCanary && validCache) {
+    validCache.ooxmlAudit = report;
+  }
+  return report;
 }
 
 export {

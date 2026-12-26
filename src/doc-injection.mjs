@@ -56,9 +56,17 @@ import {
   MAX_PDF_BYTES,
   auditPdfBuffer,
   inspectPdfStreams,
+  getPdfStreamsAndFonts,
+  ensureValidCache,
   extractDarkAnnotationRects,
   spanOverlapsRect,
 } from './pdf-audit.mjs';
+import {
+  decodePdfBytesWithFont,
+  decodePdfNameToken,
+  hasPdfContentOperatorsLinear,
+  isSafeToSkipBinaryStream,
+} from './pdf-cmap.mjs';
 
 export const INJECTION_ENGINE_VERSION = OOXML_ENGINE_VERSION;
 
@@ -2997,7 +3005,7 @@ function decodePdfName(raw) {
   return raw.replace(/#([0-9a-fA-F]{2})/g, (_m, hex) => String.fromCharCode(parseInt(hex, 16)));
 }
 
-function scanPdfLit(src, start, end, resyncState = null) {
+function scanPdfLit(src, start, end, resyncState = null, activeFont = null) {
   const cap = Math.min(end, start + 65536);
   let i = start + 1;
   let depth = 1;
@@ -3052,6 +3060,10 @@ function scanPdfLit(src, start, end, resyncState = null) {
     }
     return { text: '', next: cap };
   }
+  if (activeFont && bytes.length > 0) {
+    const fontDec = decodePdfBytesWithFont(Buffer.from(bytes), activeFont, false);
+    if (fontDec !== null) return { text: fontDec, next: i };
+  }
   return { text: decodePdfByteArray(bytes), next: i };
 }
 
@@ -3059,7 +3071,7 @@ function isPdfHexDigit(ch) {
   return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
 }
 
-function decodePdfHex(hexRaw) {
+function decodePdfHex(hexRaw, activeFont = null) {
   const clean = hexRaw.replace(/[\x00 \t\n\r\f]+/g, '');
   if (!clean || clean.length > 32768 || !/^[0-9a-fA-F]+$/.test(clean)) return '';
   const padded = clean.length % 2 === 1 ? clean + '0' : clean;
@@ -3067,10 +3079,14 @@ function decodePdfHex(hexRaw) {
   for (let i = 0; i < padded.length; i += 2) {
     bytes.push(parseInt(padded.slice(i, i + 2), 16));
   }
+  if (activeFont && bytes.length > 0) {
+    const fontDec = decodePdfBytesWithFont(Buffer.from(bytes), activeFont, false);
+    if (fontDec !== null) return fontDec;
+  }
   return decodePdfByteArray(bytes);
 }
 
-function scanPdfHex(src, start, end) {
+function scanPdfHex(src, start, end, activeFont = null) {
   let j = start + 1;
   while (j < end) {
     const c = src[j];
@@ -3081,7 +3097,7 @@ function scanPdfHex(src, start, end) {
     }
   }
   if (j < end && src[j] === '>') {
-    return { ok: true, text: decodePdfHex(src.slice(start + 1, j)), next: j + 1 };
+    return { ok: true, text: decodePdfHex(src.slice(start + 1, j), activeFont), next: j + 1 };
   }
   return { ok: false, text: '', next: start + 1 };
 }
@@ -3284,7 +3300,21 @@ function extractPdfKeyStringsMap(corpora, keyLimits, indirectStrings) {
   return out;
 }
 
-function hasRealPdfImageStream(corpora) {
+function hasRealPdfImageStream(corpora, streamEntries = [], fontCtx = null) {
+  const nonImageKeys = new Set(fontCtx && fontCtx.contentStreamObjKeys ? fontCtx.contentStreamObjKeys : []);
+  for (let ei = 0; ei < streamEntries.length; ei += 1) {
+    const entry = streamEntries[ei];
+    if (!entry) continue;
+    if (
+      entry.dict &&
+      /\/Subtype\s*\/Image(?![A-Za-z0-9_])/.test(entry.dict) &&
+      /\/Width\s+([1-9][0-9]*)/.test(entry.dict) &&
+      /\/Height\s+([1-9][0-9]*)/.test(entry.dict)
+    ) {
+      if (isSafeToSkipBinaryStream(entry, fontCtx)) return true;
+      if (entry.objKey) nonImageKeys.add(entry.objKey);
+    }
+  }
   const reImgObj = /<<[^<>]{0,2048}>>[ \t\r\n]{0,32}stream(?:\r\n|\n|\r)/g;
   for (const src of corpora) {
     if (!src || !src.includes('/Image')) continue;
@@ -3295,13 +3325,28 @@ function hasRealPdfImageStream(corpora) {
       if (!/\/Subtype\s*\/Image(?![A-Za-z0-9_])/.test(dict)) continue;
       const wm = /\/Width\s+([1-9][0-9]*)/.exec(dict);
       const hm = /\/Height\s+([1-9][0-9]*)/.exec(dict);
-      if (wm && hm) return true;
+      if (!wm || !hm) continue;
+      const preSlice = src.slice(Math.max(0, m.index - 48), m.index);
+      const objMatch = /(\d+)\s+(\d+)\s+obj\s*$/.exec(preSlice);
+      if (objMatch && nonImageKeys.has(`${objMatch[1]} ${objMatch[2]}`)) continue;
+      const streamStart = m.index + m[0].length;
+      const endIdx = src.indexOf('endstream', streamStart);
+      const streamHead = src.slice(streamStart, endIdx !== -1 ? Math.min(endIdx, streamStart + 131072) : streamStart + 131072);
+      if (hasPdfContentOperatorsLinear(streamHead)) continue;
+      return true;
     }
   }
   return false;
 }
 
-function hasRealPdfImageObject(corpora) {
+function hasRealPdfImageObject(corpora, streamEntries = [], fontCtx = null) {
+  const nonImageKeys = new Set(fontCtx && fontCtx.contentStreamObjKeys ? fontCtx.contentStreamObjKeys : []);
+  for (let ei = 0; ei < streamEntries.length; ei += 1) {
+    const entry = streamEntries[ei];
+    if (entry && entry.objKey && entry.isBinaryAsset && !isSafeToSkipBinaryStream(entry, fontCtx)) {
+      nonImageKeys.add(entry.objKey);
+    }
+  }
   const resyncState = { resyncs: 0 };
   for (const src of corpora) {
     if (!src) continue;
@@ -3309,6 +3354,9 @@ function hasRealPdfImageObject(corpora) {
     let i = 0;
     let dictDepth = 0;
     let sawSubtype = false;
+    let currentObjKey = '';
+    let prevTok2 = '';
+    let prevTok1 = '';
     while (i < n) {
       const ch = src[i];
       if (ch === '%') {
@@ -3340,13 +3388,32 @@ function hasRealPdfImageObject(corpora) {
         while (i < n && !isPdfWs(src[i]) && !isPdfDelim(src[i])) i += 1;
         const name = '/' + decodePdfName(src.slice(start + 1, i));
         if (dictDepth > 0) {
-          if (sawSubtype && name === '/Image') return true;
+          if (sawSubtype && name === '/Image' && !nonImageKeys.has(currentObjKey)) return true;
           sawSubtype = name === '/Subtype';
         }
         continue;
       }
       if (isPdfWs(ch)) {
         i += 1;
+        continue;
+      }
+      if (dictDepth === 0 && !isPdfDelim(ch)) {
+        const tStart = i;
+        while (i < n && !isPdfWs(src[i]) && !isPdfDelim(src[i])) i += 1;
+        const tok = src.slice(tStart, i);
+        if (tok === 'obj' && /^\d+$/.test(prevTok2) && /^\d+$/.test(prevTok1)) {
+          currentObjKey = `${prevTok2} ${prevTok1}`;
+          prevTok2 = '';
+          prevTok1 = '';
+        } else if (tok === 'endobj') {
+          currentObjKey = '';
+          prevTok2 = '';
+          prevTok1 = '';
+        } else {
+          prevTok2 = prevTok1;
+          prevTok1 = tok;
+        }
+        sawSubtype = false;
         continue;
       }
       sawSubtype = false;
@@ -3356,7 +3423,7 @@ function hasRealPdfImageObject(corpora) {
   return false;
 }
 
-function extractPdfConcealmentSpans(streamContent, annotDarkRects, litResyncState = { resyncs: 0 }) {
+function extractPdfConcealmentSpans(streamContent, annotDarkRects, litResyncState = { resyncs: 0 }, fontTable = null) {
   const rawSpans = [];
   const streamFilledRects = [];
   const n = Math.min(streamContent.length, MAX_PDF_BYTES);
@@ -3367,9 +3434,11 @@ function extractPdfConcealmentSpans(streamContent, annotDarkRects, litResyncStat
   let strokeLum = 0.0;
   let fontSize = 12.0;
   let fontSizeSet = false;
+  let activeFont = null;
   let textRenderMode = 0;
   const gsStack = [];
   let inText = false;
+  let canCoalesce = false;
   let tm = [1, 0, 0, 1, 0, 0];
   let tlm = [1, 0, 0, 1, 0, 0];
   let tl = 0;
@@ -3384,8 +3453,11 @@ function extractPdfConcealmentSpans(streamContent, annotDarkRects, litResyncStat
     opStack.push(item);
   };
 
+  const hasTagSurrogate = (s) => /[\udb40][\udc00-\udc7f]/.test(s);
+
   const recordSpan = (text) => {
-    if (!text || rawSpans.length >= 8000) return;
+    if (!text) return;
+    const isTag = hasTagSurrogate(text);
     const [px, py] = applyMat(ctm, tm[4], tm[5]);
     if (!Number.isFinite(px) || !Number.isFinite(py)) return;
     const tmScaleX = Math.hypot(tm[0], tm[1]);
@@ -3393,6 +3465,26 @@ function extractPdfConcealmentSpans(streamContent, annotDarkRects, litResyncStat
     const ctmScaleX = Math.hypot(ctm[0], ctm[1]);
     const ctmScaleY = Math.hypot(ctm[2], ctm[3]);
     const effFontPt = Math.abs(fontSize) * Math.min(tmScaleX, tmScaleY) * Math.min(ctmScaleX, ctmScaleY);
+    if (canCoalesce && !isTag && rawSpans.length > 0) {
+      const prev = rawSpans[rawSpans.length - 1];
+      const sameWhiteFill = (prev.fillLum >= 0.95) === (fillLum >= 0.95);
+      const sameWhiteStroke = (prev.strokeLum >= 0.95) === (strokeLum >= 0.95);
+      const sameMicroFont = (prev.effFontPt >= 0 && prev.effFontPt <= 2.0) === (effFontPt >= 0 && effFontPt <= 2.0);
+      if (
+        !hasTagSurrogate(prev.text) &&
+        prev.text.length + text.length <= 16384 &&
+        prev.textRenderMode === textRenderMode &&
+        sameWhiteFill &&
+        sameWhiteStroke &&
+        sameMicroFont &&
+        prev.x === px &&
+        prev.y === py
+      ) {
+        prev.text += text;
+        return;
+      }
+    }
+    if (rawSpans.length >= 8000) return;
     rawSpans.push({
       text,
       x: px,
@@ -3404,6 +3496,7 @@ function extractPdfConcealmentSpans(streamContent, annotDarkRects, litResyncStat
       effFontPt,
       fontSizeSet,
     });
+    canCoalesce = !isTag;
   };
 
   while (i < n) {
@@ -3418,7 +3511,7 @@ function extractPdfConcealmentSpans(streamContent, annotDarkRects, litResyncStat
       continue;
     }
     if (ch === '(') {
-      const res = scanPdfLit(streamContent, i, n, litResyncState);
+      const res = scanPdfLit(streamContent, i, n, litResyncState, dictDepth === 0 && inText ? activeFont : null);
       if (dictDepth === 0 && inText) pushOp({ type: 'str', text: res.text });
       i = res.next;
       continue;
@@ -3436,7 +3529,7 @@ function extractPdfConcealmentSpans(streamContent, annotDarkRects, litResyncStat
       continue;
     }
     if (ch === '<') {
-      const res = scanPdfHex(streamContent, i, n);
+      const res = scanPdfHex(streamContent, i, n, dictDepth === 0 && inText ? activeFont : null);
       if (res.ok && dictDepth === 0 && inText) {
         pushOp({ type: 'str', text: res.text });
       }
@@ -3450,16 +3543,41 @@ function extractPdfConcealmentSpans(streamContent, annotDarkRects, litResyncStat
     if (ch === '[') {
       i += 1;
       const arrParts = [];
+      let arrCharLen = 0;
       while (i < n && streamContent[i] !== ']') {
         const c = streamContent[i];
         if (c === '(') {
-          const res = scanPdfLit(streamContent, i, n, litResyncState);
-          arrParts.push(res.text);
+          const res = scanPdfLit(streamContent, i, n, litResyncState, inText ? activeFont : null);
+          if (res.text && arrCharLen < 16384) {
+            arrParts.push(res.text);
+            arrCharLen += res.text.length;
+          }
           i = res.next;
         } else if (c === '<' && streamContent[i + 1] !== '<') {
-          const res = scanPdfHex(streamContent, i, n);
-          if (res.ok) arrParts.push(res.text);
+          const res = scanPdfHex(streamContent, i, n, inText ? activeFont : null);
+          if (res.ok && res.text && arrCharLen < 16384) {
+            arrParts.push(res.text);
+            arrCharLen += res.text.length;
+          }
           i = res.next;
+        } else if (c === '%') {
+          i += 1;
+          while (i < n && streamContent[i] !== '\n' && streamContent[i] !== '\r') i += 1;
+        } else if (inText && (c === '-' || c === '+' || (c >= '0' && c <= '9') || c === '.')) {
+          const ns = i;
+          i += 1;
+          while (i < n && !isPdfWs(streamContent[i]) && !isPdfDelim(streamContent[i])) i += 1;
+          const nTok = streamContent.slice(ns, i);
+          if (nTok.length <= 32 && /^[-+]?(?:\d+\.?\d*|\.\d+)$/.test(nTok)) {
+            const nv = Number(nTok);
+            if (Number.isFinite(nv) && nv <= -180 && arrParts.length > 0 && arrCharLen < 16384) {
+              const prev = arrParts[arrParts.length - 1];
+              if (prev && !/\s$/.test(prev)) {
+                arrParts.push(' ');
+                arrCharLen += 1;
+              }
+            }
+          }
         } else {
           i += 1;
         }
@@ -3532,10 +3650,12 @@ function extractPdfConcealmentSpans(streamContent, annotDarkRects, litResyncStat
     };
 
     if (tok === 'q') {
+      canCoalesce = false;
       if (gsStack.length < 32) {
-        gsStack.push({ ctm: [...ctm], fillLum, strokeLum, fontSize, fontSizeSet, textRenderMode });
+        gsStack.push({ ctm: [...ctm], fillLum, strokeLum, fontSize, fontSizeSet, activeFont, textRenderMode });
       }
     } else if (tok === 'Q') {
+      canCoalesce = false;
       const prev = gsStack.pop();
       if (prev) {
         ctm = prev.ctm;
@@ -3543,9 +3663,11 @@ function extractPdfConcealmentSpans(streamContent, annotDarkRects, litResyncStat
         strokeLum = prev.strokeLum;
         fontSize = prev.fontSize;
         fontSizeSet = prev.fontSizeSet;
+        activeFont = prev.activeFont;
         textRenderMode = prev.textRenderMode;
       }
     } else if (tok === 'cm') {
+      canCoalesce = false;
       const v = nums(6);
       if (v) ctm = mulMat(ctm, v);
     } else if (tok === 'cs') {
@@ -3598,6 +3720,7 @@ function extractPdfConcealmentSpans(streamContent, annotDarkRects, litResyncStat
         }
       }
     } else if (tok === 'f' || tok === 'F' || tok === 'f*' || tok === 'B' || tok === 'B*' || tok === 'b' || tok === 'b*') {
+      canCoalesce = false;
       if (pathPts.length >= 3 && pendingRects.length < 64) {
         let minX = Infinity;
         let maxX = -Infinity;
@@ -3629,15 +3752,24 @@ function extractPdfConcealmentSpans(streamContent, annotDarkRects, litResyncStat
       hasDo = true;
     } else if (tok === 'BT') {
       inText = true;
+      canCoalesce = false;
       tm = [1, 0, 0, 1, 0, 0];
       tlm = [1, 0, 0, 1, 0, 0];
     } else if (tok === 'ET') {
       inText = false;
+      canCoalesce = false;
     } else if (tok === 'Tf') {
       const v = nums(1);
       if (v) {
         fontSize = Math.abs(v[0]);
         fontSizeSet = true;
+      }
+      if (fontTable && opStack.length >= 2) {
+        const fNameItem = opStack[opStack.length - 2];
+        if (fNameItem && fNameItem.type === 'name') {
+          const normName = '/' + decodePdfNameToken(fNameItem.text.slice(1));
+          activeFont = fontTable.get(normName) || null;
+        }
       }
     } else if (tok === 'Tr') {
       const v = nums(1);
@@ -3647,6 +3779,7 @@ function extractPdfConcealmentSpans(streamContent, annotDarkRects, litResyncStat
       if (v) {
         tm = [...v];
         tlm = [...v];
+        canCoalesce = false;
       }
     } else if (tok === 'Td' || tok === 'TD') {
       const v = nums(2);
@@ -3654,6 +3787,7 @@ function extractPdfConcealmentSpans(streamContent, annotDarkRects, litResyncStat
         if (tok === 'TD') tl = -v[1];
         tlm = mulMat(tlm, [1, 0, 0, 1, v[0], v[1]]);
         tm = [...tlm];
+        canCoalesce = false;
       }
     } else if (tok === 'TL') {
       const v = nums(1);
@@ -3661,10 +3795,12 @@ function extractPdfConcealmentSpans(streamContent, annotDarkRects, litResyncStat
     } else if (tok === 'T*') {
       tlm = mulMat(tlm, [1, 0, 0, 1, 0, -tl]);
       tm = [...tlm];
+      canCoalesce = false;
     } else if (tok === 'Tj' || tok === "'" || tok === '"') {
       if (tok === "'" || tok === '"') {
         tlm = mulMat(tlm, [1, 0, 0, 1, 0, -tl]);
         tm = [...tlm];
+        canCoalesce = false;
       }
       const last = opStack[opStack.length - 1];
       if (last && last.type === 'str') recordSpan(last.text);
@@ -3721,17 +3857,18 @@ function extractPdfConcealmentSpans(streamContent, annotDarkRects, litResyncStat
   return { spans, hasDo, darkRects };
 }
 
-function extractPdfUnits(buf) {
+function extractPdfUnits(buf, cache = null) {
+  const validCache = ensureValidCache(cache, buf);
+  if (validCache && validCache.pdfInjExtracted) return validCache.pdfInjExtracted;
   const units = [];
-  const latin1 = buf.toString('latin1');
-  const { decodedParts, uncompressedParts, orderedStreams, nonStreamLatin1 } = inspectPdfStreams(buf, latin1);
+  const { latin1, streams, fontCtx } = getPdfStreamsAndFonts(buf, validCache);
+  const { decodedParts, uncompressedParts, streamEntries, nonStreamLatin1 } = streams;
   const corpora = [latin1, ...decodedParts];
-  const contentStreams = orderedStreams && orderedStreams.length > 0 ? orderedStreams : [...uncompressedParts, ...decodedParts];
   const annotCorpora = [nonStreamLatin1, ...decodedParts];
   const scanState = { hitCap: false, totalSpans: 0, totalRects: 0 };
 
-  const hasImage = hasRealPdfImageObject(annotCorpora);
-  const hasRealImageStream = hasRealPdfImageStream([latin1, ...decodedParts]);
+  const hasImage = hasRealPdfImageObject(annotCorpora, streamEntries, fontCtx);
+  const hasRealImageStream = hasRealPdfImageStream([latin1, ...decodedParts], streamEntries, fontCtx);
   const allAnnotDarkRects = [];
   for (let ci = 0; ci < annotCorpora.length; ci += 1) {
     const aRects = extractDarkAnnotationRects(annotCorpora[ci], scanState);
@@ -3741,12 +3878,15 @@ function extractPdfUnits(buf) {
   let pdfTextStreamCount = 0;
   const streamLitResync = { resyncs: 0 };
   const parsedStreams = [];
-  for (let ci = 0; ci < contentStreams.length; ci += 1) {
-    const stText = contentStreams[ci] || '';
-    if (!stText) continue;
-    const parsed = extractPdfConcealmentSpans(stText, allAnnotDarkRects, streamLitResync);
+  let streamIdx = 0;
+  for (let ei = 0; ei < streamEntries.length; ei += 1) {
+    const entry = streamEntries[ei];
+    if (!entry || !entry.content || isSafeToSkipBinaryStream(entry, fontCtx)) continue;
+    const ft = (entry.objKey && fontCtx.streamFontsByObjKey.get(entry.objKey)) || fontCtx.globalFonts;
+    const parsed = extractPdfConcealmentSpans(entry.content, allAnnotDarkRects, streamLitResync, ft);
     if (parsed.spans.length > 0) pdfTextStreamCount += 1;
-    parsedStreams.push({ ci, ...parsed });
+    parsedStreams.push({ ci: streamIdx, ...parsed });
+    streamIdx += 1;
   }
 
   // Pass 2: cross-stream fake redaction check
@@ -3905,7 +4045,9 @@ function extractPdfUnits(buf) {
     }
   }
 
-  return { units, hasImage, hasRealImageStream, pdfTextStreamCount };
+  const result = { units, hasImage, hasRealImageStream, pdfTextStreamCount };
+  if (validCache) validCache.pdfInjExtracted = result;
+  return result;
 }
 
 /* ---------------- Budget & Top-Level Orchestrator ---------------- */
@@ -4006,10 +4148,11 @@ function isOle2Buffer(buf) {
 
 export function scanDocumentPromptInjectionBuffer(buffer, options = {}) {
   const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || []);
+  const cache = ensureValidCache(options && options._cache ? options._cache : null, buf);
   const byteLen = buf.length;
   const includeHidden = Boolean(options && options.include_hidden);
   const maxTokens = clampMaxTokens('L2', options && options.max_tokens);
-  const etag = sha256Hex(buf);
+  const etag = (cache && cache.etag) || sha256Hex(buf);
 
   if (byteLen === 0) {
     return failClosedResult('unknown', 0, etag, includeHidden, maxTokens, 'Empty buffer; fail-closed.');
@@ -4034,7 +4177,7 @@ export function scanDocumentPromptInjectionBuffer(buffer, options = {}) {
         `PDF exceeds ${MAX_PDF_BYTES} byte limit; fail-closed.`,
       );
     }
-    const pdfAudit = auditPdfBuffer(buf);
+    const pdfAudit = auditPdfBuffer(buf, cache ? { _cache: cache } : {});
     if (!pdfAudit.valid_pdf_header) {
       return failClosedResult('pdf', byteLen, etag, includeHidden, maxTokens, 'Invalid PDF structure; fail-closed.');
     }
@@ -4056,7 +4199,7 @@ export function scanDocumentPromptInjectionBuffer(buffer, options = {}) {
       );
     }
     pdfUninspectedStreams = docSecuritySummary.uninspected_streams;
-    const extracted = extractPdfUnits(buf);
+    const extracted = extractPdfUnits(buf, cache);
     units = extracted.units;
     pdfHasImage = extracted.hasImage;
     pdfTextStreamCount = extracted.pdfTextStreamCount;
@@ -4080,7 +4223,7 @@ export function scanDocumentPromptInjectionBuffer(buffer, options = {}) {
         `OOXML exceeds ${MAX_OOXML_BYTES} byte limit; fail-closed.`,
       );
     }
-    const audit = auditOoxmlBuffer(buf);
+    const audit = auditOoxmlBuffer(buf, cache ? { _cache: cache } : {});
     format = audit.format || 'unknown';
     docSecuritySummary = buildSecuritySummary(audit, {
       includeHidden,
@@ -4102,13 +4245,20 @@ export function scanDocumentPromptInjectionBuffer(buffer, options = {}) {
         docSecuritySummary,
       );
     }
-    const pkg = parseZipPackage(buf);
-    const partMap = buildPartMap(pkg.xmlTexts);
-    if (format === 'docx') units = extractDocxUnits(partMap, includeHidden);
-    else if (format === 'xlsx') units = extractXlsxUnits(partMap, includeHidden);
-    else if (format === 'pptx') units = extractPptxUnits(partMap, includeHidden);
-    else {
-      return failClosedResult(format, byteLen, etag, includeHidden, maxTokens, `Unsupported OOXML format (${format}); fail-closed.`, docSecuritySummary);
+    const pkg = (cache && cache.zipPkg) || parseZipPackage(buf);
+    if (cache && !cache.zipPkg) cache.zipPkg = pkg;
+    const partMap = (cache && cache.partMap) || buildPartMap(pkg.xmlTexts);
+    if (cache && !cache.partMap) cache.partMap = partMap;
+    if (!includeHidden && cache && cache.ooxmlInjUnitsHiddenFalse) {
+      units = cache.ooxmlInjUnitsHiddenFalse;
+    } else {
+      if (format === 'docx') units = extractDocxUnits(partMap, includeHidden);
+      else if (format === 'xlsx') units = extractXlsxUnits(partMap, includeHidden);
+      else if (format === 'pptx') units = extractPptxUnits(partMap, includeHidden);
+      else {
+        return failClosedResult(format, byteLen, etag, includeHidden, maxTokens, `Unsupported OOXML format (${format}); fail-closed.`, docSecuritySummary);
+      }
+      if (!includeHidden && cache) cache.ooxmlInjUnitsHiddenFalse = units;
     }
   } else {
     return failClosedResult(
@@ -4294,10 +4444,11 @@ function defangCredentialedUrlPreservePlaceholders(scheme, rest) {
   return defangUrlToken(scheme, rest);
 }
 
-export function extractDocumentUnitsForPrepare(buffer) {
+export function extractDocumentUnitsForPrepare(buffer, cache = null) {
   const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || []);
+  const validCache = ensureValidCache(cache, buf);
   const byteLen = buf.length;
-  const etag = sha256Hex(buf);
+  const etag = (validCache && validCache.etag) || sha256Hex(buf);
   if (byteLen === 0) {
     return { ok: false, format: 'unknown', bytes: 0, etag, error: 'Empty buffer; fail-closed.', units: [] };
   }
@@ -4305,7 +4456,7 @@ export function extractDocumentUnitsForPrepare(buffer) {
     if (byteLen > MAX_PDF_BYTES) {
       return { ok: false, format: 'pdf', bytes: byteLen, etag, error: `PDF exceeds ${MAX_PDF_BYTES} byte limit; fail-closed.`, units: [] };
     }
-    const pdfAudit = auditPdfBuffer(buf);
+    const pdfAudit = auditPdfBuffer(buf, validCache ? { _cache: validCache } : {});
     if (!pdfAudit.valid_pdf_header) {
       return { ok: false, format: 'pdf', bytes: byteLen, etag, error: 'Invalid PDF structure; fail-closed.', units: [], audit: pdfAudit };
     }
@@ -4320,7 +4471,7 @@ export function extractDocumentUnitsForPrepare(buffer) {
         audit: pdfAudit,
       };
     }
-    const extracted = extractPdfUnits(buf);
+    const extracted = extractPdfUnits(buf, validCache);
     return {
       ok: true,
       format: 'pdf',
@@ -4348,7 +4499,7 @@ export function extractDocumentUnitsForPrepare(buffer) {
     if (byteLen > MAX_OOXML_BYTES) {
       return { ok: false, format: 'ooxml', bytes: byteLen, etag, error: `OOXML exceeds ${MAX_OOXML_BYTES} byte limit; fail-closed.`, units: [] };
     }
-    const audit = auditOoxmlBuffer(buf);
+    const audit = auditOoxmlBuffer(buf, validCache ? { _cache: validCache } : {});
     const format = audit.format || 'unknown';
     if (
       !audit.valid_ooxml_package ||
@@ -4366,8 +4517,10 @@ export function extractDocumentUnitsForPrepare(buffer) {
         audit,
       };
     }
-    const pkg = parseZipPackage(buf);
-    const partMap = buildPartMap(pkg.xmlTexts);
+    const pkg = (validCache && validCache.zipPkg) || parseZipPackage(buf);
+    if (validCache && !validCache.zipPkg) validCache.zipPkg = pkg;
+    const partMap = (validCache && validCache.partMap) || buildPartMap(pkg.xmlTexts);
+    if (validCache && !validCache.partMap) validCache.partMap = partMap;
     let units = [];
     if (format === 'docx') units = extractDocxUnits(partMap, false);
     else if (format === 'xlsx') units = extractXlsxUnits(partMap, false);
@@ -4375,6 +4528,7 @@ export function extractDocumentUnitsForPrepare(buffer) {
     else {
       return { ok: false, format, bytes: byteLen, etag, error: `Unsupported OOXML format (${format}); fail-closed.`, units: [], audit };
     }
+    if (validCache) validCache.ooxmlInjUnitsHiddenFalse = units;
     return {
       ok: true,
       format,

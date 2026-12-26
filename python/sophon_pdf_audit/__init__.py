@@ -19,7 +19,9 @@ from .doc_injection import scan_document_prompt_injection_bytes
 from .doc_prepare import prepare_document_for_llm_bytes
 from .doc_redline import audit_document_revisions_bytes
 
-__version__ = "1.12.0"
+from .pdf_cmap import build_pdf_font_context, parse_to_unicode_cmap
+
+__version__ = "1.13.0"
 __all__ = [
     "__version__",
     "PdfRedactionLeakError",

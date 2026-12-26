@@ -35,7 +35,7 @@ def _mk_zip(parts: list[tuple[str, str | bytes]]) -> bytes:
 
 class TestDocRedlinePython(unittest.TestCase):
     def test_version_and_clean_docx(self) -> None:
-        self.assertEqual(REDLINE_ENGINE_VERSION, "1.10.0")
+        self.assertEqual(REDLINE_ENGINE_VERSION, "1.11.0")
         self.assertEqual(len(SARIF_REDLINE_RULES), 6)
         clean = _mk_zip([
             ("[Content_Types].xml", "<Types/>"),

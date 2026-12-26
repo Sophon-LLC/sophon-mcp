@@ -16,7 +16,7 @@ import { BENCHMARKS, FIXTURES } from './catalog-data.mjs';
 
 export const SERVER_INFO = {
   name: 'sophon-mcp',
-  version: '1.12.0',
+  version: '1.13.0',
 };
 
 function buildUiToolMeta(invoking, invoked, extra = {}) {
@@ -692,6 +692,8 @@ function renderStatusHtml(origin) {
     <h2 style="margin-top:0">Streamable HTTP Endpoint</h2>
     <p>Connect directly from <strong>Claude</strong>, <strong>ChatGPT</strong>, <strong>Google Antigravity</strong>, or any MCP <code>2025-06-18</code> client. All ${TOOLS.length} tools are strictly read-only, stateless, and discard bytes immediately after in-memory inspection (<code>persistence: "none"</code>).</p>
     <pre><code>Endpoint:     ${escapeHtml(endpoint)}
+Core Profile: ${escapeHtml(endpoint)}?toolset=core (7 flagship tools, ~55% fewer schema tokens)
+Security Set: ${escapeHtml(endpoint)}?toolset=security (6 security/compliance gate tools)
 Server Card:  ${escapeHtml(origin)}/.well-known/mcp/server-card.json
 Health JSON:  ${escapeHtml(origin)}/health
 MCP App UI:   ${escapeHtml(INSPECTOR_APP_URI)} (${escapeHtml(INSPECTOR_APP_MIME)})</code></pre>
@@ -807,6 +809,94 @@ const KNOWN_RPC_METHODS = new Set([
   'prompts/get',
 ]);
 const KNOWN_TOOL_NAMES = new Set(TOOLS.map((t) => t.name));
+
+export const VALID_TOOLSETS = ['full', 'core', 'security'];
+const TOOLSET_NAMES = Object.freeze({
+  full: null,
+  core: new Set([
+    'inspect_ooxml_context',
+    'diff_ooxml_documents',
+    'verify_ooxml_quality',
+    'reconcile_ooxml_numbers',
+    'prepare_document_for_llm',
+    'audit_document_revisions_and_comments',
+    'open_cue_office_inspector',
+  ]),
+  security: new Set([
+    'audit_pdf_bytes_locally',
+    'audit_ooxml_locally',
+    'scan_document_pii_and_secrets',
+    'scan_document_prompt_injection',
+    'prepare_document_for_llm',
+    'audit_document_revisions_and_comments',
+  ]),
+});
+
+const CORE_CALLABLE_TOOLS = new Set([
+  ...TOOLSET_NAMES.core,
+  'audit_pdf_bytes_locally',
+  'audit_ooxml_locally',
+  'scan_document_pii_and_secrets',
+  'scan_document_prompt_injection',
+  'trace_ooxml_lineage',
+  'scan_invisible_unicode',
+]);
+
+export function getToolsForToolset(toolset = 'full') {
+  const allow = TOOLSET_NAMES[toolset];
+  if (!allow) return TOOLS;
+  return TOOLS.filter((t) => allow.has(t.name));
+}
+
+export function isToolAllowedInToolset(toolName, toolset = 'full') {
+  if (toolset === 'core') return CORE_CALLABLE_TOOLS.has(toolName);
+  const allow = TOOLSET_NAMES[toolset];
+  if (!allow) return true;
+  return allow.has(toolName);
+}
+
+export function resolveToolset(raw, fallback = 'full') {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return { ok: true, toolset: fallback, tools: getToolsForToolset(fallback) };
+  }
+  const norm = String(raw).trim().toLowerCase();
+  if (!VALID_TOOLSETS.includes(norm)) {
+    return {
+      ok: false,
+      error: `Invalid toolset "${String(raw).slice(0, 32)}". Supported toolsets: ${VALID_TOOLSETS.join(', ')}.`,
+    };
+  }
+  return { ok: true, toolset: norm, tools: getToolsForToolset(norm) };
+}
+
+export function resolveToolsetFromSearchParams(searchParams, fallback = 'full') {
+  if (!searchParams || typeof searchParams.getAll !== 'function') {
+    return { ok: true, toolset: fallback, tools: getToolsForToolset(fallback) };
+  }
+  const vals = searchParams.getAll('toolset');
+  if (vals.length === 0) {
+    return { ok: true, toolset: fallback, tools: getToolsForToolset(fallback) };
+  }
+  if (vals.length > 1) {
+    return {
+      ok: false,
+      error: `Duplicate "toolset" query parameter is not allowed. Supported toolsets: ${VALID_TOOLSETS.join(', ')}.`,
+    };
+  }
+  if (String(vals[0]).trim() === '') {
+    return {
+      ok: false,
+      error: `Empty "toolset" query parameter. Supported toolsets: ${VALID_TOOLSETS.join(', ')}.`,
+    };
+  }
+  return resolveToolset(vals[0], fallback);
+}
+
+export const TOOLSET_SUMMARY = Object.freeze({
+  full: TOOLS.length,
+  core: getToolsForToolset('core').length,
+  security: getToolsForToolset('security').length,
+});
 
 function isLocalHttpHost(hostname) {
   const h = String(hostname || '').toLowerCase();
@@ -1644,7 +1734,7 @@ function handlePromptGet(name, args = {}) {
   return { error: 'Unknown prompt' };
 }
 
-export function handleJsonRpc(msg) {
+export function handleJsonRpc(msg, context = {}) {
   if (!isPlainObject(msg) || msg.jsonrpc !== '2.0') {
     return {
       jsonrpc: '2.0',
@@ -1710,13 +1800,25 @@ export function handleJsonRpc(msg) {
     }
 
     if (method === 'tools/list') {
-      return { jsonrpc: '2.0', id, result: { tools: TOOLS } };
+      const ts = context && context.toolset ? context.toolset : 'full';
+      return { jsonrpc: '2.0', id, result: { tools: getToolsForToolset(ts) } };
     }
 
     if (method === 'tools/call') {
       const toolName = params && params.name;
       if (!toolName || typeof toolName !== 'string' || toolName.length > 128) {
         return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Missing or invalid params.name' } };
+      }
+      const ts = context && context.toolset ? context.toolset : 'full';
+      if (!isToolAllowedInToolset(toolName, ts)) {
+        return {
+          jsonrpc: '2.0',
+          id,
+          error: {
+            code: -32602,
+            message: `Tool "${toolName.slice(0, 64)}" is not enabled in the active "${ts}" toolset. Enabled tools: ${getToolsForToolset(ts).map((t) => t.name).join(', ')}.`,
+          },
+        };
       }
       if (params && params.arguments !== undefined && !isPlainObject(params.arguments)) {
         return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params.arguments: must be an object' } };
@@ -1831,12 +1933,12 @@ export function handleJsonRpcPayload(payload, context = {}) {
     }
     const replies = [];
     for (const item of payload) {
-      const r = handleJsonRpc(item);
+      const r = handleJsonRpc(item, context);
       if (r !== null) replies.push(r);
     }
     return replies.length === 0 ? { status: 202, body: null } : { status: 200, body: replies };
   }
-  const reply = handleJsonRpc(payload);
+  const reply = handleJsonRpc(payload, context);
   return reply === null ? { status: 202, body: null } : { status: 200, body: reply };
 }
 
@@ -1911,6 +2013,13 @@ export default {
     }
 
     if (request.method === 'HEAD' && (pathname === '/health' || pathname === '/')) {
+      const tsRes = resolveToolsetFromSearchParams(url.searchParams, 'full');
+      if (!tsRes.ok) {
+        return new Response(null, {
+          status: 400,
+          headers: { 'content-type': 'application/json; charset=utf-8', ...corsHeaders() },
+        });
+      }
       return new Response(null, {
         status: 200,
         headers: {
@@ -1939,6 +2048,9 @@ export default {
     }
 
     if (request.method === 'GET' && (pathname === '/health' || pathname === '/')) {
+      const tsRes = resolveToolsetFromSearchParams(url.searchParams, 'full');
+      if (!tsRes.ok) return jsonResponse({ error: tsRes.error }, 400);
+      const endpointSuffix = tsRes.toolset === 'full' ? '' : `?toolset=${tsRes.toolset}`;
       const res = jsonResponse({
         ok: true,
         server: SERVER_INFO,
@@ -1947,8 +2059,10 @@ export default {
         transport: 'streamable-http',
         stateless: true,
         persistence: 'none',
-        mcpEndpoint: `${url.origin}/mcp`,
-        tools: TOOLS.map((t) => t.name),
+        mcpEndpoint: `${url.origin}/mcp${endpointSuffix}`,
+        toolset: tsRes.toolset,
+        toolsets: TOOLSET_SUMMARY,
+        tools: tsRes.tools.map((t) => t.name),
         resources: RESOURCES.map((r) => r.uri),
         prompts: PROMPTS.map((p) => p.name),
       });
@@ -1957,6 +2071,9 @@ export default {
     }
 
     if (request.method === 'GET' && pathname === '/.well-known/mcp/server-card.json') {
+      const tsRes = resolveToolsetFromSearchParams(url.searchParams, 'full');
+      if (!tsRes.ok) return jsonResponse({ error: tsRes.error }, 400);
+      const endpointSuffix = tsRes.toolset === 'full' ? '' : `?toolset=${tsRes.toolset}`;
       return jsonResponse({
         version: '1.0',
         protocolVersion: PROTOCOL_VERSION,
@@ -1967,19 +2084,21 @@ export default {
           title: 'Sophon MCP',
           version: SERVER_INFO.version,
           description:
-            'Read-only, zero-persistence MIT MCP server for Document Redline, Track-Changes & Review-Comment Auditing (audit_document_revisions_and_comments, SOPHON-REDLINE-001..006), Safe LLM Document Ingestion & Unified Pre-Flight Gate (prepare_document_for_llm), Layer-Aware OOXML & PDF Prompt-Injection Firewalling (SOPHON-INJ-001..006, Zero-Reinjection Defanged), Layer-Aware OOXML & PDF PII/Secret Scanning (SOPHON-PII-001..008, Zero-Echo Masked), PDF redaction & metadata auditing, OOXML (.docx/.xlsx/.pptx) security auditing, L0-L2 progressive context, L3 semantic diffing, deterministic OOXML quality & formula-graph verification, OOXML lineage & impact tracing, cross-document OOXML numeric & chart reconciliation, invisible Unicode scanning, OOXML fidelity fixtures, and 17 source-audited voice-agent benchmarks.',
+            'Read-only, zero-persistence MIT MCP server for Document Redline, Track-Changes & Review-Comment Auditing (audit_document_revisions_and_comments, SOPHON-REDLINE-001..006), Safe LLM Document Ingestion & Unified Pre-Flight Gate (prepare_document_for_llm), Layer-Aware OOXML & PDF Prompt-Injection Firewalling (SOPHON-INJ-001..006, Zero-Reinjection Defanged), Layer-Aware OOXML & PDF PII/Secret Scanning (SOPHON-PII-001..008, Zero-Echo Masked), PDF redaction & metadata auditing (with ISO 32000-1 /ToUnicode CMap decoding), OOXML (.docx/.xlsx/.pptx) security auditing, L0-L2 progressive context, L3 semantic diffing, deterministic OOXML quality & formula-graph verification, OOXML lineage & impact tracing, cross-document OOXML numeric & chart reconciliation, invisible Unicode scanning, OOXML fidelity fixtures, and 17 source-audited voice-agent benchmarks.',
           documentationUrl: 'https://cueoffice.ai/docs/mcp',
         },
         transport: {
           type: 'streamable-http',
-          endpoint: `${url.origin}/mcp`,
+          endpoint: `${url.origin}/mcp${endpointSuffix}`,
         },
+        toolset: tsRes.toolset,
+        toolsets: TOOLSET_SUMMARY,
         capabilities: {
           tools: { listChanged: false },
           resources: { subscribe: false, listChanged: false },
           prompts: { listChanged: false },
         },
-        tools: TOOLS.map((t) => ({
+        tools: tsRes.tools.map((t) => ({
           name: t.name,
           title: t.title,
           description: t.description,
@@ -2035,6 +2154,17 @@ export default {
     }
 
     if (request.method === 'POST' && pathname === '/mcp') {
+      const tsRes = resolveToolsetFromSearchParams(url.searchParams, 'full');
+      if (!tsRes.ok) {
+        return jsonResponse(
+          {
+            jsonrpc: '2.0',
+            id: null,
+            error: { code: -32600, message: tsRes.error },
+          },
+          400
+        );
+      }
       const protoHdr = String(request.headers.get('mcp-protocol-version') || '').trim();
       if (protoHdr && !SUPPORTED_PROTOCOL_VERSIONS.includes(protoHdr)) {
         return jsonResponse(
@@ -2071,7 +2201,10 @@ export default {
         );
       }
 
-      const { status, body } = handleJsonRpcPayload(payload, { protocolVersion: protoHdr || undefined });
+      const { status, body } = handleJsonRpcPayload(payload, {
+        protocolVersion: protoHdr || undefined,
+        toolset: tsRes.toolset,
+      });
       if (body === null) {
         return new Response(null, { status, headers: corsHeaders() });
       }
