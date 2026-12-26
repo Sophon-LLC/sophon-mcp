@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "sophon-mcp",
   "display_name": "Sophon MCP",
-  "version": "1.10.1",
+  "version": "1.11.0",
   "description": "Zero-dependency read-only MIT MCP server (MCP 2025-06-18 + SEP-1865 + OpenAI ChatGPT Apps SDK) for Layer-Aware OOXML & PDF Prompt-Injection Firewalling, Layer-Aware OOXML & PDF PII/Secret Scanning, local PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security auditing, Progressive OOXML Context (L0-L2), L3 Semantic Diffing, OOXML Quality & Excel Formula-Graph Verification, OOXML Lineage & Impact Tracing, Cross-Document Numeric & Chart Reconciliation, invisible Unicode scanning, and 17 open voice-agent benchmarks + 25 PDF/OOXML fidelity fixtures.",
   "author": {
     "name": "Sophon LLC",
@@ -60,6 +60,10 @@
     {
       "name": "scan_document_prompt_injection",
       "description": "Layer-aware offline prompt-injection & steganographic concealment firewall (SOPHON-INJ-001..006) for .docx, .xlsx, .pptx, and .pdf files detecting multilingual instruction overrides, tool/exfiltration hijacks, PDF 3 Tr invisible text, white-on-white, <=2pt micro-font, PPTX off-slide shapes, Unicode Tags/Bidi/zero-width stealth, delimiter spoofing, and evaluation bias manipulation with zero-reinjection defanged output."
+    },
+    {
+      "name": "prepare_document_for_llm",
+      "description": "Unified Safe LLM Document Ingestion & Pre-Flight Firewall for .docx, .xlsx, .pptx, and .pdf files: drops all hidden layers and visually concealed spans (including PDF text under dark-box fake redactions), strips invisible Unicode, neutralizes visible prompt injections, inline-masks visible PII/secrets with Zero-Echo placeholders, enforces policy verdicts (rag_ingest, strict_zero_trust, external_share_gate), and outputs token-budgeted anchor-cited safe_chunks and fenced safe_markdown."
     },
     {
       "name": "scan_invisible_unicode",

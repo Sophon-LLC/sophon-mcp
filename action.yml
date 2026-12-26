@@ -6,7 +6,7 @@ branding:
   color: 'blue'
 inputs:
   mode:
-    description: 'Audit mode: pdf (default, PDF redaction & metadata), ooxml (DOCX/XLSX/PPTX security & leaks), verify (OOXML quality & Excel formula-graph gate), reconcile (cross-document numeric/chart KPI reconciler requiring 2 paths: <source> <target>), pii (layer-aware OOXML & PDF PII/secret leak scanner), or injection (layer-aware OOXML & PDF prompt-injection & visual-concealment firewall)'
+    description: 'Audit mode: pdf (default, PDF redaction & metadata), ooxml (DOCX/XLSX/PPTX security & leaks), verify (OOXML quality & Excel formula-graph gate), reconcile (cross-document numeric/chart KPI reconciler requiring 2 paths: <source> <target>), pii (layer-aware OOXML & PDF PII/secret leak scanner), injection (layer-aware OOXML & PDF prompt-injection & visual-concealment firewall), or prepare (unified Safe LLM document ingestion & pre-flight gate)'
     required: false
     default: 'pdf'
   paths:
@@ -14,7 +14,7 @@ inputs:
     required: false
     default: '.'
   fail-on:
-    description: 'Fail threshold: high|medium|low|none (pdf/ooxml), error|warning|none (verify), mismatch|ungrounded|none (reconcile), high|medium|low|hidden|none (pii), or high|medium|low|concealed|hidden|none (injection)'
+    description: 'Fail threshold: high|medium|low|none (pdf/ooxml), error|warning|none (verify), mismatch|ungrounded|none (reconcile), high|medium|low|hidden|none (pii), high|medium|low|concealed|hidden|none (injection), or block|sanitized|none (prepare)'
     required: false
     default: ''
   canary:
@@ -97,14 +97,19 @@ runs:
             default_fail="high"
             empty_risk="clean"
             ;;
+          prepare)
+            cli_script="$GITHUB_ACTION_PATH/bin/doc-prepare.mjs"
+            default_fail="block"
+            empty_risk="allow"
+            ;;
           *)
-            echo "sophon-action: unsupported mode '$mode' (expected pdf, ooxml, verify, reconcile, pii, or injection)." >&2
+            echo "sophon-action: unsupported mode '$mode' (expected pdf, ooxml, verify, reconcile, pii, injection, or prepare)." >&2
             exit 2
             ;;
         esac
         fail_on="${INPUT_FAIL_ON:-$default_fail}"
         args=(--fail-on "$fail_on")
-        if [ -n "$INPUT_CANARY" ] && [ "$mode" != "verify" ] && [ "$mode" != "reconcile" ] && [ "$mode" != "pii" ] && [ "$mode" != "injection" ]; then
+        if [ -n "$INPUT_CANARY" ] && [ "$mode" != "verify" ] && [ "$mode" != "reconcile" ] && [ "$mode" != "pii" ] && [ "$mode" != "injection" ] && [ "$mode" != "prepare" ]; then
           args+=("--canary=$INPUT_CANARY")
         fi
         if [ -n "$INPUT_SARIF_FILE" ]; then

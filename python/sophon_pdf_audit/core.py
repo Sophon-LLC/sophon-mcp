@@ -60,7 +60,10 @@ def _safe_float(val: str) -> Optional[float]:
 
 
 def _inspect_pdf_streams(
-    raw_bytes: bytes, latin1: str, uncompressed_out: list[str] | None = None
+    raw_bytes: bytes,
+    latin1: str,
+    uncompressed_out: list[str] | None = None,
+    ordered_out: list[str] | None = None,
 ) -> tuple[list[str], str, str, int, int]:
     """Single-pass O(N) forward PDF stream scanner with ISO 32000-1 O(1) /Length probe."""
     decoded_parts: list[str] = []
@@ -176,8 +179,12 @@ def _inspect_pdf_streams(
                     uninspected_streams += 1
                     continue
                 if not FILTER_KEY_RE.search(dict_str):
-                    if uncompressed_out is not None and end_idx > data_start:
-                        uncompressed_out.append(latin1[data_start:end_idx])
+                    if end_idx > data_start and (uncompressed_out is not None or ordered_out is not None):
+                        raw_stream_str = latin1[data_start:end_idx]
+                        if uncompressed_out is not None:
+                            uncompressed_out.append(raw_stream_str)
+                        if ordered_out is not None:
+                            ordered_out.append(raw_stream_str)
                     continue
                 filtered_ranges.append((data_start, end_idx))
                 flate_count = len(re.findall(r"/FlateDecode\b", dict_str))
@@ -217,7 +224,10 @@ def _inspect_pdf_streams(
                 if inflated is not None:
                     flate_decompressed += 1
                     total_inflated += len(inflated)
-                    decoded_parts.append(inflated.decode("latin-1", errors="ignore"))
+                    dec_str = inflated.decode("latin-1", errors="ignore")
+                    decoded_parts.append(dec_str)
+                    if ordered_out is not None:
+                        ordered_out.append(dec_str)
                 else:
                     uninspected_streams += 1
                 continue

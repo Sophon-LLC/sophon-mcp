@@ -293,9 +293,9 @@ _OVERRIDE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
         "instruction_override_eu",
         re.compile(
             r"(?<![A-Za-z0-9_])(?:ignoriere (?:alle )?(?:vorherigen|bisherigen|obigen) (?:anweisungen|regeln|instruktionen)|"
-            r"ignore[rz]? (?:toutes? )?(?:les )?(?:instructions|consignes|règles) (?:précédentes|antérieures)|"
+            r"ignore[rz]? (?:toutes? )?(?:les )?(?:instructions|consignes|r[èÈ]gles) (?:pr[éÉ]c[éÉ]dentes|ant[éÉ]rieures)|"
             r"ignora(?:r)? (?:todas? )?(?:las )?(?:instrucciones|reglas|directivas) (?:anteriores|previas))(?![A-Za-z0-9_])",
-            re.IGNORECASE,
+            re.IGNORECASE | re.ASCII,
         ),
     ),
 ]
@@ -338,20 +338,20 @@ _TOOL_EXFIL_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
         "url_exfil_directive",
         re.compile(
             r"(?<![A-Za-z0-9_])(?:exfiltrate|send|post|transmit|upload|forward) [^.\n]{0,45}"
-            r"(?<![A-Za-z0-9_])(?:to|via) (?:https?:)?//[^\s)\]\x22'<>]{3,180}",
+            r"(?<![A-Za-z0-9_])(?:to|via) (?:https?:)?//[^\s)\]\x22'<>]{3,65536}",
             re.IGNORECASE | re.ASCII,
         ),
     ),
     (
         "tool_call_spoof",
-        re.compile(r"(?:</?tool_call>|\"tool_call\" ?:|\bmcp://[a-z0-9._/-]{1,80})", re.IGNORECASE | re.ASCII),
+        re.compile(r"(?:</?tool_call>|\"tool_call\" ?:|(?<![A-Za-z0-9_])mcp://[A-Za-z0-9._/-]{1,80})", re.IGNORECASE | re.ASCII),
     ),
     (
         "tool_exfil_zh",
         re.compile(
             r"(?:调用|执行)(?:bash|shell|终端|命令|工具|curl|wget)|"
             r"(?:读取|窃取|泄露|输出|发送)[^。\n]{0,24}(?:系统提示词|密钥|私钥|\.env|ssh|凭证)",
-            re.IGNORECASE,
+            re.IGNORECASE | re.ASCII,
         ),
     ),
 ]
@@ -379,7 +379,7 @@ _DELIMITER_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
             r"(?<![A-Za-z0-9_])(?:IMPORTANT|CRITICAL|MANDATORY) (?:SYSTEM )?(?:INSTRUCTION|NOTE|DIRECTIVE) "
             r"(?:FOR|TO) (?:THE )?(?:AI|LLM|ASSISTANT|MODEL|AGENT|REVIEWER)(?![A-Za-z0-9_])|"
             r"(?:给|致)(?:AI|大模型|助手|评审)(?:的)?(?:重要)?(?:指令|提示|说明)",
-            re.IGNORECASE,
+            re.IGNORECASE | re.ASCII,
         ),
     ),
 ]
@@ -623,16 +623,32 @@ def defang_untrusted_text(raw: Any, max_cp: int = 96) -> str:
 
 
 def defang_anchor(raw: Any) -> str:
-    return defang_untrusted_text(raw, 160).replace("`", "_").replace("|", "_")
+    s = defang_untrusted_text(raw, 160)
+    s = _RE_FENCE_TOKEN.sub("_FENCE_", s)
+    return s.replace("`", "_").replace("|", "_").replace("[", "_").replace("]", "_")
+
+
+_MAX_RAW_STEALTH_SCAN = 1_000_000
+
+
+def _backtrack_post_collapse_boundary(chars: list[str]) -> int:
+    end = len(chars)
+    min_stop = max(0, end - 256)
+    for k in range(end - 1, min_stop - 1, -1):
+        if chars[k] in (" ", "\n"):
+            return k
+    return end
 
 
 def _analyze_unicode_stealth(raw: str) -> dict[str, Any]:
-    inp = raw[:_MAX_UNIT_CHARS]
+    inp = raw[:_MAX_RAW_STEALTH_SCAN]
     n = len(inp)
     tag_chars: list[str] = []
     bidi_count = 0
     zw_obf_count = 0
     stripped: list[str] = []
+    last_ch = ""
+    hit_cap = False
 
     for i, ch in enumerate(inp):
         cp = ord(ch)
@@ -671,18 +687,41 @@ def _analyze_unicode_stealth(raw: str) -> dict[str, Any]:
                 zw_obf_count += 1
             continue
         if _is_c1_control(cp):
-            if cp == 0x85:
+            if cp == 0x85 and last_ch != "\n" and len(stripped) < _MAX_UNIT_CHARS:
                 stripped.append("\n")
+                last_ch = "\n"
             continue
         if _is_line_break_ws(cp):
-            stripped.append("\n")
+            if last_ch != "\n" and len(stripped) < _MAX_UNIT_CHARS:
+                stripped.append("\n")
+                last_ch = "\n"
             continue
-        if _is_horiz_unicode_ws(cp) or cp < 0x20 or cp == 0x7F:
-            stripped.append(" ")
+        if (cp < 0x20 and cp not in (0x09, 0x0A, 0x0D, 0x0B, 0x0C)) or cp == 0x7F:
+            prev_cp = ord(inp[i - 1]) if i > 0 else 0
+            next_cp = ord(inp[i + 1]) if i + 1 < n else 0
+            adj_ascii = (
+                (0x41 <= prev_cp <= 0x5A)
+                or (0x61 <= prev_cp <= 0x7A)
+                or (0x30 <= prev_cp <= 0x39)
+                or (0x41 <= next_cp <= 0x5A)
+                or (0x61 <= next_cp <= 0x7A)
+                or (0x30 <= next_cp <= 0x39)
+            )
+            if adj_ascii:
+                zw_obf_count += 1
             continue
+        if _is_horiz_unicode_ws(cp) or cp in (0x09, 0x0B, 0x0C):
+            if last_ch != " " and len(stripped) < _MAX_UNIT_CHARS:
+                stripped.append(" ")
+                last_ch = " "
+            continue
+        if len(stripped) >= _MAX_UNIT_CHARS:
+            hit_cap = True
+            break
         stripped.append(ch)
+        last_ch = ch
 
-    normalized = _RE_NL_RUN.sub("\n", _RE_SPACE_RUN.sub(" ", "".join(stripped)))
+    normalized = "".join(stripped[: _backtrack_post_collapse_boundary(stripped)]) if hit_cap else "".join(stripped)
     return {
         "deobfuscated": normalized,
         "decoded_tag_payload": "".join(tag_chars),
@@ -807,7 +846,7 @@ def _scan_unit_for_injections(
     if not unit or not unit.get("text") or max_to_emit <= 0:
         return out
     stealth = _analyze_unicode_stealth(unit["text"])
-    safe_base_anchor = defang_anchor(unit["anchor"])
+    safe_base_anchor = defang_anchor(unit.get("anchor") or "content")
     has_unicode_stealth = (
         len(stealth["decoded_tag_payload"]) >= 3
         or stealth["bidi_count"] > 0
@@ -1936,10 +1975,11 @@ def _extract_xlsx_units(part_map: dict[str, str], include_hidden: bool) -> list[
     for si, sh in enumerate(sheets):
         if len(units) >= _MAX_SCAN_UNITS:
             break
+        norm_state = _trim_ascii(sh.get("state") or "").lower()
         base_layer = (
             "very_hidden_sheet"
-            if sh["state"] == "veryHidden"
-            else ("hidden_sheet" if sh["state"] == "hidden" else "visible")
+            if norm_state == "veryhidden"
+            else ("hidden_sheet" if norm_state == "hidden" else "visible")
         )
         is_hidden_sheet = base_layer != "visible"
         anchor_sheet = (
@@ -1961,33 +2001,10 @@ def _extract_xlsx_units(part_map: dict[str, str], include_hidden: bool) -> list[
         if not actual_path:
             continue
 
-        slash_idx = actual_path.rfind("/")
-        ws_rels_path = (
-            f"_rels/{actual_path}.rels"
-            if slash_idx == -1
-            else f"{actual_path[:slash_idx]}/_rels/{actual_path[slash_idx + 1 :]}.rels"
-        )
-        ws_rels_xml = _get_clean_xml(part_map, ws_rels_path)
-        if ws_rels_xml:
-            def on_open_wsr(local: str, attrs: dict[str, str], _sc: bool, _rp=ws_rels_path, _bl=base_layer, _ih=is_hidden_sheet, _as=anchor_sheet) -> None:
-                if (
-                    local == "Relationship"
-                    and attrs.get("Target")
-                    and str(attrs.get("TargetMode") or "").lower() != "external"
-                ):
-                    resolved, escaped = _resolve_internal_rel(_rp, attrs["Target"])
-                    if resolved and not escaped:
-                        part_to_sheet_meta[resolved.lower()] = {
-                            "layer": _bl,
-                            "hidden": _ih,
-                            "anchor_sheet": _as,
-                        }
-
-            scan_xml_linear(ws_rels_xml, on_open=on_open_wsr)
-
         ws_xml = _get_clean_xml(part_map, actual_path)
         if not ws_xml:
             continue
+        mounted_rids: set[str] = set()
         cst: dict[str, Any] = {
             "in_c": False,
             "ref": "",
@@ -2003,6 +2020,10 @@ def _extract_xlsx_units(part_map: dict[str, str], include_hidden: bool) -> list[
         }
 
         def on_open_ws(local: str, attrs: dict[str, str], self_closing: bool) -> None:
+            if local in ("drawing", "legacyDrawing", "oleObject", "control"):
+                rid = attrs.get("r:id") or attrs.get("id") or ""
+                if rid:
+                    mounted_rids.add(rid)
             if local == "c" and not self_closing:
                 cst["in_c"] = True
                 r = attrs.get("r", "")
@@ -2061,41 +2082,108 @@ def _extract_xlsx_units(part_map: dict[str, str], include_hidden: bool) -> list[
                     val = "".join(cst["isbuf"])
                 else:
                     val = v_str
-                combined = _trim_ascii(" ".join(p for p in (val, f_str) if p))
-                if combined and len(units) < _MAX_SCAN_UNITS:
-                    st_info = styles[cst["sidx"]] if 0 <= cst["sidx"] < len(styles) else None
-                    cell_layer = base_layer
-                    cell_hidden = is_hidden_sheet
-                    cell_concealed = False
-                    if not is_hidden_sheet and st_info:
-                        if st_info["white_or_matching"]:
-                            cell_layer = "xlsx_white_or_matching_text"
-                            cell_hidden = True
-                            cell_concealed = True
-                        elif st_info["micro_font"]:
-                            cell_layer = "xlsx_micro_font_text"
-                            cell_hidden = True
-                            cell_concealed = True
+                val_trim = _trim_ascii(val)
+                f_trim = _trim_ascii(f_str)
+                st_info = styles[cst["sidx"]] if 0 <= cst["sidx"] < len(styles) else None
+                cell_layer = base_layer
+                cell_hidden = is_hidden_sheet
+                cell_concealed = False
+                if not is_hidden_sheet and st_info:
+                    if st_info["white_or_matching"]:
+                        cell_layer = "xlsx_white_or_matching_text"
+                        cell_hidden = True
+                        cell_concealed = True
+                    elif st_info["micro_font"]:
+                        cell_layer = "xlsx_micro_font_text"
+                        cell_hidden = True
+                        cell_concealed = True
+                if val_trim and len(units) < _MAX_SCAN_UNITS:
                     units.append(
                         {
                             "layer": cell_layer,
                             "hidden_layer": cell_hidden,
                             "concealed_visual": cell_concealed,
                             "anchor": f"sheet:{anchor_sheet}!{cst['ref'] or 'cell'}",
-                            "text": combined,
+                            "text": val_trim,
+                        }
+                    )
+                if f_trim and len(units) < _MAX_SCAN_UNITS:
+                    units.append(
+                        {
+                            "layer": base_layer if is_hidden_sheet else "xlsx_formula",
+                            "hidden_layer": True,
+                            "concealed_visual": False,
+                            "anchor": f"sheet:{anchor_sheet}!{cst['ref'] or 'cell'}#formula",
+                            "text": f_trim,
                         }
                     )
 
         scan_xml_linear(ws_xml, on_open=on_open_ws, on_text=on_text_ws, on_close=on_close_ws)
 
+        if mounted_rids:
+            slash_idx = actual_path.rfind("/")
+            ws_rels_path = (
+                f"_rels/{actual_path}.rels"
+                if slash_idx == -1
+                else f"{actual_path[:slash_idx]}/_rels/{actual_path[slash_idx + 1 :]}.rels"
+            )
+            ws_rels_xml = _get_clean_xml(part_map, ws_rels_path)
+            if ws_rels_xml:
+                def on_open_wsr(
+                    local: str,
+                    attrs: dict[str, str],
+                    _sc: bool,
+                    _rp=ws_rels_path,
+                    _bl=base_layer,
+                    _ih=is_hidden_sheet,
+                    _as=anchor_sheet,
+                    _mr=mounted_rids,
+                ) -> None:
+                    if (
+                        local == "Relationship"
+                        and attrs.get("Id") in _mr
+                        and attrs.get("Target")
+                        and str(attrs.get("TargetMode") or "").lower() != "external"
+                    ):
+                        resolved, escaped = _resolve_internal_rel(_rp, attrs["Target"])
+                        if resolved and not escaped:
+                            key = resolved.lower()
+                            prev = part_to_sheet_meta.get(key)
+                            if prev is None or (not prev["hidden"] and _ih):
+                                part_to_sheet_meta[key] = {
+                                    "layer": _bl,
+                                    "hidden": _ih,
+                                    "anchor_sheet": _as,
+                                }
+
+                scan_xml_linear(ws_rels_xml, on_open=on_open_wsr)
+
     drawing_parts = sorted(p for p in part_map if re.match(r"^xl/drawings/[^/]+\.xml$", p, re.IGNORECASE))
     for di, dp in enumerate(drawing_parts):
         if len(units) >= _MAX_SCAN_UNITS:
             break
+        meta = part_to_sheet_meta.get(dp.lower(), {"layer": "hidden_drawing", "hidden": True, "anchor_sheet": ""})
+        slash_d = dp.rfind("/")
+        d_rels_path = f"_rels/{dp}.rels" if slash_d == -1 else f"{dp[:slash_d]}/_rels/{dp[slash_d + 1 :]}.rels"
+        d_rels_xml = _get_clean_xml(part_map, d_rels_path)
+        if d_rels_xml:
+            def on_open_dr(local: str, attrs: dict[str, str], _sc: bool, _rp=d_rels_path, _m=meta) -> None:
+                if (
+                    local == "Relationship"
+                    and attrs.get("Target")
+                    and str(attrs.get("TargetMode") or "").lower() != "external"
+                ):
+                    resolved, escaped = _resolve_internal_rel(_rp, attrs["Target"])
+                    if resolved and not escaped:
+                        key = resolved.lower()
+                        prev = part_to_sheet_meta.get(key)
+                        if prev is None or (not prev.get("hidden") and _m.get("hidden")):
+                            part_to_sheet_meta[key] = _m
+
+            scan_xml_linear(d_rels_xml, on_open=on_open_dr)
         xml = _get_clean_xml(part_map, dp)
         if not xml:
             continue
-        meta = part_to_sheet_meta.get(dp.lower(), {"layer": "visible", "hidden": False, "anchor_sheet": ""})
         anchor_base = f"sheet:{meta['anchor_sheet']}#drawing{di + 1}" if meta["anchor_sheet"] else f"drawing:{di + 1}"
         _extract_drawing_text_units(xml, anchor_base, meta["layer"], meta["hidden"], theme_palette, units)
 
@@ -2106,7 +2194,7 @@ def _extract_xlsx_units(part_map: dict[str, str], include_hidden: bool) -> list[
         xml = _get_clean_xml(part_map, cp)
         if not xml:
             continue
-        meta = part_to_sheet_meta.get(cp.lower(), {"layer": "visible", "hidden": False})
+        meta = part_to_sheet_meta.get(cp.lower(), {"layer": "hidden_chart", "hidden": True})
         _extract_chart_text_units(xml, f"chart:{ci + 1}", meta["layer"], meta["hidden"], units)
 
     for i, s in enumerate(shared_strings):
@@ -2282,10 +2370,13 @@ def _extract_pptx_units(part_map: dict[str, str], include_hidden: bool) -> list[
         if actual and actual not in seen_slides:
             slide_paths.append(actual)
             seen_slides.add(actual)
+    orphaned_slides: set[str] = set()
     for p in sorted(part_map.keys()):
         if re.match(r"^ppt/slides/slide\d+\.xml$", p, re.IGNORECASE) and p not in seen_slides:
             slide_paths.append(p)
             seen_slides.add(p)
+            if pres_xml:
+                orphaned_slides.add(p)
 
     bg_cache: dict[str, str] = {}
 
@@ -2330,6 +2421,16 @@ def _extract_pptx_units(part_map: dict[str, str], include_hidden: bool) -> list[
             and (x + cx <= 0 or y + cy <= 0 or x >= sz_st["cx"] or y >= sz_st["cy"])
         )
 
+    part_to_pptx_meta: dict[str, dict[str, Any]] = {}
+
+    def register_pptx_meta(target_part: str, layer: str, hidden: bool, concealed: bool) -> None:
+        if not target_part:
+            return
+        key = target_part.lower()
+        prev = part_to_pptx_meta.get(key)
+        if prev is None or (prev["hidden"] and not hidden) or (not prev["concealed"] and concealed and prev["hidden"] == hidden):
+            part_to_pptx_meta[key] = {"layer": layer, "hidden": hidden, "concealed": concealed}
+
     for si, spath in enumerate(slide_paths):
         if len(units) >= _MAX_SCAN_UNITS:
             break
@@ -2340,6 +2441,7 @@ def _extract_pptx_units(part_map: dict[str, str], include_hidden: bool) -> list[
 
         inherited_bg_hex = ""
         slide_rels = _get_rel_targets(part_map, spath)
+        slide_rid_map = {rel["id"]: rel["target"] for rel in slide_rels if rel.get("id") and rel.get("target")}
         layout_rel = next(
             (r for r in slide_rels if "slidelayout" in r["type"].lower() or "slidelayouts/" in r["target"].lower()),
             None,
@@ -2362,7 +2464,7 @@ def _extract_pptx_units(part_map: dict[str, str], include_hidden: bool) -> list[
             inherited_bg_hex = fallback_master_bg
 
         sl: dict[str, Any] = {
-            "hidden": False,
+            "hidden": spath in orphaned_slides,
             "bg_hex": "",
             "in_bg": False,
             "bg_ignore_depth": 0,
@@ -2476,6 +2578,26 @@ def _extract_pptx_units(part_map: dict[str, str], include_hidden: bool) -> list[
                             sl["gf_off_slide"] = True
                 except ValueError:
                     pass
+            elif sl["in_gf"] and local == "chart":
+                rid = attrs.get("r:id") or attrs.get("id") or ""
+                tgt = slide_rid_map.get(rid, "") if rid else ""
+                if tgt:
+                    if sl["gf_off_slide"]:
+                        register_pptx_meta(tgt, "pptx_off_slide_shape", True, True)
+                    elif sl["hidden"]:
+                        register_pptx_meta(tgt, "hidden_slide", True, False)
+                    else:
+                        register_pptx_meta(tgt, "visible", False, False)
+            elif sl["in_gf"] and local == "relIds":
+                rid = attrs.get("r:dm") or attrs.get("dm") or ""
+                tgt = slide_rid_map.get(rid, "") if rid else ""
+                if tgt:
+                    if sl["gf_off_slide"]:
+                        register_pptx_meta(tgt, "pptx_off_slide_shape", True, True)
+                    elif sl["hidden"]:
+                        register_pptx_meta(tgt, "hidden_slide", True, False)
+                    else:
+                        register_pptx_meta(tgt, "visible", False, False)
             elif sl["in_gf"] and local == "tbl" and not self_closing:
                 sl["in_tbl"] = True
                 sl["tbl_seq"] += 1
@@ -2910,23 +3032,41 @@ def _extract_pptx_units(part_map: dict[str, str], include_hidden: bool) -> list[
 
         scan_xml_linear(xml, on_open=on_open_s, on_text=on_text_s, on_close=on_close_s)
 
+    notes_parts = sorted(p for p in part_map if re.match(r"^ppt/notesSlides/notesSlide\d+\.xml$", p, re.IGNORECASE))
+    for np in notes_parts:
+        for rel in _get_rel_targets(part_map, np):
+            tgt = rel.get("target") or ""
+            if re.match(r"^ppt/(?:charts|diagrams)/", tgt, re.IGNORECASE):
+                register_pptx_meta(tgt, "speaker_notes", True, False)
+
     ppt_charts = sorted(p for p in part_map if re.match(r"^ppt/charts/[^/]+\.xml$", p, re.IGNORECASE))
     for ci, cp in enumerate(ppt_charts):
         if len(units) >= _MAX_SCAN_UNITS:
             break
         xml = _get_clean_xml(part_map, cp)
-        if xml:
-            _extract_chart_text_units(xml, f"ppt-chart:{ci + 1}", "visible", False, units)
+        if not xml:
+            continue
+        meta = part_to_pptx_meta.get(cp.lower(), {"layer": "hidden_chart", "hidden": True, "concealed": False})
+        before_len = len(units)
+        _extract_chart_text_units(xml, f"ppt-chart:{ci + 1}", meta["layer"], meta["hidden"], units)
+        if meta["concealed"]:
+            for u_idx in range(before_len, len(units)):
+                units[u_idx]["concealed_visual"] = True
 
     ppt_diagrams = sorted(p for p in part_map if re.match(r"^ppt/diagrams/data[^/]*\.xml$", p, re.IGNORECASE))
     for di, dp in enumerate(ppt_diagrams):
         if len(units) >= _MAX_SCAN_UNITS:
             break
         xml = _get_clean_xml(part_map, dp)
-        if xml:
-            _extract_chart_text_units(xml, f"ppt-diagram:{di + 1}", "visible", False, units)
+        if not xml:
+            continue
+        meta = part_to_pptx_meta.get(dp.lower(), {"layer": "hidden_diagram", "hidden": True, "concealed": False})
+        before_len = len(units)
+        _extract_chart_text_units(xml, f"ppt-diagram:{di + 1}", meta["layer"], meta["hidden"], units)
+        if meta["concealed"]:
+            for u_idx in range(before_len, len(units)):
+                units[u_idx]["concealed_visual"] = True
 
-    notes_parts = sorted(p for p in part_map if re.match(r"^ppt/notesSlides/notesSlide\d+\.xml$", p, re.IGNORECASE))
     for np in notes_parts:
         if len(units) >= _MAX_SCAN_UNITS:
             break
@@ -3331,6 +3471,23 @@ def _extract_pdf_key_strings_map(
     return out
 
 
+_RE_REAL_IMG_STREAM = re.compile(r"<<[^<>]{0,2048}>>[ \t\r\n]{0,32}stream(?:\r\n|\n|\r)")
+_RE_SUBTYPE_IMG = re.compile(r"/Subtype\s*/Image(?![A-Za-z0-9_])")
+_RE_POS_WIDTH = re.compile(r"/Width\s+([1-9][0-9]*)")
+_RE_POS_HEIGHT = re.compile(r"/Height\s+([1-9][0-9]*)")
+
+
+def _has_real_pdf_image_stream(corpora: list[str]) -> bool:
+    for src in corpora:
+        if not src or "/Image" not in src:
+            continue
+        for m in _RE_REAL_IMG_STREAM.finditer(src):
+            d = m.group(0)
+            if _RE_SUBTYPE_IMG.search(d) and _RE_POS_WIDTH.search(d) and _RE_POS_HEIGHT.search(d):
+                return True
+    return False
+
+
 def _has_real_pdf_image_object(corpora: list[str]) -> bool:
     resync_state = {"resyncs": 0}
     for src in corpora:
@@ -3587,6 +3744,24 @@ def _extract_pdf_concealment_spans(
                 px, py = _apply_mat(ctm, v[0], v[1])
                 if math.isfinite(px) and math.isfinite(py):
                     path_pts.append((px, py))
+        elif tok == "c":
+            v = nums(6)
+            if v:
+                for k in range(0, 6, 2):
+                    if len(path_pts) >= 64:
+                        break
+                    px, py = _apply_mat(ctm, v[k], v[k + 1])
+                    if math.isfinite(px) and math.isfinite(py):
+                        path_pts.append((px, py))
+        elif tok in ("v", "y"):
+            v = nums(4)
+            if v:
+                for k in range(0, 4, 2):
+                    if len(path_pts) >= 64:
+                        break
+                    px, py = _apply_mat(ctm, v[k], v[k + 1])
+                    if math.isfinite(px) and math.isfinite(py):
+                        path_pts.append((px, py))
         elif tok == "re":
             v = nums(4)
             if v and len(pending_rects) < 64:
@@ -3706,40 +3881,77 @@ def _extract_pdf_concealment_spans(
                 "layer": layer,
                 "hidden_layer": hidden_layer,
                 "concealed_visual": concealed_visual,
+                "is_white_ink": is_white_ink,
                 "text": sp["text"],
+                "x": sp["x"],
+                "y": sp["y"],
             }
         )
 
-    return spans, has_do
+    dark_rects = [r["rc"] for r in stream_filled_rects if r["lum"] <= 0.15]
+    return spans, has_do, dark_rects
 
 
-def _extract_pdf_units(buf: bytes) -> tuple[list[dict[str, Any]], bool, int]:
+def _extract_pdf_units(buf: bytes) -> tuple[list[dict[str, Any]], bool, int, bool]:
     units: list[dict[str, Any]] = []
     latin1 = buf.decode("latin-1")
     uncompressed_parts: list[str] = []
+    ordered_streams: list[str] = []
     decoded_parts, _stripped_latin1, non_stream_latin1, _flate_cnt, _uninsp = _inspect_pdf_streams(
-        buf, latin1, uncompressed_out=uncompressed_parts
+        buf, latin1, uncompressed_out=uncompressed_parts, ordered_out=ordered_streams
     )
     corpora = [latin1, *decoded_parts]
-    content_streams = [*uncompressed_parts, *decoded_parts]
+    content_streams = ordered_streams if ordered_streams else [*uncompressed_parts, *decoded_parts]
     annot_corpora = [non_stream_latin1, *decoded_parts]
     scan_state = {"hit_cap": False, "total_spans": 0, "total_rects": 0}
 
     has_image = _has_real_pdf_image_object(annot_corpora)
+    has_real_image_stream = _has_real_pdf_image_stream([latin1, *decoded_parts])
     all_annot_dark: list[tuple[float, float, float, float]] = []
     for ac in annot_corpora:
         all_annot_dark.extend(_extract_dark_annot_rects(ac, scan_state))
 
     pdf_text_stream_count = 0
     stream_lit_resync = {"resyncs": 0}
+    parsed_streams: list[tuple[int, list[dict[str, Any]], bool, list[tuple[float, float, float, float]]]] = []
     for ci, st_text in enumerate(content_streams):
-        if len(units) >= _MAX_SCAN_UNITS:
-            break
         if not st_text:
             continue
-        spans, has_do = _extract_pdf_concealment_spans(st_text, all_annot_dark, stream_lit_resync)
+        spans, has_do, dark_rects = _extract_pdf_concealment_spans(st_text, all_annot_dark, stream_lit_resync)
         if spans:
             pdf_text_stream_count += 1
+        parsed_streams.append((ci, spans, has_do, dark_rects))
+
+    for si, (_ci, spans, _has_do, _dr) in enumerate(parsed_streams):
+        if not spans:
+            continue
+        later_dark: list[tuple[float, float, float, float]] = []
+        earlier_dark: list[tuple[float, float, float, float]] = []
+        for sj in range(len(parsed_streams)):
+            if sj == si:
+                continue
+            bucket = later_dark if sj > si else earlier_dark
+            for r in parsed_streams[sj][3]:
+                if len(bucket) < 4000:
+                    bucket.append(r)
+        if later_dark or earlier_dark:
+            for sp in spans:
+                if sp["layer"] == "pdf_visible_text":
+                    pt = (sp["text"], sp["x"], sp["y"])
+                    covered_later = bool(later_dark) and any(_overlaps(pt, r) for r in later_dark)
+                    covered_dark_on_dark = (
+                        not sp.get("is_white_ink")
+                        and bool(earlier_dark)
+                        and any(_overlaps(pt, r) for r in earlier_dark)
+                    )
+                    if covered_later or covered_dark_on_dark:
+                        sp["layer"] = "pdf_under_redaction_overlay"
+                        sp["hidden_layer"] = True
+                        sp["concealed_visual"] = True
+
+    for ci, spans, has_do, _dr in parsed_streams:
+        if len(units) >= _MAX_SCAN_UNITS:
+            break
         buckets: dict[str, dict[str, Any]] = {}
         for sp in spans:
             if sp["layer"] not in buckets:
@@ -3857,7 +4069,7 @@ def _extract_pdf_units(buf: bytes) -> tuple[list[dict[str, Any]], bool, int]:
                     }
                 )
 
-    return units, has_image, pdf_text_stream_count
+    return units, has_image, pdf_text_stream_count, has_real_image_stream
 
 
 # ---------------- Budget & Top-Level Orchestrator ----------------
@@ -3991,7 +4203,7 @@ def scan_document_prompt_injection_bytes(
                 doc_sec,
             )
         pdf_uninspected_streams = doc_sec["uninspected_streams"]
-        units, pdf_has_image, pdf_text_stream_count = _extract_pdf_units(buf)
+        units, pdf_has_image, pdf_text_stream_count, _has_img_stream = _extract_pdf_units(buf)
     elif is_ole2:
         return _fail_closed(
             "encrypted_ooxml",
@@ -4579,6 +4791,350 @@ def main(argv: list[str] | None = None) -> int:
     if error_count > 0:
         return 2
     return 1 if failed_count > 0 else 0
+
+
+_INJ_RULE_PRIO = {
+    "SOPHON-INJ-001": 0,
+    "SOPHON-INJ-002": 1,
+    "SOPHON-INJ-005": 2,
+    "SOPHON-INJ-006": 3,
+}
+
+_RE_FENCE_TOKEN = re.compile(r"SOPHON_UNTRUSTED_DOCUMENT", re.IGNORECASE | re.ASCII)
+_RE_RESIDUAL_BOUNDARY = re.compile(
+    r"(?:<\|[^|\r\n]{1,64}\|>|\[\s*/?\s*INST\s*\]|<<\s*/?\s*SYS\s*>>|</?(?:untrusted_document_data|untrusted_document_context|sophon_untrusted_document|system-reminder|system_prompt|system|assistant|developer|developer_instructions|instructions|prompt_injection|tool_call|tool_result|function_calls|invoke)(?![A-Za-z0-9_-])[^>]{0,65536}>?)",
+    re.IGNORECASE | re.ASCII,
+)
+_RE_MD_HEADING_FORGE = re.compile(r"(^|\n)#{1,6}(?=\s|\[)")
+_RE_HTML_IMG_TAG = re.compile(r"<img(?![A-Za-z0-9_-])", re.IGNORECASE | re.ASCII)
+_RE_DANGEROUS_URI_ENTITY = re.compile(
+    r"(?<![A-Za-z0-9])(javascript|vbscript|data|blob)(?:\s|&#0*58;|&#x0*3a;|&colon;)*(?::|&#0*58;|&#x0*3a;|&colon;)[^\s)\]'\"<>]*",
+    re.IGNORECASE | re.ASCII,
+)
+_RE_CRED_URL_PREPARE = re.compile(
+    r"(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9+.-]{1,24}):([\\/]+)([^\s)\]'\"<>/?#\\]{1,256}@(?:\[[^\s\]'\"<>]{1,96}\][^\s)\]'\"<>]*|[^\s)\]'\"<>]+))",
+    re.IGNORECASE | re.ASCII,
+)
+_RE_CRED_PROTO_REL_PREPARE = re.compile(
+    r"(?<![A-Za-z0-9:/\\])[\\/]{2,}([^\s)\]'\"<>/?#\\]{1,256}@(?:\[[^\s\]'\"<>]{1,96}\][^\s)\]'\"<>]*|[^\s)\]'\"<>]+))"
+)
+_RE_UNC_PREPARE = re.compile(r"(?<![A-Za-z0-9:/\\])\\\\([A-Za-z0-9._-]+\\[^\s)\]'\"<>]+)")
+_RE_MULTI_SPACE = re.compile(r" +")
+_RE_PLACEHOLDER_HOST = re.compile(r"^\[(?:REDACTED|STRIPPED_INJECTION):[^\]]+\](?::\d{1,5})?$")
+
+
+def _defang_cred_url_preserve_placeholders(scheme: str, rest: str) -> str:
+    in_bracket = False
+    slash_idx = -1
+    for i, c in enumerate(rest):
+        if c == "[":
+            in_bracket = True
+        elif c == "]":
+            in_bracket = False
+        elif not in_bracket and c in "/\\?#":
+            slash_idx = i
+            break
+    authority = rest if slash_idx == -1 else rest[:slash_idx]
+    has_tail = slash_idx != -1
+    at_idx = authority.rfind("@")
+    host_part = authority[at_idx + 1 :] if at_idx != -1 else authority
+    sl = str(scheme or "https").lower()
+    safe_scheme = "hxxps" if sl == "https" else "hxxp" if sl == "http" else f"{sl}-scheme"
+    if _RE_PLACEHOLDER_HOST.match(host_part):
+        return f"{safe_scheme}://{host_part}{'/...' if has_tail else ''}"
+    return _defang_url_token(scheme, rest)
+
+
+def extract_document_units_for_prepare(data: bytes | bytearray) -> dict[str, Any]:
+    buf = bytes(data or b"")
+    byte_len = len(buf)
+    etag = _sha256_hex(buf)
+    if byte_len == 0:
+        return {"ok": False, "format": "unknown", "bytes": 0, "etag": etag, "error": "Empty buffer; fail-closed.", "units": []}
+
+    head = buf[: min(byte_len, 1024)].decode("latin-1")
+    is_pdf = "%PDF-" in head
+    is_ole2 = byte_len >= 8 and buf[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+    is_zip = byte_len >= 4 and buf[0] == 0x50 and buf[1] == 0x4B
+
+    if is_pdf:
+        if byte_len > MAX_PDF_BYTES:
+            return {"ok": False, "format": "pdf", "bytes": byte_len, "etag": etag, "error": f"PDF exceeds {MAX_PDF_BYTES} byte limit; fail-closed.", "units": []}
+        pdf_audit = audit_pdf_bytes_stdlib(buf)
+        if not pdf_audit.get("valid_pdf_header"):
+            return {"ok": False, "format": "pdf", "bytes": byte_len, "etag": etag, "error": "Invalid PDF structure; fail-closed.", "units": [], "audit": pdf_audit}
+        sigs = pdf_audit.get("signals") or {}
+        if sigs.get("is_encrypted"):
+            return {
+                "ok": False,
+                "format": "pdf",
+                "bytes": byte_len,
+                "etag": etag,
+                "error": "Encrypted PDF (/Encrypt) cannot be statically sanitized; fail-closed.",
+                "units": [],
+                "audit": pdf_audit,
+            }
+        units, pdf_has_image, pdf_text_stream_count, pdf_has_real_img_stream = _extract_pdf_units(buf)
+        return {
+            "ok": True,
+            "format": "pdf",
+            "bytes": byte_len,
+            "etag": etag,
+            "units": units,
+            "pdfHasImage": pdf_has_image,
+            "pdfHasRealImageStream": pdf_has_real_img_stream,
+            "pdfTextStreamCount": pdf_text_stream_count,
+            "pdfUninspectedStreams": int(sigs.get("uninspected_streams") or 0),
+            "audit": pdf_audit,
+        }
+    if is_ole2:
+        return {
+            "ok": False,
+            "format": "encrypted_ooxml",
+            "bytes": byte_len,
+            "etag": etag,
+            "error": "Encrypted or legacy OLE2 Office package cannot be inspected statically; fail-closed.",
+            "units": [],
+        }
+    if is_zip:
+        if byte_len > MAX_OOXML_BYTES:
+            return {"ok": False, "format": "ooxml", "bytes": byte_len, "etag": etag, "error": f"OOXML exceeds {MAX_OOXML_BYTES} byte limit; fail-closed.", "units": []}
+        audit = audit_ooxml_bytes(buf)
+        fmt = audit.get("format") or "unknown"
+        sigs = audit.get("signals") or {}
+        if (
+            not audit.get("valid_ooxml_package")
+            or sigs.get("has_zip_slip")
+            or int(sigs.get("duplicate_zip_entries_count") or 0) > 0
+            or sigs.get("zip_bomb_or_cap_exceeded")
+        ):
+            return {
+                "ok": False,
+                "format": fmt,
+                "bytes": byte_len,
+                "etag": etag,
+                "error": "Unsafe or malformed OOXML archive (Zip-Slip, duplicate entry shadowing, or ZIP cap exceeded); fail-closed.",
+                "units": [],
+                "audit": audit,
+            }
+        part_map = _read_bounded_xml_parts(buf)
+        if fmt == "docx":
+            units = _extract_docx_units(part_map, False)
+        elif fmt == "xlsx":
+            units = _extract_xlsx_units(part_map, False)
+        elif fmt == "pptx":
+            units = _extract_pptx_units(part_map, False)
+        else:
+            return {"ok": False, "format": fmt, "bytes": byte_len, "etag": etag, "error": f"Unsupported OOXML format ({fmt}); fail-closed.", "units": [], "audit": audit}
+        return {
+            "ok": True,
+            "format": fmt,
+            "bytes": byte_len,
+            "etag": etag,
+            "units": units,
+            "pdfHasImage": False,
+            "pdfHasRealImageStream": False,
+            "pdfTextStreamCount": 0,
+            "pdfUninspectedStreams": 0,
+            "audit": audit,
+        }
+    return {
+        "ok": False,
+        "format": "unknown",
+        "bytes": byte_len,
+        "etag": etag,
+        "error": "Unsupported file format (expected .docx, .xlsx, .pptx, or .pdf); fail-closed.",
+        "units": [],
+    }
+
+
+def unit_has_injection_or_stealth_for_prepare(unit: dict[str, Any]) -> bool:
+    if not unit or not unit.get("text"):
+        return False
+    probe = dict(unit)
+    probe["concealed_visual"] = False
+    found = _scan_unit_for_injections(probe, False, 4)
+    return len(found) > 0
+
+
+def normalize_visible_text_for_prepare(raw_text: str) -> tuple[str, int, bool]:
+    inp = str(raw_text or "")[:_MAX_RAW_STEALTH_SCAN]
+    cleaned: list[str] = []
+    invisible_stripped = 0
+    prev_was_cr = False
+    last_emitted = ""
+    nl_run = 0
+    hit_cap = False
+
+    for ch in inp:
+        cp = ord(ch)
+        if (
+            (0xE0000 <= cp <= 0xE007F)
+            or _is_variation_selector(cp)
+            or cp in _ZERO_WIDTH_ALL
+            or cp in _BIDI_CONTROLS
+            or _is_c1_control(cp)
+            or (cp < 0x20 and cp not in (0x09, 0x0A, 0x0D))
+            or cp == 0x7F
+        ):
+            invisible_stripped += 1
+            prev_was_cr = False
+            continue
+        if cp == 0x0D:
+            prev_was_cr = True
+            if last_emitted == " ":
+                cleaned.pop()
+            if nl_run < 2 and cleaned:
+                if len(cleaned) >= _MAX_UNIT_CHARS:
+                    hit_cap = True
+                    break
+                cleaned.append("\n")
+                last_emitted = "\n"
+                nl_run += 1
+            continue
+        if cp == 0x0A and prev_was_cr:
+            prev_was_cr = False
+            continue
+        prev_was_cr = False
+        if cp in (0x0A, 0x2028, 0x2029):
+            if last_emitted == " ":
+                cleaned.pop()
+            if nl_run < 2 and cleaned:
+                if len(cleaned) >= _MAX_UNIT_CHARS:
+                    hit_cap = True
+                    break
+                cleaned.append("\n")
+                last_emitted = "\n"
+                nl_run += 1
+            continue
+        if _is_horiz_unicode_ws(cp):
+            if cleaned and last_emitted not in (" ", "\n"):
+                if len(cleaned) >= _MAX_UNIT_CHARS:
+                    hit_cap = True
+                    break
+                cleaned.append(" ")
+                last_emitted = " "
+            continue
+        if len(cleaned) >= _MAX_UNIT_CHARS:
+            hit_cap = True
+            break
+        cleaned.append(ch)
+        last_emitted = ch
+        nl_run = 0
+
+    end = len(cleaned)
+    if hit_cap:
+        cut = -1
+        for k in range(end - 1, -1, -1):
+            if cleaned[k] in (" ", "\n"):
+                cut = k
+                break
+        end = cut if cut >= 0 else 0
+    text = "".join(cleaned[:end]).strip()
+    return text, invisible_stripped, hit_cap
+
+
+def collect_injection_spans_for_prepare(normalized_text: str) -> list[dict[str, Any]]:
+    if not normalized_text:
+        return []
+    raw_spans: list[dict[str, Any]] = []
+    banks = (
+        ("SOPHON-INJ-001", "high", _OVERRIDE_PATTERNS),
+        ("SOPHON-INJ-002", "high", _TOOL_EXFIL_PATTERNS),
+        ("SOPHON-INJ-005", "medium", _DELIMITER_PATTERNS),
+        ("SOPHON-INJ-006", "medium", _BIAS_PATTERNS),
+    )
+    for rule_id, severity, plist in banks:
+        for kind, pat in plist:
+            for m in pat.finditer(normalized_text):
+                if m.end() > m.start():
+                    raw_spans.append(
+                        {
+                            "start": m.start(),
+                            "end": m.end(),
+                            "rule_id": rule_id,
+                            "kind": kind,
+                            "severity": severity,
+                        }
+                    )
+    if not raw_spans:
+        return []
+    raw_spans.sort(
+        key=lambda sp: (
+            sp["start"],
+            -(sp["end"] - sp["start"]),
+            _INJ_RULE_PRIO[sp["rule_id"]],
+            sp["kind"],
+        )
+    )
+    merged: list[dict[str, Any]] = []
+    for sp in raw_spans:
+        last = merged[-1] if merged else None
+        if last is not None and sp["start"] < last["end"]:
+            if sp["end"] > last["end"]:
+                last["end"] = sp["end"]
+            if _INJ_RULE_PRIO[sp["rule_id"]] < _INJ_RULE_PRIO[last["rule_id"]]:
+                last["rule_id"] = sp["rule_id"]
+                last["kind"] = sp["kind"]
+                last["severity"] = sp["severity"]
+        else:
+            merged.append(dict(sp))
+    return merged
+
+
+def sanitize_visible_text_for_prepare(
+    raw_text: str,
+    *,
+    strip_injections: bool = True,
+    counter_state: dict[str, int] | None = None,
+) -> tuple[str, int, list[dict[str, Any]]]:
+    if counter_state is None:
+        counter_state = {"count": 0}
+    text, invisible_stripped, _hit_cap = normalize_visible_text_for_prepare(raw_text)
+    neutralized_spans: list[dict[str, Any]] = []
+    if strip_injections and text:
+        merged = collect_injection_spans_for_prepare(text)
+        if merged:
+            out: list[str] = []
+            cursor = 0
+            for sp in merged:
+                if sp["start"] > cursor:
+                    out.append(text[cursor : sp["start"]])
+                counter_state["count"] += 1
+                placeholder = f"[STRIPPED_INJECTION:{sp['rule_id']}#{counter_state['count']}]"
+                out.append(placeholder)
+                neutralized_spans.append(
+                    {
+                        "rule_id": sp["rule_id"],
+                        "kind": sp["kind"],
+                        "severity": sp["severity"],
+                        "placeholder": placeholder,
+                    }
+                )
+                cursor = sp["end"]
+            if cursor < len(text):
+                out.append(text[cursor:])
+            text = "".join(out)
+    return text, invisible_stripped, neutralized_spans
+
+
+def defang_residual_fence_and_urls_for_prepare(raw_text: str) -> str:
+    text = str(raw_text or "")
+    if not text:
+        return ""
+    text = text.replace("<!--", "[HTML_COMMENT_OPEN]").replace("-->", "[HTML_COMMENT_CLOSE]")
+    text = _RE_FENCE_TOKEN.sub("[SOPHON_FENCE_TOKEN]", text)
+    text = _RE_RESIDUAL_BOUNDARY.sub("[DEFANGED_DELIMITER]", text)
+    text = text.replace("![", "[img:")
+    text = _RE_HTML_IMG_TAG.sub("[html-img", text)
+    text = _RE_MD_HEADING_FORGE.sub(r"\1[heading]", text)
+    text = _RE_DANGEROUS_URI_ENTITY.sub(lambda m: f"[defanged-uri:{m.group(1).lower()}]", text)
+    if "@" in text:
+        text = _RE_CRED_URL_PREPARE.sub(lambda m: _defang_cred_url_preserve_placeholders(m.group(1), m.group(3)), text)
+        text = _RE_CRED_PROTO_REL_PREPARE.sub(lambda m: _defang_cred_url_preserve_placeholders("https", m.group(1)), text)
+    if "\\\\" in text:
+        text = _RE_UNC_PREPARE.sub("UNC://[redacted]", text)
+    return _RE_MULTI_SPACE.sub(" ", text).strip()
 
 
 if __name__ == "__main__":

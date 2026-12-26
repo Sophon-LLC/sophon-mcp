@@ -30,6 +30,7 @@ function isPdfDelimiter(ch) {
 function inspectPdfStreams(buf, latin1) {
   const decodedParts = [];
   const uncompressedParts = [];
+  const orderedStreams = [];
   const filteredRanges = [];
   const allStreamRanges = [];
   let flateDecompressed = 0;
@@ -183,7 +184,9 @@ function inspectPdfStreams(buf, latin1) {
 
         if (!hasFilter) {
           if (endIdx > dataStart) {
-            uncompressedParts.push(latin1.slice(dataStart, endIdx));
+            const rawStreamStr = latin1.slice(dataStart, endIdx);
+            uncompressedParts.push(rawStreamStr);
+            orderedStreams.push(rawStreamStr);
           }
           continue;
         }
@@ -216,7 +219,9 @@ function inspectPdfStreams(buf, latin1) {
         if (inflated) {
           flateDecompressed += 1;
           totalInflatedBytes += inflated.length;
-          decodedParts.push(inflated.toString('latin1'));
+          const decStr = inflated.toString('latin1');
+          decodedParts.push(decStr);
+          orderedStreams.push(decStr);
         }
         continue;
       }
@@ -245,7 +250,7 @@ function inspectPdfStreams(buf, latin1) {
   const strippedLatin1 = stripRanges(filteredRanges);
   const nonStreamLatin1 = stripRanges(allStreamRanges);
 
-  return { decodedParts, uncompressedParts, strippedLatin1, nonStreamLatin1, flateDecompressed, uninspectedStreams };
+  return { decodedParts, uncompressedParts, orderedStreams, strippedLatin1, nonStreamLatin1, flateDecompressed, uninspectedStreams };
 }
 
 const MAX_SPANS_TOTAL = 25000;

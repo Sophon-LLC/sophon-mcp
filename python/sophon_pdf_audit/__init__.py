@@ -16,8 +16,9 @@ from .ooxml_trace import trace_ooxml_bytes
 from .ooxml_reconcile import reconcile_ooxml_bytes
 from .doc_pii import scan_document_pii_bytes
 from .doc_injection import scan_document_prompt_injection_bytes
+from .doc_prepare import prepare_document_for_llm_bytes
 
-__version__ = "1.10.1"
+__version__ = "1.11.0"
 __all__ = [
     "__version__",
     "PdfRedactionLeakError",
@@ -34,5 +35,6 @@ __all__ = [
     "reconcile_ooxml_bytes",
     "scan_document_pii_bytes",
     "scan_document_prompt_injection_bytes",
+    "prepare_document_for_llm_bytes",
     "filter_safe_pdfs",
 ]

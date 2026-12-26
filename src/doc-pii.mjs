@@ -135,7 +135,8 @@ export const SARIF_PII_RULES = [
   },
 ];
 
-const MAX_SCAN_UNITS = 4000;
+const MAX_SCAN_UNITS = 10000;
+const RE_PII_EXTRA_SPLITTERS = /[\u0000-\u0008\u000e-\u001f\u007f-\u009f\u034f\u180e\ufe00-\ufe0f]|[\u{E0100}-\u{E01EF}]/gu;
 const MAX_UNIT_CHUNK_CP = 131072; // 128 KiB codepoint chunks, whitespace-aligned
 const MAX_CHUNKS_PER_UNIT = 4;
 const MAX_RAW_FINDINGS = 500;
@@ -498,7 +499,13 @@ function collectMatchesInText(src, cpIdx) {
     pushMatch(m.index, m.index + m[0].length, 'SOPHON-PII-001', 'google_api_key', 'high', `AIza****${m[0].slice(-4)}`);
   }
 
-  // Generic RFC 3986 / WHATWG credentialed URI parser (handles special single-slash/backslash schemes, sftp/ssh/ldap/smtp/mssql, empty-user redis://:pass@, IPv6, email users, '@' in password)
+  // Generic RFC 3986 / WHATWG credentialed URI parser (handles special single-slash/backslash schemes, sftp/ssh/ldap/smtp/mssql, empty-user redis://:pass@, single-token userinfo, IPv6, email users, '@' & '|' in password)
+  const isLikelySingleTokenUserinfo = (u) => {
+    if (u.length < 8 || u.length > 128) return false;
+    const low = u.toLowerCase();
+    if (PLACEHOLDER_PASSWORDS.has(low) || low.includes('example') || /^[*xX]+$/.test(u)) return false;
+    return /[0-9]/.test(u) || (/[A-Z]/.test(u) && /[a-z]/.test(u)) || /[_~+=-]/.test(u) || u.length >= 16;
+  };
   RE_URI_SCHEME.lastIndex = 0;
   while ((m = RE_URI_SCHEME.exec(src)) !== null) {
     const scheme = (m[1] || m[2]).toLowerCase();
@@ -507,7 +514,7 @@ function collectMatchesInText(src, cpIdx) {
     let authEnd = authStart;
     while (authEnd < scanLimit) {
       const ch = src[authEnd];
-      if (/\s/.test(ch) || ch === '/' || ch === '?' || ch === '#' || ch === '"' || ch === "'" || ch === '<' || ch === '>' || ch === '`' || ch === '\\' || ch === '|') {
+      if (/\s/.test(ch) || ch === '/' || ch === '?' || ch === '#' || ch === '"' || ch === "'" || ch === '<' || ch === '>' || ch === '\\') {
         break;
       }
       authEnd += 1;
@@ -525,7 +532,13 @@ function collectMatchesInText(src, cpIdx) {
     const spanEnd = authStart + atIdx + 1 + hostPort.length;
     const userinfo = authority.slice(0, atIdx);
     const colonIdx = userinfo.indexOf(':');
-    if (colonIdx < 0) continue;
+    if (colonIdx < 0) {
+      if (!isLikelySingleTokenUserinfo(userinfo)) continue;
+      const safeHost = maskHostPort(hostPort);
+      pushMatch(m.index, spanEnd, 'SOPHON-PII-001', 'credentialed_uri', 'high', `${scheme}://****@${safeHost}`);
+      RE_URI_SCHEME.lastIndex = spanEnd;
+      continue;
+    }
     const user = userinfo.slice(0, colonIdx);
     const pass = userinfo.slice(colonIdx + 1);
     if (user.length > 128 || pass.length < 2 || pass.length > 128) continue;
@@ -545,7 +558,7 @@ function collectMatchesInText(src, cpIdx) {
     let authEnd = authStart;
     while (authEnd < scanLimit) {
       const ch = src[authEnd];
-      if (/\s/.test(ch) || ch === '/' || ch === '?' || ch === '#' || ch === '"' || ch === "'" || ch === '<' || ch === '>' || ch === '`' || ch === '\\' || ch === '|') {
+      if (/\s/.test(ch) || ch === '/' || ch === '?' || ch === '#' || ch === '"' || ch === "'" || ch === '<' || ch === '>' || ch === '\\') {
         break;
       }
       authEnd += 1;
@@ -563,14 +576,20 @@ function collectMatchesInText(src, cpIdx) {
     const spanEnd = authStart + atIdx + 1 + hostPort.length;
     const userinfo = authority.slice(0, atIdx);
     const colonIdx = userinfo.indexOf(':');
-    if (colonIdx < 0) continue;
+    const maskedPrefix = prefix === '\\\\' ? 'UNC://' : '//';
+    if (colonIdx < 0) {
+      if (!isLikelySingleTokenUserinfo(userinfo)) continue;
+      const safeHost = maskHostPort(hostPort);
+      pushMatch(m.index, spanEnd, 'SOPHON-PII-001', 'credentialed_uri', 'high', `${maskedPrefix}****@${safeHost}`);
+      RE_PROTO_REL_OR_UNC.lastIndex = spanEnd;
+      continue;
+    }
     const user = userinfo.slice(0, colonIdx);
     const pass = userinfo.slice(colonIdx + 1);
     if (user.length > 128 || pass.length < 2 || pass.length > 128) continue;
     const lowPass = pass.toLowerCase();
     if (PLACEHOLDER_PASSWORDS.has(lowPass) || lowPass.includes('example') || /^[*xX]+$/.test(pass)) continue;
     const safeHost = maskHostPort(hostPort);
-    const maskedPrefix = prefix === '\\\\' ? 'UNC://' : '//';
     pushMatch(m.index, spanEnd, 'SOPHON-PII-001', 'credentialed_uri', 'high', `${maskedPrefix}***:****@${safeHost}`);
     RE_PROTO_REL_OR_UNC.lastIndex = spanEnd;
   }
@@ -757,8 +776,9 @@ function redactSummaryTagPreview(rawTag) {
   return out.join('');
 }
 
-function buildGloballyRedactedFindings(unit, includeHidden, maxToEmit) {
-  const chunks = splitUnitTextIntoChunks(unit.text);
+function buildGloballyRedactedFindings(unit, includeHidden, maxToEmit, stripInvisible = true) {
+  const unitText = stripInvisible && unit.text ? String(unit.text).replace(RE_PII_EXTRA_SPLITTERS, '') : unit.text;
+  const chunks = splitUnitTextIntoChunks(unitText);
   const out = [];
   for (const chunk of chunks) {
     if (out.length >= maxToEmit) break;
@@ -2307,7 +2327,7 @@ export function scanDocumentPiiBuffer(buf, options = {}) {
   for (const unit of units) {
     if (rawFindings.length >= MAX_RAW_FINDINGS) break;
     const remaining = MAX_RAW_FINDINGS - rawFindings.length;
-    const found = buildGloballyRedactedFindings(unit, includeHidden, remaining);
+    const found = buildGloballyRedactedFindings(unit, includeHidden, remaining, stripInvisible);
     for (const f of found) {
       rawFindings.push(f);
     }
@@ -2405,6 +2425,73 @@ export function scanDocumentPiiBuffer(buf, options = {}) {
     document_security_summary: docSecuritySummary,
     findings: findingsOut,
   };
+}
+
+export function collectPiiSpansForPrepare(rawText) {
+  const src = wellFormed(rawText);
+  if (!src) return [];
+  const cpIdx = buildCodepointIndex(src);
+  return collectMatchesInText(src, cpIdx).map((sp) => ({
+    start: sp.start,
+    end: sp.end,
+    rule_id: sp.ruleId,
+    kind: sp.kind,
+    severity: sp.severity,
+    masked_preview: sp.masked,
+  }));
+}
+
+export function maskVisibleTextPiiForPrepare(rawText, counterState = { count: 0 }) {
+  const src = wellFormed(rawText);
+  if (!src) return { text: '', maskedSpans: [] };
+  const cpIdx = buildCodepointIndex(src);
+  const accepted = collectMatchesInText(src, cpIdx);
+  if (accepted.length === 0) {
+    return { text: src, maskedSpans: [] };
+  }
+  const out = [];
+  const maskedSpans = [];
+  let cursor = 0;
+  for (const sp of accepted) {
+    if (sp.start > cursor) out.push(src.slice(cursor, sp.start));
+    counterState.count += 1;
+    const placeholder = `[REDACTED:${sp.ruleId}#${counterState.count}]`;
+    out.push(placeholder);
+    maskedSpans.push({
+      rule_id: sp.ruleId,
+      kind: sp.kind,
+      severity: sp.severity,
+      placeholder,
+      masked_preview: sp.masked,
+    });
+    cursor = sp.end;
+  }
+  if (cursor < src.length) out.push(src.slice(cursor));
+  let result = out.join('');
+  // Mandatory second-pass zero-echo check in case adjacent tokens formed a residual pattern
+  const verifyCpIdx = buildCodepointIndex(result);
+  const residual = collectMatchesInText(result, verifyCpIdx);
+  if (residual.length > 0) {
+    const out2 = [];
+    let cur2 = 0;
+    for (const sp of residual) {
+      if (sp.start > cur2) out2.push(result.slice(cur2, sp.start));
+      counterState.count += 1;
+      const placeholder = `[REDACTED:${sp.ruleId}#${counterState.count}]`;
+      out2.push(placeholder);
+      maskedSpans.push({
+        rule_id: sp.ruleId,
+        kind: sp.kind,
+        severity: sp.severity,
+        placeholder,
+        masked_preview: sp.masked,
+      });
+      cur2 = sp.end;
+    }
+    if (cur2 < result.length) out2.push(result.slice(cur2));
+    result = out2.join('');
+  }
+  return { text: result, maskedSpans };
 }
 
 export { MAX_OOXML_BYTES, MAX_PDF_BYTES };

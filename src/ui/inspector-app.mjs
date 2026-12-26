@@ -5,7 +5,7 @@ import {
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
 
-const APP_VERSION = '1.10.1';
+const APP_VERSION = '1.11.0';
 const MAX_SINGLE_FILE_BYTES = 5 * 1024 * 1024;
 const MAX_DIFF_FILE_BYTES = 3 * 1024 * 1024;
 
@@ -25,6 +25,8 @@ let reconcileFilter = 'all';
 let piiFilter = 'all';
 let injectionFilter = 'all';
 let injectionIncludeHidden = false;
+let preparePolicy = 'rag_ingest';
+let prepareCopied = false;
 let statusError = '';
 let unicodeDraft = '';
 let busy = false;
@@ -548,6 +550,7 @@ function parsePayload(result) {
 function detectMode(payload) {
   if (!payload || typeof payload !== 'object') return 'empty';
   if (payload.view === 'cue_office_inspector_home') return 'welcome';
+  if (typeof payload.verdict === 'string' && Array.isArray(payload.safe_chunks) && payload.quarantined_summary) return 'prepare';
   if (payload.defanged_output === true && Array.isArray(payload.findings)) return 'injection';
   if (payload.zero_echo_masked === true && Array.isArray(payload.findings)) return 'pii';
   if (Array.isArray(payload.reconciliations) && typeof payload.score === 'number') return 'reconcile';
@@ -781,6 +784,19 @@ function buildLoadedFileBar(activeMode) {
         'upload'
       );
     });
+    const prepPdfBtn = el('button', 'chip' + (activeMode === 'prepare' ? ' chip-active' : ''), 'Safe LLM Prep');
+    prepPdfBtn.type = 'button';
+    prepPdfBtn.disabled = busy;
+    prepPdfBtn.addEventListener('click', () => {
+      prepareCopied = false;
+      return invokeServerTool(
+        'prepare_document_for_llm',
+        { document_base64: loadedFile.base64, policy: preparePolicy },
+        'Sanitizing PDF & evaluating unified pre-flight gate...',
+        'upload'
+      );
+    });
+    actions.appendChild(prepPdfBtn);
     actions.appendChild(pdfBtn);
     actions.appendChild(injPdfBtn);
     actions.appendChild(piiPdfBtn);
@@ -820,6 +836,19 @@ function buildLoadedFileBar(activeMode) {
     tBtn.type = 'button';
     tBtn.disabled = busy;
     tBtn.addEventListener('click', () => invokeServerTool('trace_ooxml_lineage', { ooxml_base64: loadedFile.base64 }, 'Tracing OOXML formula lineage & impact...', 'upload'));
+    const prepBtn = el('button', 'chip' + (activeMode === 'prepare' ? ' chip-active' : ''), 'Safe LLM Prep');
+    prepBtn.type = 'button';
+    prepBtn.disabled = busy;
+    prepBtn.addEventListener('click', () => {
+      prepareCopied = false;
+      return invokeServerTool(
+        'prepare_document_for_llm',
+        { document_base64: loadedFile.base64, policy: preparePolicy },
+        'Sanitizing OOXML & evaluating unified pre-flight gate...',
+        'upload'
+      );
+    });
+    actions.appendChild(prepBtn);
     actions.appendChild(qBtn);
     actions.appendChild(aBtn);
     actions.appendChild(injBtn);
@@ -874,6 +903,23 @@ function renderWelcome(payload) {
   demoSec.appendChild(el('div', 'section-title', '1-Click Live Interactive Diagnostics'));
   const demoGrid = el('div', 'card-grid');
   const demos = [
+    {
+      id: 'demo-prepare',
+      title: 'Safe LLM Document Prep & Gate',
+      tool: 'prepare_document_for_llm',
+      desc: 'Unified pre-flight gate: drops hidden & concealed layers, strips invisible Unicode, neutralizes visible injections, masks PII/secrets (Zero-Echo), and outputs fenced safe_markdown.',
+      btn: 'Run Safe Prep Demo',
+      run: () => {
+        preparePolicy = 'rag_ingest';
+        prepareCopied = false;
+        return invokeServerTool(
+          'prepare_document_for_llm',
+          { document_base64: buildDemoInjectionAttackDocxBase64(), policy: 'rag_ingest' },
+          'Sanitizing poisoned DOCX & building safe LLM Markdown...',
+          'demo'
+        );
+      },
+    },
     {
       id: 'demo-injection',
       title: 'Prompt-Injection & Stego Firewall',
@@ -2107,6 +2153,160 @@ function renderInjectionScan(payload) {
   return wrap;
 }
 
+function renderPrepare(payload) {
+  const wrap = el('div', 'stack');
+  const q = payload.quarantined_summary || {};
+  const rb = payload.risk_breakdown || {};
+  const pol = String(payload.policy || 'rag_ingest');
+  preparePolicy = pol;
+  const verdict = String(payload.verdict || 'BLOCK_RECOMMENDED');
+  const tone = verdict === 'ALLOW' ? 'ok' : verdict === 'ALLOW_WITH_SANITIZATION' ? 'warn' : 'danger';
+  const fmt = String(payload.format || 'document').toUpperCase();
+
+  wrap.appendChild(
+    buildHeader(
+      'Safe LLM Document Prep & Pre-Flight Gate',
+      fmt + ' · Policy: ' + pol + ' · Zero-Echo & Zero-Reinjection',
+      verdict + ' · ' + String(payload.trust_score) + '/100',
+      tone
+    )
+  );
+  const errNode = buildErrorBanner();
+  if (errNode) wrap.appendChild(errNode);
+  const fBar = buildLoadedFileBar('prepare');
+  if (fBar) wrap.appendChild(fBar);
+
+  const reasons = Array.isArray(payload.block_reasons) ? payload.block_reasons : [];
+  if (reasons.length > 0) {
+    wrap.appendChild(el('div', 'banner banner-danger', 'BLOCKED (' + pol + '): ' + reasons.join(' · ')));
+  } else if (verdict === 'ALLOW_WITH_SANITIZATION') {
+    wrap.appendChild(
+      el(
+        'div',
+        'banner banner-warn',
+        'SANITIZED FOR LLM INGESTION: dropped ' +
+          String(q.hidden_layers_dropped || 0) +
+          ' hidden + ' +
+          String(q.concealed_visual_dropped || 0) +
+          ' concealed layer(s), neutralized ' +
+          String(q.injections_neutralized || 0) +
+          ' injection(s), masked ' +
+          String(q.pii_tokens_masked || 0) +
+          ' PII/secret token(s).'
+      )
+    );
+  } else {
+    wrap.appendChild(el('div', 'banner banner-ok', 'CLEAN DOCUMENT: 0 hidden threats, 0 injections, 0 PII leaks detected.'));
+  }
+
+  const kpis = el('div', 'kpi-grid');
+  kpis.appendChild(kpi('Trust Score', String(payload.trust_score) + ' / 100', tone));
+  kpis.appendChild(kpi('Verdict', verdict, tone));
+  kpis.appendChild(kpi('Hidden / Concealed Dropped', String(q.hidden_layers_dropped || 0) + ' / ' + String(q.concealed_visual_dropped || 0), (q.concealed_visual_dropped || 0) > 0 ? 'danger' : (q.hidden_layers_dropped || 0) > 0 ? 'warn' : 'ok'));
+  kpis.appendChild(kpi('Injections Neutralized', String(q.injections_neutralized || 0), (q.injections_neutralized || 0) > 0 ? 'warn' : 'ok'));
+  kpis.appendChild(kpi('PII / Secrets Masked', String(q.pii_tokens_masked || 0), (q.pii_tokens_masked || 0) > 0 ? 'warn' : 'ok'));
+  kpis.appendChild(kpi('Safe Chunks (Est. Tokens)', String((payload.budget && payload.budget.chunks_returned) || 0) + ' (' + String((payload.budget && payload.budget.safe_markdown_est_tokens) || 0) + 't)', 'info'));
+  wrap.appendChild(kpis);
+
+  // Policy Switcher & Copy Safe Markdown Action Bar
+  const actionBar = el('div', 'chip-bar');
+  if (canCallServerTools() && lastInputArgs && (lastInputArgs.document_base64 || lastInputArgs.file_path)) {
+    const policies = [
+      ['rag_ingest', 'Policy: rag_ingest'],
+      ['strict_zero_trust', 'Policy: strict_zero_trust'],
+      ['external_share_gate', 'Policy: external_share_gate'],
+    ];
+    for (const [pKey, pLbl] of policies) {
+      const pBtn = el('button', 'chip' + (pol === pKey ? ' chip-active' : ''), pLbl);
+      pBtn.type = 'button';
+      pBtn.dataset.prepPolicy = pKey;
+      pBtn.disabled = busy;
+      pBtn.addEventListener('click', () => {
+        const nextArgs = {};
+        if (typeof lastInputArgs.file_path === 'string' && lastInputArgs.file_path) nextArgs.file_path = lastInputArgs.file_path;
+        else if (typeof lastInputArgs.document_base64 === 'string' && lastInputArgs.document_base64) nextArgs.document_base64 = lastInputArgs.document_base64;
+        else return;
+        nextArgs.policy = pKey;
+        if (lastInputArgs.max_tokens) nextArgs.max_tokens = lastInputArgs.max_tokens;
+        if (typeof lastInputArgs.mask_pii === 'boolean') nextArgs.mask_pii = lastInputArgs.mask_pii;
+        if (typeof lastInputArgs.strip_injections === 'boolean') nextArgs.strip_injections = lastInputArgs.strip_injections;
+        if (typeof lastInputArgs.include_safe_markdown === 'boolean') nextArgs.include_safe_markdown = lastInputArgs.include_safe_markdown;
+        if (typeof lastInputArgs.preserve_ocr_layer === 'boolean') nextArgs.preserve_ocr_layer = lastInputArgs.preserve_ocr_layer;
+        preparePolicy = pKey;
+        prepareCopied = false;
+        return invokeServerTool('prepare_document_for_llm', nextArgs, 'Re-evaluating gate under ' + pKey + '...', activeSource || 'host');
+      });
+      actionBar.appendChild(pBtn);
+    }
+  }
+  if (payload.safe_markdown && typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    const copyBtn = el('button', 'chip', prepareCopied ? 'Copied Safe Markdown!' : 'Copy Safe Markdown');
+    copyBtn.type = 'button';
+    copyBtn.dataset.prepCopy = '1';
+    copyBtn.addEventListener('click', () => {
+      navigator.clipboard.writeText(String(payload.safe_markdown || '')).then(() => {
+        prepareCopied = true;
+        render();
+      }).catch(() => {});
+    });
+    actionBar.appendChild(copyBtn);
+  }
+  if (actionBar.children.length > 0) wrap.appendChild(actionBar);
+
+  // Quarantined Layers Summary
+  const droppedMap = q.dropped_by_layer || {};
+  const droppedKeys = Object.keys(droppedMap);
+  if (droppedKeys.length > 0) {
+    const qSec = el('div', 'section');
+    qSec.appendChild(el('div', 'section-title', 'Quarantined & Dropped Layers (Never Sent to LLM)'));
+    const qRow = el('div', 'chip-bar');
+    for (const k of droppedKeys) {
+      qRow.appendChild(pill(k + ': ' + String(droppedMap[k]), 'danger'));
+    }
+    qSec.appendChild(qRow);
+    wrap.appendChild(qSec);
+  }
+
+  // Zero-Echo Redaction & Neutralization Ledger
+  const ledger = Array.isArray(payload.redaction_ledger) ? payload.redaction_ledger : [];
+  if (ledger.length > 0) {
+    const lSec = el('div', 'section');
+    lSec.appendChild(el('div', 'section-title', 'Zero-Echo Redaction & Neutralization Ledger (' + String(ledger.length) + ')'));
+    for (const it of ledger) {
+      const cls = it.severity === 'high' ? 'danger' : it.severity === 'medium' ? 'warn' : 'info';
+      const box = el('div', 'item item-' + cls);
+      const row = el('div', 'chip-bar');
+      row.appendChild(pill(String(it.rule_id || ''), cls));
+      row.appendChild(pill(String(it.action || ''), cls));
+      row.appendChild(el('span', 'item-title', String(it.placeholder || '') + ' · ' + String(it.kind || '')));
+      box.appendChild(row);
+      box.appendChild(el('div', 'subtitle', 'Anchor: ' + String(it.anchor || '') + ' · Preview: ' + String(it.masked_preview || '')));
+      lSec.appendChild(box);
+    }
+    wrap.appendChild(lSec);
+  }
+
+  // Fenced Safe Markdown Preview
+  const mdSec = el('div', 'section');
+  mdSec.appendChild(
+    el(
+      'div',
+      'section-title',
+      'Fenced Safe LLM Markdown (' +
+        String((payload.budget && payload.budget.chunks_returned) || 0) +
+        '/' +
+        String((payload.budget && payload.budget.chunks_total) || 0) +
+        ' chunks · ' +
+        String(rb.security_risk_level || 'clean') +
+        ' security)'
+    )
+  );
+  mdSec.appendChild(el('pre', 'json-box', String(payload.safe_markdown || '')));
+  wrap.appendChild(mdSec);
+  wrap.appendChild(buildFooter());
+  return wrap;
+}
+
 function render() {
   clear(root);
   if (busy) {
@@ -2118,6 +2318,7 @@ function render() {
   }
   const mode = detectMode(lastPayload);
   if (mode === 'welcome') root.appendChild(renderWelcome(lastPayload));
+  else if (mode === 'prepare') root.appendChild(renderPrepare(lastPayload));
   else if (mode === 'injection') root.appendChild(renderInjectionScan(lastPayload));
   else if (mode === 'pii') root.appendChild(renderPiiScan(lastPayload));
   else if (mode === 'reconcile') root.appendChild(renderReconcile(lastPayload));

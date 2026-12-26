@@ -32,3 +32,10 @@
   entry: sophon-doc-injection-scan --fail-on high
   language: node
   files: (?i)\.(docx|xlsx|pptx|docm|xlsm|pptm|pdf)$
+
+- id: sophon-doc-safe-prepare
+  name: Sophon Safe LLM Document Ingestion & Unified Pre-Flight Gate
+  description: Offline zero-dependency unified security, prompt-injection, and PII/secret pre-flight gate for DOCX, XLSX, PPTX, and PDF files prior to RAG ingestion or external sharing.
+  entry: sophon-doc-prepare --policy rag_ingest --fail-on block
+  language: node
+  files: (?i)\.(docx|xlsx|pptx|docm|xlsm|pptm|pdf)$

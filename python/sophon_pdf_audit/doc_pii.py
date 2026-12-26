@@ -119,7 +119,8 @@ SARIF_PII_RULES = [
     },
 ]
 
-MAX_SCAN_UNITS = 4000
+MAX_SCAN_UNITS = 10000
+_RE_PII_EXTRA_SPLITTERS = re.compile(r"[\u0000-\u0008\u000e-\u001f\u007f-\u009f\u034f\u180e\ufe00-\ufe0f\U000e0100-\U000e01ef]")
 MAX_UNIT_CHUNK_CP = 131072
 MAX_CHUNKS_PER_UNIT = 4
 MAX_RAW_FINDINGS = 500
@@ -467,6 +468,19 @@ def _collect_matches_in_text(src: str) -> list[dict[str, Any]]:
 
     # Generic RFC 3986 credentialed URI parser
     next_uri = 0
+    def _is_likely_single_token_userinfo(u: str) -> bool:
+        if not (8 <= len(u) <= 128):
+            return False
+        low = u.lower()
+        if low in PLACEHOLDER_PASSWORDS or "example" in low or re.fullmatch(r"[*xX]+", u):
+            return False
+        return (
+            any("0" <= c <= "9" for c in u)
+            or (any("A" <= c <= "Z" for c in u) and any("a" <= c <= "z" for c in u))
+            or any(c in "_~+=-" for c in u)
+            or len(u) >= 16
+        )
+
     for m in RE_URI_SCHEME.finditer(src):
         if m.start() < next_uri:
             continue
@@ -476,7 +490,7 @@ def _collect_matches_in_text(src: str) -> list[dict[str, Any]]:
         auth_end = auth_start
         while auth_end < scan_limit:
             ch = src[auth_end]
-            if ch in _JS_WS_SET or ch in "/?#\"'<>`\\|":
+            if ch in _JS_WS_SET or ch in "/?#\"'<>\\":
                 break
             auth_end += 1
         if auth_end <= auth_start:
@@ -497,6 +511,11 @@ def _collect_matches_in_text(src: str) -> list[dict[str, Any]]:
         userinfo = authority[:at_idx]
         colon_idx = userinfo.find(":")
         if colon_idx < 0:
+            if not _is_likely_single_token_userinfo(userinfo):
+                continue
+            safe_host = _mask_host_port(host_port)
+            push_match(m.start(), span_end, "SOPHON-PII-001", "credentialed_uri", "high", f"{scheme}://****@{safe_host}")
+            next_uri = span_end
             continue
         user = userinfo[:colon_idx]
         pwd = userinfo[colon_idx + 1 :]
@@ -519,7 +538,7 @@ def _collect_matches_in_text(src: str) -> list[dict[str, Any]]:
         auth_end = auth_start
         while auth_end < scan_limit:
             ch = src[auth_end]
-            if ch in _JS_WS_SET or ch in "/?#\"'<>`\\|":
+            if ch in _JS_WS_SET or ch in "/?#\"'<>\\":
                 break
             auth_end += 1
         if auth_end <= auth_start:
@@ -539,7 +558,13 @@ def _collect_matches_in_text(src: str) -> list[dict[str, Any]]:
         span_end = auth_start + at_idx + 1 + len(host_port)
         userinfo = authority[:at_idx]
         colon_idx = userinfo.find(":")
+        masked_prefix = "UNC://" if prefix == "\\\\" else "//"
         if colon_idx < 0:
+            if not _is_likely_single_token_userinfo(userinfo):
+                continue
+            safe_host = _mask_host_port(host_port)
+            push_match(m.start(), span_end, "SOPHON-PII-001", "credentialed_uri", "high", f"{masked_prefix}****@{safe_host}")
+            next_rel = span_end
             continue
         user = userinfo[:colon_idx]
         pwd = userinfo[colon_idx + 1 :]
@@ -549,7 +574,6 @@ def _collect_matches_in_text(src: str) -> list[dict[str, Any]]:
         if low_pwd in PLACEHOLDER_PASSWORDS or "example" in low_pwd or re.fullmatch(r"[*xX]+", pwd):
             continue
         safe_host = _mask_host_port(host_port)
-        masked_prefix = "UNC://" if prefix == "\\\\" else "//"
         push_match(m.start(), span_end, "SOPHON-PII-001", "credentialed_uri", "high", f"{masked_prefix}***:****@{safe_host}")
         next_rel = span_end
 
@@ -680,6 +704,84 @@ def _redact_inline_secrets(raw_text: str) -> str:
     return "".join(out)
 
 
+def collect_pii_spans_for_prepare(raw_text: str) -> list[dict[str, Any]]:
+    src = str(raw_text or "")
+    if not src:
+        return []
+    return [
+        {
+            "start": sp["start"],
+            "end": sp["end"],
+            "rule_id": sp["ruleId"],
+            "kind": sp["kind"],
+            "severity": sp["severity"],
+            "masked_preview": sp["masked"],
+        }
+        for sp in _collect_matches_in_text(src)
+    ]
+
+
+def mask_visible_text_pii_for_prepare(
+    raw_text: str,
+    counter_state: dict[str, int] | None = None,
+) -> tuple[str, list[dict[str, Any]]]:
+    if counter_state is None:
+        counter_state = {"count": 0}
+    src = str(raw_text or "")
+    if not src:
+        return "", []
+    accepted = _collect_matches_in_text(src)
+    if not accepted:
+        return src, []
+    out: list[str] = []
+    masked_spans: list[dict[str, Any]] = []
+    cursor = 0
+    for sp in accepted:
+        if sp["start"] > cursor:
+            out.append(src[cursor : sp["start"]])
+        counter_state["count"] += 1
+        placeholder = f"[REDACTED:{sp['ruleId']}#{counter_state['count']}]"
+        out.append(placeholder)
+        masked_spans.append(
+            {
+                "rule_id": sp["ruleId"],
+                "kind": sp["kind"],
+                "severity": sp["severity"],
+                "placeholder": placeholder,
+                "masked_preview": sp["masked"],
+            }
+        )
+        cursor = sp["end"]
+    if cursor < len(src):
+        out.append(src[cursor:])
+    result = "".join(out)
+    # Mandatory second-pass zero-echo check
+    residual = _collect_matches_in_text(result)
+    if residual:
+        out2: list[str] = []
+        cur2 = 0
+        for sp in residual:
+            if sp["start"] > cur2:
+                out2.append(result[cur2 : sp["start"]])
+            counter_state["count"] += 1
+            placeholder = f"[REDACTED:{sp['ruleId']}#{counter_state['count']}]"
+            out2.append(placeholder)
+            masked_spans.append(
+                {
+                    "rule_id": sp["ruleId"],
+                    "kind": sp["kind"],
+                    "severity": sp["severity"],
+                    "placeholder": placeholder,
+                    "masked_preview": sp["masked"],
+                }
+            )
+            cur2 = sp["end"]
+        if cur2 < len(result):
+            out2.append(result[cur2:])
+        result = "".join(out2)
+    return result, masked_spans
+
+
 def _redact_summary_tag_preview(raw_tag: str) -> str:
     src = str(raw_tag or "")
     if not src:
@@ -705,8 +807,11 @@ def _redact_summary_tag_preview(raw_tag: str) -> str:
     return "".join(out)
 
 
-def _build_globally_redacted_findings(unit: dict[str, Any], include_hidden: bool, max_to_emit: int) -> list[dict[str, Any]]:
-    chunks = _split_unit_text_into_chunks(unit["text"])
+def _build_globally_redacted_findings(
+    unit: dict[str, Any], include_hidden: bool, max_to_emit: int, strip_invisible: bool = True
+) -> list[dict[str, Any]]:
+    unit_text = _RE_PII_EXTRA_SPLITTERS.sub("", str(unit["text"])) if (strip_invisible and unit.get("text")) else unit["text"]
+    chunks = _split_unit_text_into_chunks(unit_text)
     out: list[dict[str, Any]] = []
     for src, cp_offset in chunks:
         if len(out) >= max_to_emit:
@@ -2182,7 +2287,7 @@ def scan_document_pii_bytes(
         if len(raw_findings) >= MAX_RAW_FINDINGS:
             break
         remaining = MAX_RAW_FINDINGS - len(raw_findings)
-        raw_findings.extend(_build_globally_redacted_findings(unit, inc_hid, remaining))
+        raw_findings.extend(_build_globally_redacted_findings(unit, inc_hid, remaining, strip_inv))
 
     raw_findings.sort(
         key=lambda f: (
