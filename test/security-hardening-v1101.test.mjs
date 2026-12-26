@@ -72,11 +72,14 @@ function makeZip(parts) {
 }
 
 function runPythonJson(code, payloadBase64, extraBase64 = '') {
-  const proc = spawnSync('python3', ['-c', code, payloadBase64, extraBase64], {
+  const wrapper = `import json, sys\n_args = json.loads(sys.stdin.read())\nsys.argv = ["-c", _args[0], _args[1]]\n${code}`;
+  const proc = spawnSync('python3', ['-c', wrapper], {
+    input: JSON.stringify([payloadBase64, extraBase64]),
     encoding: 'utf8',
+    maxBuffer: 32 * 1024 * 1024,
     env: { ...process.env, PYTHONPATH: PYTHON_DIR },
   });
-  assert.equal(proc.status, 0, `Python failed: ${proc.stderr}`);
+  assert.equal(proc.status, 0, `Python failed: ${proc.stderr || proc.error?.message}`);
   return JSON.parse(proc.stdout);
 }
 
