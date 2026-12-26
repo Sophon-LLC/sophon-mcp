@@ -1,6 +1,6 @@
-# MCP Tool, Resource & Prompt Reference (`v1.7.0` · MCP `2025-06-18` + SEP-1865 + OpenAI ChatGPT Apps SDK)
+# MCP Tool, Resource & Prompt Reference (`v1.10.0` · MCP `2025-06-18` + SEP-1865 + OpenAI ChatGPT Apps SDK)
 
-Every tool exposed by **Sophon MCP** declares explicit read-only MCP safety annotations (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`). Protocol negotiation supports both `2025-06-18` and `2025-03-26`, plus JSON-RPC 2.0 batching (capped at 20 requests) and strict Streamable HTTP (`202 Accepted` on notifications, `405 Method Not Allowed` on non-POST `/mcp`). All 8 inspection/workbench tools emit dual **SEP-1865** (`_meta.ui.resourceUri`) and **OpenAI ChatGPT Apps SDK** (`openai/outputTemplate`, `openai/widgetAccessible`, `openai/widgetCSP`, `openai/toolInvocation/*`) metadata.
+Every tool exposed by **Sophon MCP** declares explicit read-only MCP safety annotations (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`). Protocol negotiation supports both `2025-06-18` and `2025-03-26`, plus JSON-RPC 2.0 batching (capped at 20 requests) and strict Streamable HTTP (`202 Accepted` on notifications, `405 Method Not Allowed` on non-POST `/mcp`). All 11 inspection/workbench tools emit dual **SEP-1865** (`_meta.ui.resourceUri`) and **OpenAI ChatGPT Apps SDK** (`openai/outputTemplate`, `openai/widgetAccessible`, `openai/widgetCSP`, `openai/toolInvocation/*`) metadata.
 
 In `stdio` mode, all local `file_path` reads canonicalize symlinks via `fs.realpathSync`, enforce format extensions, reject sensitive system/credential paths (`~/.ssh`, `~/.aws`, `~/.gnupg`, `.env*`, `*.pem`/`*.key`), and honor optional workspace confinement via `SOPHON_MCP_ALLOWED_ROOTS`. Over Streamable HTTP, `file_path` is strictly disabled.
 
@@ -49,25 +49,46 @@ Traces deterministic intra-document lineage and impact offline across `.xlsx` (m
 - **`target`** *(string, optional)* — `"Summary!B4"`, `"TaxRate"`, `"Effective Date"`, `"bookmark:sec1"`, or `"slide:2"`.
 - **`direction`** *(enum `both|precedents|dependents`, default `both`)*, **`max_depth`** (`1..6`, default `3`), **`max_tokens`** (`100..16000`, default `2000`), **`include_hidden`** *(default `false`)*, **`strip_invisible_unicode`** *(default `true`)*.
 
-## 7. `scan_invisible_unicode`
+## 7. `reconcile_ooxml_numbers`
+
+Deterministically reconciles currency figures, percentages, basis points, table cells, and embedded `<c:chart>` series in a PowerPoint deck or Word memo against a source-of-truth Excel model (`SOPHON-RECONCILE-001`–`003`), resolving `xl/styles.xml` number formats, `($M)`/`($K)`/`($B)` header scales, and period-conflict-aware labels with strict hidden-content fencing.
+
+- **`source_base64`** & **`target_base64`** (max 3 MiB each over HTTP) or **`source_file_path`** & **`target_file_path`** (`stdio` only).
+- **`tolerance_pct`** (`0..10`, default `0.5`), **`max_tokens`** (`100..16000`, default `2000`), **`include_hidden`** *(default `false`)*, **`strip_invisible_unicode`** *(default `true`)*.
+
+## 8. `scan_document_pii_and_secrets`
+
+Layer-Aware OOXML & PDF PII, Secret & Credential Scanner (`SOPHON-PII-001`–`008`) scanning both visible and hidden/residual document layers (`<w:del>`, `<w:vanish>`, `veryHidden` sheets, hidden slides, notes, comments, OOXML/PDF metadata, `/Annots`, `/AcroForm`, and text under PDF dark overlays) with mathematical validation (Luhn cards, Mod-97 IBAN, SSA SSN, GB 11643-1999 China ID, JWT headers, PEM/API keys & credentialed URIs) and **Zero-Echo Masked Output**.
+
+- **`doc_base64`** / **`file_path`** — Input `.docx`, `.xlsx`, `.pptx`, or `.pdf`.
+- **`categories`** *(optional array)*, **`include_hidden`** *(default `false`)*, **`max_tokens`** (`100..16000`, default `2000`).
+
+## 9. `scan_document_prompt_injection`
+
+Layer-Aware OOXML & PDF Prompt-Injection & Steganographic Concealment Firewall (`SOPHON-INJ-001`–`006`) across `.docx`, `.xlsx`, `.pptx`, and `.pdf`: detects multilingual instruction overrides & system-role hijacks, tool/shell/secret exfiltration & Markdown beacons, visually concealed text (`3 Tr` invisible PDF text on digital PDFs with OCR exemption, white-on-white & matching-background text, `<=2pt` micro-font, PPTX off-slide shapes/tables, opaque overlays), invisible Unicode Tag (`U+E0000..U+E007F`), Variation Selector & Bidi Trojan Source payloads, chat-template/XML trust-boundary spoofing, and ATS/LLM-judge bias hijacks across visible + hidden layers, with guaranteed **Zero-Reinjection Defanged Output (`defanged_output: true`)**.
+
+- **`doc_base64`** / **`file_path`** — Input `.docx`, `.xlsx`, `.pptx`, or `.pdf`.
+- **`include_hidden`** *(default `false`)*, **`max_tokens`** (`100..16000`, default `2000`).
+
+## 10. `scan_invisible_unicode`
 
 Scans UTF-8 text or a local UTF-8 file (max 2 MiB) offline for zero-width formatters (`U+200B..U+200F`, `U+FEFF`), Bidi Trojan Source overrides (`U+202A..U+202E`, `U+2066..U+2069`), and hidden Unicode Tag payloads (`U+E0000..U+E007F`) with automatic ASCII Tag payload decoding.
 
-## 8. `search_voice_agent_benchmarks`
+## 11. `search_voice_agent_benchmarks`
 
 Searches and filters the 17 source-audited public voice-agent, ASR, diarization, full-duplex, and spoken tool-use benchmarks archived under [Zenodo DOI `10.5281/zenodo.25570051`](https://doi.org/10.5281/zenodo.25570051).
 
-## 9. `get_voice_benchmark_by_id`
+## 12. `get_voice_benchmark_by_id`
 
 Returns the complete 9-axis rubric, license, and source-audited links for one voice-agent benchmark by ID (e.g. `voiceagentbench`, `aicc-bench`).
 
-## 10. `list_pdf_ooxml_fixtures`
+## 13. `list_pdf_ooxml_fixtures`
 
 Lists and filters the 25 deterministic MIT/CC0 benchmark fixtures covering PDF redaction text leaks, `/Info` + XMP metadata hygiene, and local `DOCX`/`XLSX`/`PPTX` fidelity from [Sophon-LLC/office-pdf-local-fidelity-benchmark](https://github.com/Sophon-LLC/office-pdf-local-fidelity-benchmark).
 
-## 11. `open_cue_office_inspector`
+## 14. `open_cue_office_inspector`
 
-Zero-argument interactive entrypoint opening the self-contained, zero-egress **Cue Office Inspector** workbench (`ui://cue-office/inspector.html`, MIME `text/html;profile=mcp-app`) in Google Antigravity (`aux_pane` + `global`), Claude, and ChatGPT. Supports 5 one-click live demos (Excel circular cycle & R1C1 plug, Excel EBITDA lineage & TaxRate trace, L3 formula override diff, fake black-box PDF redaction, Trojan Source Unicode scan), interactive click-to-trace lineage navigation, local `.docx`/`.xlsx`/`.pptx`/`.pdf` dropzone + dual-file L3 diff picker, L0-L2 anchor drill-down, and live Unicode text scanning via `callServerTool()`.
+Zero-argument interactive entrypoint opening the self-contained, zero-egress **Cue Office Inspector** workbench (`ui://cue-office/inspector.html`, MIME `text/html;profile=mcp-app`) in Google Antigravity (`aux_pane` + `global`), Claude, and ChatGPT. Supports 8 one-click live demos (Excel circular cycle & R1C1 plug, Excel EBITDA lineage & TaxRate trace, L3 formula override diff, Cross-Doc Numeric/Chart Reconcile, Layer-Aware PII & Secret Leak Audit, Prompt-Injection & Steganographic Concealment Firewall, fake black-box PDF redaction, Trojan Source Unicode scan), interactive click-to-trace lineage navigation, local `.docx`/`.xlsx`/`.pptx`/`.pdf` dropzone + dual-file L3 diff & reconcile pickers, L0-L2 anchor drill-down, and live Unicode text scanning via `callServerTool()`.
 
 ## MCP Resources (`resources/list`, `resources/read`)
 
@@ -83,4 +104,7 @@ Zero-argument interactive entrypoint opening the self-contained, zero-egress **C
 - `diff-office-revisions-safely` (`before_file_path`, `after_file_path`, optional `focus`) — Guides L3 revision diffing & security-delta triage.
 - `verify-office-deliverable-before-delivery` (`file_path`, optional `profile`) — Guides deterministic formula-graph & deliverable quality gating before sharing.
 - `trace-office-impact-and-lineage` (`file_path`, optional `target`) — Guides tracing formula precedents, downstream impact blast radius, defined terms, or slide links before editing.
+- `reconcile-deck-or-memo-against-model` (`source_file_path`, `target_file_path`) — Guides deterministic cross-document numeric and chart reconciliation before client/board delivery.
+- `scan-document-for-pii-and-secrets` (`file_path`, optional `include_hidden`) — Guides layer-aware PII, credential & secret auditing with Zero-Echo Masking.
+- `scan-document-for-prompt-injection` (`file_path`, optional `include_hidden`) — Guides pre-RAG / pre-agent firewalling against hidden prompt injections & steganographic concealment with Zero-Reinjection Defanged Output.
 - `compare-voice-agent-benchmarks` (optional `focus`) — Guides structured comparison across the 17 benchmarks.

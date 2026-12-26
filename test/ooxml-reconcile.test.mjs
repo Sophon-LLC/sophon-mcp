@@ -273,7 +273,7 @@ function buildMemoDocx() {
 }
 
 test('reconcileOoxmlBuffers v1.6.0 reconciles Excel model vs PowerPoint deck + embedded <c:chart>, catching mismatches, period conflicts, stale source errors, and ungrounded KPIs', () => {
-  assert.equal(RECONCILE_ENGINE_VERSION, '1.7.0');
+  assert.equal(RECONCILE_ENGINE_VERSION, '1.8.0');
   assert.equal(SARIF_RECONCILE_RULES.length, 3);
 
   const src = buildSourceModelXlsx({ includeHidden: true });
@@ -281,7 +281,7 @@ test('reconcileOoxmlBuffers v1.6.0 reconciles Excel model vs PowerPoint deck + e
 
   const rep = reconcileOoxmlBuffers(src, tgt);
   assert.equal(rep.valid_ooxml_pair, true);
-  assert.equal(rep.engine_version, '1.7.0');
+  assert.equal(rep.engine_version, '1.8.0');
   assert.equal(rep.content_trust, 'untrusted_document_data');
   assert.equal(rep.source_format, 'xlsx');
   assert.equal(rep.target_format, 'pptx');

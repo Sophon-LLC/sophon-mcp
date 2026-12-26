@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sophon-pdf-audit"
-version = "1.9.0"
-description = "Zero-dependency offline PDF redaction leak auditor, OOXML (.docx/.xlsx/.pptx) security/leak auditor, Layer-Aware OOXML & PDF PII/Secret Scanner, Progressive OOXML Context (L0-L2), L3 Semantic OOXML Diff, Deterministic OOXML Quality & Formula-Graph Verifier, OOXML Lineage & Impact Tracer, and Cross-Document Numeric & Chart Reconciler CLI + RAG guard."
+version = "1.10.0"
+description = "Zero-dependency offline Layer-Aware OOXML & PDF Prompt-Injection Firewall, PII/Secret Scanner, PDF redaction leak auditor, OOXML security auditor, Progressive OOXML Context (L0-L2), L3 Semantic Diff, Deterministic OOXML Quality & Formula-Graph Verifier, OOXML Lineage & Impact Tracer, and Cross-Document Numeric & Chart Reconciler CLI + RAG guard."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.9"
@@ -35,6 +35,7 @@ sophon-ooxml-verify = "sophon_pdf_audit.ooxml_verify:main"
 sophon-ooxml-trace = "sophon_pdf_audit.ooxml_trace:main"
 sophon-ooxml-reconcile = "sophon_pdf_audit.ooxml_reconcile:main"
 sophon-doc-pii-scan = "sophon_pdf_audit.doc_pii:main"
+sophon-doc-injection-scan = "sophon_pdf_audit.doc_injection:main"
 
 [tool.setuptools.packages.find]
 where = ["."]

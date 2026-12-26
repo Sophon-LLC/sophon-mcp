@@ -61,7 +61,7 @@ function makeZip(parts) {
 }
 
 test('R1C1 normalization and shared-formula shifting handle absolute $, relative refs, quoted sheets, and string literals', () => {
-  assert.equal(VERIFY_ENGINE_VERSION, '1.7.0');
+  assert.equal(VERIFY_ENGINE_VERSION, '1.8.0');
   assert.equal(shiftSharedFormula('SUM(A2:B2)*$C$1', 3, 0), 'SUM(A5:B5)*$C$1');
   assert.equal(shiftSharedFormula("'Assumptions'!$B$1+A2+\"A2\"", 2, 1), "'Assumptions'!$B$1+B4+\"A2\"");
   assert.equal(normalizeFormulaToR1C1('=SUM(A2:B2)*$C$1', 2, 3), 'SUM(R[0]C[-2]:R[0]C[-1])*R1C3');

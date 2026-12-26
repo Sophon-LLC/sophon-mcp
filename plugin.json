@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "sophon-mcp",
-  "version": "1.9.0",
-  "description": "Read-only, zero-dependency Node.js MCP server (MCP 2025-06-18 + SEP-1865 + OpenAI ChatGPT Apps SDK) and Agent Skills for offline PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security auditing, Layer-Aware Document PII & Secret Scanning, Progressive OOXML Context (L0-L2), L3 Semantic Diffing, Deterministic OOXML Quality & Formula-Graph Verification, OOXML Lineage & Impact Tracing, Cross-Document OOXML Numeric & Chart Reconciliation, invisible Unicode scanning, OOXML fidelity fixture lookups, and 17 open voice-agent benchmarks.",
+  "version": "1.10.0",
+  "description": "Read-only, zero-dependency Node.js MCP server (MCP 2025-06-18 + SEP-1865 + OpenAI ChatGPT Apps SDK) and Agent Skills for Layer-Aware OOXML & PDF Prompt-Injection Firewalling, Layer-Aware Document PII & Secret Scanning, offline PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security auditing, Progressive OOXML Context (L0-L2), L3 Semantic Diffing, Deterministic OOXML Quality & Formula-Graph Verification, OOXML Lineage & Impact Tracing, Cross-Document OOXML Numeric & Chart Reconciliation, invisible Unicode scanning, OOXML fidelity fixture lookups, and 17 open voice-agent benchmarks.",
   "author": {
     "name": "Sophon LLC",
     "email": "support@sophoninc.com",

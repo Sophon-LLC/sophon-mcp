@@ -16,10 +16,10 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ENTRY = path.resolve(__dirname, '../src/index.mjs');
 const OOXML_CLI = path.resolve(__dirname, '../bin/audit-ooxml.mjs');
 
-test('initialize negotiates MCP protocolVersion and exposes 13 read-only tools, 4 resources (incl. SEP-1865 + OpenAI Apps SDK MCP App), and 8 prompts', () => {
+test('initialize negotiates MCP protocolVersion and exposes 14 read-only tools, 4 resources (incl. SEP-1865 + OpenAI Apps SDK MCP App), and 9 prompts', () => {
   const initDefault = handleJsonRpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
   assert.equal(initDefault.result.serverInfo.name, 'sophon-mcp');
-  assert.equal(initDefault.result.serverInfo.version, '1.9.0');
+  assert.equal(initDefault.result.serverInfo.version, '1.10.0');
   assert.equal(initDefault.result.protocolVersion, '2025-06-18');
   assert.ok(initDefault.result.capabilities.resources);
   assert.ok(initDefault.result.capabilities.prompts);
@@ -33,13 +33,13 @@ test('initialize negotiates MCP protocolVersion and exposes 13 read-only tools, 
   assert.equal(initLegacy.result.protocolVersion, '2025-03-26');
 
   const list = handleJsonRpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
-  assert.equal(list.result.tools.length, 13);
+  assert.equal(list.result.tools.length, 14);
   for (const t of list.result.tools) {
     assert.ok(t.name.length <= 64);
     assert.equal(t.annotations.readOnlyHint, true);
     assert.equal(t.annotations.destructiveHint, false);
   }
-  assert.equal(TOOLS.length, 13);
+  assert.equal(TOOLS.length, 14);
   const inspectorTool = list.result.tools.find((t) => t.name === 'open_cue_office_inspector');
   assert.equal(inspectorTool._meta.ui.resourceUri, 'ui://cue-office/inspector.html');
   assert.equal(inspectorTool._meta['openai/outputTemplate'], 'ui://cue-office/inspector.html');
@@ -66,6 +66,12 @@ test('initialize negotiates MCP protocolVersion and exposes 13 read-only tools, 
   assert.equal(piiTool._meta['openai/outputTemplate'], 'ui://cue-office/inspector.html');
   assert.equal(piiTool._meta['openai/widgetAccessible'], true);
 
+  const injTool = list.result.tools.find((t) => t.name === 'scan_document_prompt_injection');
+  assert.ok(injTool, 'scan_document_prompt_injection tool must be registered');
+  assert.equal(injTool._meta.ui.resourceUri, 'ui://cue-office/inspector.html');
+  assert.equal(injTool._meta['openai/outputTemplate'], 'ui://cue-office/inspector.html');
+  assert.equal(injTool._meta['openai/widgetAccessible'], true);
+
   const openRes = handleJsonRpc({
     jsonrpc: '2.0',
     id: 200,
@@ -73,7 +79,7 @@ test('initialize negotiates MCP protocolVersion and exposes 13 read-only tools, 
     params: { name: 'open_cue_office_inspector', arguments: {} },
   });
   assert.equal(openRes.result.structuredContent.view, 'cue_office_inspector_home');
-  assert.equal(openRes.result.structuredContent.version, '1.9.0');
+  assert.equal(openRes.result.structuredContent.version, '1.10.0');
 
   const resList = handleJsonRpc({ jsonrpc: '2.0', id: 201, method: 'resources/list' });
   assert.equal(resList.result.resources.length, 4);
@@ -95,6 +101,7 @@ test('initialize negotiates MCP protocolVersion and exposes 13 read-only tools, 
   assert.ok(appRead.result.contents[0].text.includes('Run Lineage Demo'));
   assert.ok(appRead.result.contents[0].text.includes('Run Reconcile Demo'));
   assert.ok(appRead.result.contents[0].text.includes('Run PII Leak Demo'));
+  assert.ok(appRead.result.contents[0].text.includes('Run Injection Demo'));
 
   // QA-GATE-01 P1-1 regressions: strict JSON-RPC 2.0 validation, §4.1 notifications & non-string DoS safety
   assert.equal(handleJsonRpc({ jsonrpc: '2.0', method: 'ping' }), null, 'Notification without id must return null');
@@ -121,8 +128,8 @@ test('initialize negotiates MCP protocolVersion and exposes 13 read-only tools, 
   assert.match(resRead.result.contents[0].text, /reconcile_ooxml_numbers/);
 
   const promptList = handleJsonRpc({ jsonrpc: '2.0', id: 203, method: 'prompts/list' });
-  assert.equal(promptList.result.prompts.length, 8);
-  assert.equal(PROMPTS.length, 8);
+  assert.equal(promptList.result.prompts.length, 9);
+  assert.equal(PROMPTS.length, 9);
   const promptGet = handleJsonRpc({
     jsonrpc: '2.0',
     id: 204,
@@ -166,6 +173,13 @@ test('initialize negotiates MCP protocolVersion and exposes 13 read-only tools, 
     params: { name: 'reconcile-deck-or-memo-against-model', arguments: { source_file_path: 'model.xlsx', target_file_path: 'board-deck.pptx' } },
   });
   assert.match(promptReconcile.result.messages[0].content.text, /reconcile_ooxml_numbers/);
+  const promptInj = handleJsonRpc({
+    jsonrpc: '2.0',
+    id: 210,
+    method: 'prompts/get',
+    params: { name: 'scan-document-for-prompt-injection', arguments: { file_path: 'vendor-rfp.pdf' } },
+  });
+  assert.match(promptInj.result.messages[0].content.text, /scan_document_prompt_injection/);
 });
 
 test('scan_invisible_unicode detects hidden Unicode Tag payloads & Bidi overrides and blocks file_path over HTTP', () => {
@@ -235,6 +249,36 @@ test('scan_invisible_unicode detects hidden Unicode Tag payloads & Bidi override
     { transport: 'http' }
   );
   assert.equal(blockedTrace.result.isError, true);
+
+  const blockedInj = handleJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 3052,
+      method: 'tools/call',
+      params: { name: 'scan_document_prompt_injection', arguments: { file_path: '/etc/passwd' } },
+    },
+    { transport: 'http' }
+  );
+  assert.equal(blockedInj.result.isError, true);
+
+  // P2-02: reject unknown parameters & out-of-range max_tokens on scan_document_prompt_injection
+  const badArgInj = handleJsonRpc({
+    jsonrpc: '2.0',
+    id: 3053,
+    method: 'tools/call',
+    params: { name: 'scan_document_prompt_injection', arguments: { document_base64: 'JVBERi0=', includeHidden: true } },
+  });
+  assert.equal(badArgInj.result.isError, true);
+  assert.match(badArgInj.result.content[0].text, /Unknown parameter/i);
+
+  const badTokInj = handleJsonRpc({
+    jsonrpc: '2.0',
+    id: 3054,
+    method: 'tools/call',
+    params: { name: 'scan_document_prompt_injection', arguments: { document_base64: 'JVBERi0=', max_tokens: -10 } },
+  });
+  assert.equal(badTokInj.result.isError, true);
+  assert.match(badTokInj.result.content[0].text, /100 and 16000/i);
 
   // P2-1: HTTP transport must reject file_path even when base64/text is also provided
   const blockedBoth = handleJsonRpc(
@@ -524,7 +568,7 @@ test('stdio transport responds cleanly to initialize + tools/list', async () => 
   await new Promise((resolve) => proc.on('close', resolve));
   assert.equal(lines.length, 2);
   assert.equal(lines[0].result.serverInfo.name, 'sophon-mcp');
-  assert.equal(lines[1].result.tools.length, 13);
+  assert.equal(lines[1].result.tools.length, 14);
 });
 
 test('Streamable HTTP transport serves /health, POST /mcp, and enforces P1-2 DNS-rebinding & Origin protection', async () => {
@@ -547,9 +591,9 @@ test('Streamable HTTP transport serves /health, POST /mcp, and enforces P1-2 DNS
     assert.equal(hRes.headers.get('access-control-allow-origin'), null, 'Local HTTP daemon must not emit wildcard CORS');
     const h = await hRes.json();
     assert.equal(h.status, 'ok');
-    assert.equal(h.tools.length, 13);
+    assert.equal(h.tools.length, 14);
     assert.equal(h.resources.length, 4);
-    assert.equal(h.prompts.length, 8);
+    assert.equal(h.prompts.length, 9);
 
     // Loopback Origin is echoed cleanly; non-loopback Origin is rejected 403
     const loopRes = await fetch(`http://127.0.0.1:${port}/health`, { headers: { Origin: 'http://localhost:3000' } });
@@ -571,9 +615,9 @@ test('Streamable HTTP transport serves /health, POST /mcp, and enforces P1-2 DNS
     assert.equal(badHostStatus, 403);
 
     const card = await fetch(`http://127.0.0.1:${port}/.well-known/mcp/server-card.json`).then((r) => r.json());
-    assert.equal(card.serverInfo.version, '1.9.0');
+    assert.equal(card.serverInfo.version, '1.10.0');
     assert.equal(card.transport.endpoint, `http://127.0.0.1:${port}/mcp`);
-    assert.equal(card.tools.length, 13);
+    assert.equal(card.tools.length, 14);
 
     const headHealth = await fetch(`http://127.0.0.1:${port}/health`, { method: 'HEAD' });
     assert.equal(headHealth.status, 200);

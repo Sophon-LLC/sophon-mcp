@@ -2,8 +2,8 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.Sophon-LLC/sophon-mcp",
   "title": "Sophon MCP",
-  "description": "Read-only MIT MCP: OOXML/PDF PII, reconcile, lineage, quality, L0-L3 context/diff, security.",
-  "version": "1.9.0",
+  "description": "Read-only MIT MCP: OOXML/PDF prompt-injection firewall, PII, reconcile, lineage, quality, L0-L3.",
+  "version": "1.10.0",
   "repository": {
     "url": "https://github.com/Sophon-LLC/sophon-mcp",
     "source": "github"
@@ -12,11 +12,11 @@
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/Sophon-LLC/sophon-mcp/releases/download/v1.9.0/sophon-mcp.mcpb",
+      "identifier": "https://github.com/Sophon-LLC/sophon-mcp/releases/download/v1.10.0/sophon-mcp.mcpb",
       "transport": {
         "type": "stdio"
       },
-      "fileSha256": "e33548be7535d2a28fc3f4f808becb1b5734c92ab0a1f885b21d933ce2fe3103"
+      "fileSha256": "936af6e0d1964213c249dd242bbe929257af2c21927aed3445b31b71f9b436e4"
     }
   ]
 }

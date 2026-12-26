@@ -2,8 +2,8 @@
   "manifest_version": "0.3",
   "name": "sophon-mcp",
   "display_name": "Sophon MCP",
-  "version": "1.9.0",
-  "description": "Zero-dependency read-only MIT MCP server (MCP 2025-06-18 + SEP-1865 + OpenAI ChatGPT Apps SDK) for local PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security auditing, Layer-Aware OOXML & PDF PII/Secret Scanning, Progressive OOXML Context (L0-L2), L3 Semantic Diffing, OOXML Quality & Excel Formula-Graph Verification, OOXML Lineage & Impact Tracing, Cross-Document Numeric & Chart Reconciliation, invisible Unicode scanning, and 17 open voice-agent benchmarks + 25 PDF/OOXML fidelity fixtures.",
+  "version": "1.10.0",
+  "description": "Zero-dependency read-only MIT MCP server (MCP 2025-06-18 + SEP-1865 + OpenAI ChatGPT Apps SDK) for Layer-Aware OOXML & PDF Prompt-Injection Firewalling, Layer-Aware OOXML & PDF PII/Secret Scanning, local PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security auditing, Progressive OOXML Context (L0-L2), L3 Semantic Diffing, OOXML Quality & Excel Formula-Graph Verification, OOXML Lineage & Impact Tracing, Cross-Document Numeric & Chart Reconciliation, invisible Unicode scanning, and 17 open voice-agent benchmarks + 25 PDF/OOXML fidelity fixtures.",
   "author": {
     "name": "Sophon LLC",
     "url": "https://sophoninc.com/"
@@ -56,6 +56,10 @@
     {
       "name": "scan_document_pii_and_secrets",
       "description": "Layer-aware offline PII, secret & credential scanner (SOPHON-PII-001..008) for .docx, .xlsx, .pptx, and .pdf files across visible and hidden layers (<w:del>, <w:vanish>, veryHidden sheets, speaker notes, metadata, PDF dark-box overlays) with guaranteed zero-echo masked previews."
+    },
+    {
+      "name": "scan_document_prompt_injection",
+      "description": "Layer-aware offline prompt-injection & steganographic concealment firewall (SOPHON-INJ-001..006) for .docx, .xlsx, .pptx, and .pdf files detecting multilingual instruction overrides, tool/exfiltration hijacks, PDF 3 Tr invisible text, white-on-white, <=2pt micro-font, PPTX off-slide shapes, Unicode Tags/Bidi/zero-width stealth, delimiter spoofing, and evaluation bias manipulation with zero-reinjection defanged output."
     },
     {
       "name": "scan_invisible_unicode",

@@ -6,7 +6,7 @@ branding:
   color: 'blue'
 inputs:
   mode:
-    description: 'Audit mode: pdf (default, PDF redaction & metadata), ooxml (DOCX/XLSX/PPTX security & leaks), verify (OOXML quality & Excel formula-graph gate), reconcile (cross-document numeric/chart KPI reconciler requiring 2 paths: <source> <target>), or pii (layer-aware OOXML & PDF PII/secret leak scanner across files or directories)'
+    description: 'Audit mode: pdf (default, PDF redaction & metadata), ooxml (DOCX/XLSX/PPTX security & leaks), verify (OOXML quality & Excel formula-graph gate), reconcile (cross-document numeric/chart KPI reconciler requiring 2 paths: <source> <target>), pii (layer-aware OOXML & PDF PII/secret leak scanner), or injection (layer-aware OOXML & PDF prompt-injection & visual-concealment firewall)'
     required: false
     default: 'pdf'
   paths:
@@ -14,7 +14,7 @@ inputs:
     required: false
     default: '.'
   fail-on:
-    description: 'Fail threshold: high|medium|low|none (pdf/ooxml), error|warning|none (verify), mismatch|ungrounded|none (reconcile), or high|medium|low|hidden|none (pii)'
+    description: 'Fail threshold: high|medium|low|none (pdf/ooxml), error|warning|none (verify), mismatch|ungrounded|none (reconcile), high|medium|low|hidden|none (pii), or high|medium|low|concealed|hidden|none (injection)'
     required: false
     default: ''
   canary:
@@ -92,14 +92,19 @@ runs:
             default_fail="high"
             empty_risk="clean"
             ;;
+          injection)
+            cli_script="$GITHUB_ACTION_PATH/bin/doc-injection-scan.mjs"
+            default_fail="high"
+            empty_risk="clean"
+            ;;
           *)
-            echo "sophon-action: unsupported mode '$mode' (expected pdf, ooxml, verify, reconcile, or pii)." >&2
+            echo "sophon-action: unsupported mode '$mode' (expected pdf, ooxml, verify, reconcile, pii, or injection)." >&2
             exit 2
             ;;
         esac
         fail_on="${INPUT_FAIL_ON:-$default_fail}"
         args=(--fail-on "$fail_on")
-        if [ -n "$INPUT_CANARY" ] && [ "$mode" != "verify" ] && [ "$mode" != "reconcile" ] && [ "$mode" != "pii" ]; then
+        if [ -n "$INPUT_CANARY" ] && [ "$mode" != "verify" ] && [ "$mode" != "reconcile" ] && [ "$mode" != "pii" ] && [ "$mode" != "injection" ]; then
           args+=("--canary=$INPUT_CANARY")
         fi
         if [ -n "$INPUT_SARIF_FILE" ]; then

@@ -1,7 +1,7 @@
 {
   "name": "sophon-mcp",
-  "version": "1.9.0",
-  "description": "Read-only, zero-dependency Node.js MCP server (MCP 2025-06-18 + SEP-1865 + OpenAI ChatGPT Apps SDK) and Agent Skills for offline PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security auditing, Layer-Aware Document PII & Secret Scanning, Progressive OOXML Context (L0-L2), L3 Semantic Diffing, Deterministic OOXML Quality & Formula-Graph Verification, OOXML Lineage & Impact Tracing, Cross-Document OOXML Numeric & Chart Reconciliation, invisible Unicode scanning, and 17 open voice-agent benchmarks.",
+  "version": "1.10.0",
+  "description": "Read-only, zero-dependency Node.js MCP server (MCP 2025-06-18 + SEP-1865 + OpenAI ChatGPT Apps SDK) and Agent Skills for Layer-Aware OOXML & PDF Prompt-Injection Firewalling (Zero-Reinjection Defanged), Layer-Aware Document PII & Secret Scanning (Zero-Echo Masked), offline PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security auditing, Progressive OOXML Context (L0-L2), L3 Semantic Diffing, Deterministic OOXML Quality & Formula-Graph Verification, OOXML Lineage & Impact Tracing, Cross-Document OOXML Numeric & Chart Reconciliation, invisible Unicode scanning, and 17 open voice-agent benchmarks.",
   "author": {
     "name": "Sophon LLC",
     "email": "support@sophoninc.com",
@@ -38,9 +38,9 @@
     "privacyPolicyURL": "https://github.com/Sophon-LLC/sophon-mcp/blob/main/SECURITY.md",
     "termsOfServiceURL": "https://github.com/Sophon-LLC/sophon-mcp/blob/main/LICENSE",
     "defaultPrompt": [
-      "Audit this redacted PDF offline for hidden underlying text and metadata leaks",
-      "Audit this DOCX/XLSX/PPTX file offline for tracked deletions, macros, external beacons, and hidden prompt injections",
-      "Look up open voice-agent benchmarks for latency and turn-taking evaluation"
+      "Scan this incoming vendor PDF or Word/Excel/PowerPoint file for hidden white-text, 3 Tr invisible text, or prompt-injection attacks before feeding it to an AI agent",
+      "Audit this DOCX/XLSX/PPTX file offline for tracked deletions, macros, external beacons, PII leaks, and hidden prompt injections",
+      "Audit this redacted PDF offline for hidden underlying text and metadata leaks"
     ],
     "brandColor": "#0F172A",
     "screenshots": []

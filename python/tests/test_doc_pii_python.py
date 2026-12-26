@@ -135,7 +135,7 @@ def _run_node_scan(raw: bytes, include_hidden: bool = False, max_tokens: int = 4
 
 class TestDocPiiPythonParity(unittest.TestCase):
     def test_validators_and_version(self) -> None:
-        self.assertEqual(PII_ENGINE_VERSION, "1.7.0")
+        self.assertEqual(PII_ENGINE_VERSION, "1.8.0")
         self.assertEqual(len(SARIF_PII_RULES), 8)
         self.assertTrue(luhn_check(TEST_VISA.replace("-", "")))
         self.assertFalse(luhn_check("4532015112830367"))

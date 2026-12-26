@@ -156,7 +156,7 @@ function makeFakeRedactedPdf() {
 }
 
 test('mathematical validators verify Luhn, ISO 13616 Mod-97 IBAN, and GB 11643-1999 China Resident ID', () => {
-  assert.equal(PII_ENGINE_VERSION, '1.7.0');
+  assert.equal(PII_ENGINE_VERSION, '1.8.0');
   assert.equal(SARIF_PII_RULES.length, 8);
   assert.equal(luhnCheck(TEST_VISA.replace(/-/g, '')), true);
   assert.equal(luhnCheck('4532015112830367'), false);

@@ -25,3 +25,10 @@
   entry: sophon-doc-pii-scan --fail-on high
   language: node
   files: (?i)\.(docx|xlsx|pptx|docm|xlsm|pptm|pdf)$
+
+- id: sophon-doc-prompt-injection-scan
+  name: Sophon Layer-Aware OOXML & PDF Prompt-Injection Firewall
+  description: Offline zero-dependency defanged firewall for indirect prompt injections, agent tool/exfiltration hijacks, PDF 3 Tr invisible text, white-on-white, <=2pt micro-font, off-slide PPTX shapes, Unicode Tags/Bidi/zero-width stealth, and ATS/LLM-judge bias manipulation.
+  entry: sophon-doc-injection-scan --fail-on high
+  language: node
+  files: (?i)\.(docx|xlsx|pptx|docm|xlsm|pptm|pdf)$
