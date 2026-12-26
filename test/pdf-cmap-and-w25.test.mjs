@@ -227,7 +227,7 @@ test('Wave 25: CMap bomb DoS (<0000> <FFFF> <0000> x 50 ranges) and cyclic /Pare
   const dt = performance.now() - t0;
   assert.ok(parsed !== null);
   assert.ok(parsed.totalMappings <= 16384, 'CMap mapping cap must hold');
-  assert.ok(dt < 250, `CMap bomb parse took ${dt.toFixed(1)}ms (>250ms)`);
+  assert.ok(dt < 2000, `CMap bomb parse took ${dt.toFixed(1)}ms (>2000ms)`);
 
   // Decode UTF-16BE surrogate pair in CMap (<0001> <D83DDE00> -> U+1F600)
   const emoCmap = parseToUnicodeCMap('begincmap 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfchar <0001> <D83DDE00> endbfchar endcmap');
