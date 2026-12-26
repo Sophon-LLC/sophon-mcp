@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import io
+import pathlib
+import sys
 import unittest
 import zipfile
 import zlib
 
-from sophon_pdf_audit.doc_injection import (
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "python"))
+
+from sophon_pdf_audit.doc_injection import (  # noqa: E402
     INJECTION_ENGINE_VERSION,
     SARIF_INJECTION_RULES,
     defang_untrusted_text,
