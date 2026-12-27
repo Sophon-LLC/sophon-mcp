@@ -133,7 +133,7 @@ function parseArgs(argv) {
     out: null,
     dry_run: false,
     preset: 'external_share',
-    redline_mode: 'accept_all',
+    redline_mode: undefined,
     if_match_sha256: null,
     force: false,
     fail_on_remaining: false,
@@ -180,7 +180,7 @@ function parseArgs(argv) {
   if (!VALID_SANITIZE_PRESETS.includes(String(opts.preset).toLowerCase())) {
     throw new Error(`Invalid --preset "${opts.preset}". Supported: ${VALID_SANITIZE_PRESETS.join(', ')}`);
   }
-  if (!VALID_REDLINE_MODES.includes(String(opts.redline_mode).toLowerCase())) {
+  if (opts.redline_mode !== undefined && !VALID_REDLINE_MODES.includes(String(opts.redline_mode).toLowerCase())) {
     throw new Error(`Invalid --redline-mode "${opts.redline_mode}". Supported: ${VALID_REDLINE_MODES.join(', ')}`);
   }
   return opts;

@@ -141,6 +141,21 @@ class TestOoxmlSanitizePython(unittest.TestCase):
             # Refuses overwrite without --force
             self.assertEqual(sanitize_cli_main([src, "--out", dst]), 2)
 
+            # Implicit default accept_all emits caution warning via CLI; explicit --redline-mode suppresses it
+            import io
+            from contextlib import redirect_stdout
+            buf_def = io.StringIO()
+            with redirect_stdout(buf_def):
+                self.assertEqual(sanitize_cli_main([src, "--dry-run", "--json"]), 0)
+            rep_def = json.loads(buf_def.getvalue())
+            self.assertTrue(any('default redline_mode="accept_all"' in w for w in rep_def.get("warnings", [])))
+
+            buf_exp = io.StringIO()
+            with redirect_stdout(buf_exp):
+                self.assertEqual(sanitize_cli_main([src, "--dry-run", "--redline-mode", "accept_all", "--json"]), 0)
+            rep_exp = json.loads(buf_exp.getvalue())
+            self.assertFalse(any('default redline_mode="accept_all"' in w for w in rep_exp.get("warnings", [])))
+
 
 if __name__ == "__main__":
     unittest.main()

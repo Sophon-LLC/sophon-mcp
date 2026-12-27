@@ -26,7 +26,7 @@ const DATA_DIR = path.resolve(__dirname, '../data');
 
 export const SERVER_INFO = {
   name: 'sophon-mcp',
-  version: '1.14.0',
+  version: '1.14.1',
 };
 
 function buildUiToolMeta(invoking, invoked, extra = {}) {
@@ -1208,8 +1208,22 @@ export const PROMPTS = [
 ];
 
 function okTool(payload) {
+  let textPayload = payload;
+  if (
+    payload &&
+    typeof payload === 'object' &&
+    typeof payload.sanitized_base64 === 'string' &&
+    payload.sanitized_base64.length > 0
+  ) {
+    const { sanitized_base64: _omitted, ...rest } = payload;
+    textPayload = {
+      ...rest,
+      sanitized_base64_omitted_in_text: true,
+      sanitized_base64_location: 'structuredContent.sanitized_base64',
+    };
+  }
   return {
-    content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
+    content: [{ type: 'text', text: JSON.stringify(textPayload, null, 2) }],
     structuredContent: payload,
   };
 }
@@ -2224,7 +2238,7 @@ export function handleToolCall(name, args = {}, context = { transport: 'stdio' }
       const includeB64 = Boolean(incB64Res.value);
       const res = sanitizeOoxmlBuffer(buf, {
         preset: presetRes.value || 'external_share',
-        redline_mode: redlineRes.value || 'accept_all',
+        redline_mode: redlineRes.value || undefined,
         dry_run: dryRun,
         if_match_sha256: ifMatchRes.value || undefined,
         verify_after: true,
@@ -2924,7 +2938,7 @@ export function handleJsonRpc(msg, context = { transport: 'stdio' }) {
 }
 
 const MAX_JSONRPC_BATCH = 20;
-const MAX_HEAVY_DOC_BATCH = 4;
+const MAX_HEAVY_DOC_BATCH = 1;
 const HEAVY_DOC_TOOLS = new Set([
   'audit_pdf_bytes_locally',
   'audit_ooxml_locally',

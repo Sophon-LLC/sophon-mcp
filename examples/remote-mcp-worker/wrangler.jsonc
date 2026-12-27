@@ -3,16 +3,39 @@
   "name": "sophon-mcp-remote",
   "main": "src/index.mjs",
   "workers_dev": false,
-  "compatibility_date": "2026-12-25",
+  "compatibility_date": "2026-12-27",
   "compatibility_flags": ["nodejs_compat"],
+  "limits": {
+    "cpu_ms": 500
+  },
+  "ratelimits": [
+    {
+      "name": "MCP_RPC_LIMITER",
+      "namespace_id": "1001",
+      "simple": {
+        "limit": 30,
+        "period": 60
+      }
+    },
+    {
+      "name": "MCP_HEAVY_DOC_LIMITER",
+      "namespace_id": "1002",
+      "simple": {
+        "limit": 10,
+        "period": 60
+      }
+    }
+  ],
   "observability": {
     "enabled": true,
     "logs": {
       "enabled": true,
-      "invocation_logs": true
+      "head_sampling_rate": 0.05,
+      "invocation_logs": false
     },
     "traces": {
-      "enabled": true
+      "enabled": true,
+      "head_sampling_rate": 0.01
     }
   }
 }

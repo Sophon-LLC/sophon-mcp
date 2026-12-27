@@ -22,7 +22,7 @@ from .ooxml_sanitize import sanitize_ooxml_bytes
 
 from .pdf_cmap import build_pdf_font_context, parse_to_unicode_cmap
 
-__version__ = "1.14.0"
+__version__ = "1.14.1"
 __all__ = [
     "__version__",
     "PdfRedactionLeakError",

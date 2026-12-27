@@ -505,13 +505,15 @@ def build_deterministic_zip_bytes(entry_list: list[tuple[str, bytes]]) -> bytes:
 
         name_bytes = name.encode("utf-8")
         crc = zlib.crc32(raw_bytes) & 0xFFFFFFFF
-        skip_deflate = bool(re.search(r"\.(png|jpe?g|gif|webp|mp4|mp3|zip)$", low, re.IGNORECASE)) or len(raw_bytes) < 32
+        is_media_ext = bool(re.search(r"\.(png|jpe?g|gif|webp|mp4|mp3|zip)$", low, re.IGNORECASE))
+        skip_deflate = len(raw_bytes) < 32 or (is_media_ext and len(raw_bytes) <= 65536)
         method = 0
         comp_bytes = raw_bytes
         if not skip_deflate:
             co = zlib.compressobj(level=6, method=zlib.DEFLATED, wbits=-zlib.MAX_WBITS)
             deflated = co.compress(raw_bytes) + co.flush()
-            if len(deflated) < len(raw_bytes):
+            worth = (len(deflated) * 10 < len(raw_bytes) * 9) if is_media_ext else (len(deflated) < len(raw_bytes))
+            if worth:
                 method = 8
                 comp_bytes = deflated
 
@@ -2436,7 +2438,23 @@ def sanitize_ooxml_bytes(data: bytes, **raw_opts: Any) -> dict[str, Any]:
     parts_modified.sort()
 
     sanitized_bytes = build_deterministic_zip_bytes(out_entries)
+    if len(sanitized_bytes) > MAX_OOXML_BYTES:
+        return _fail_closed(
+            fmt,
+            len(raw),
+            before_sha,
+            f"Sanitized OOXML archive ({len(sanitized_bytes)} bytes) exceeds {MAX_OOXML_BYTES} byte safety ceiling; fail-closed.",
+            "UNSAFE_ARCHIVE",
+        )
     after_sha = hashlib.sha256(sanitized_bytes).hexdigest()
+    if (
+        opts["redline_mode"] == "accept_all"
+        and raw_opts.get("redline_mode") is None
+        and (stats["trackedDeletionsResolved"] > 0 or stats["trackedInsertionsResolved"] > 0)
+    ):
+        warnings.append(
+            'Tracked revisions were resolved using default redline_mode="accept_all". Review legal/financial changes via dry_run or pass redline_mode="reject_all" or "keep" explicitly before external delivery.'
+        )
     after_audit = audit_ooxml_bytes(sanitized_bytes) if opts["verify_after"] else None
 
     ops_applied = {k: v for k, v in stats.items() if (isinstance(v, bool) and v) or (isinstance(v, int) and not isinstance(v, bool) and v > 0)}
@@ -2553,7 +2571,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", help="Destination path for sanitized copy (required unless --dry-run)")
     parser.add_argument("--dry-run", action="store_true", help="Compute sanitization delta without writing output file")
     parser.add_argument("--preset", default="external_share", type=str.lower, choices=list(VALID_SANITIZE_PRESETS))
-    parser.add_argument("--redline-mode", default="accept_all", type=str.lower, choices=list(VALID_REDLINE_MODES))
+    parser.add_argument("--redline-mode", default=None, type=str.lower, choices=list(VALID_REDLINE_MODES))
     parser.add_argument("--if-match", dest="if_match_sha256", default=None)
     parser.add_argument("--keep-comments", action="store_true")
     parser.add_argument("--keep-hidden-layers", action="store_true")
@@ -2581,10 +2599,11 @@ def main(argv: list[str] | None = None) -> int:
 
     kwargs: dict[str, Any] = {
         "preset": args.preset,
-        "redline_mode": args.redline_mode,
         "dry_run": args.dry_run,
         "if_match_sha256": args.if_match_sha256,
     }
+    if args.redline_mode is not None:
+        kwargs["redline_mode"] = args.redline_mode
     if args.keep_comments:
         kwargs["strip_comments"] = False
     if args.keep_hidden_layers:

@@ -5,7 +5,7 @@ import {
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
 
-const APP_VERSION = '1.14.0';
+const APP_VERSION = '1.14.1';
 const MAX_SINGLE_FILE_BYTES = 5 * 1024 * 1024;
 const MAX_DIFF_FILE_BYTES = 3 * 1024 * 1024;
 
@@ -1109,9 +1109,9 @@ function renderWelcome(payload) {
   const demos = [
     {
       id: 'demo-sanitize',
-      title: 'Sanitize Leaky Contract -> Clean Copy',
+      title: 'Sanitize Leaky Contract -> Sanitized Copy',
       tool: 'sanitize_ooxml_for_sharing',
-      desc: 'Copy-only deterministic OOXML sanitizer: resolves tracked deletions (<w:del>), strips <w:vanish>, comments, VBA macros, DDEAUTO fields, beacons, metadata & Bidi stealth — returning a verified-clean downloadable copy.',
+      desc: 'Copy-only deterministic OOXML sanitizer: resolves tracked deletions (<w:del>), strips <w:vanish>, comments, VBA macros, DDEAUTO fields, beacons, metadata & Bidi stealth — returning a sanitized downloadable copy with Before->After re-audit.',
       btn: 'Run Sanitize Demo',
       run: () => {
         sanitizePreset = 'external_share';
@@ -1125,7 +1125,7 @@ function renderWelcome(payload) {
             redline_mode: 'accept_all',
             include_base64: true,
           },
-          'Sanitizing leaky .docx copy in memory & verifying clean...',
+          'Sanitizing leaky .docx copy in memory & running Before->After re-audit...',
           'demo'
         );
       },
@@ -2817,9 +2817,10 @@ function renderSanitize(payload) {
   const wrap = el('div', 'stack');
   const bva = payload.before_vs_after || {};
   const before = bva.before || {};
-  const after = bva.after || {};
+  const after = bva.after || null;
   const verifiedClean = Boolean(bva.verified_clean);
-  const tone = verifiedClean ? 'ok' : riskTone(after.risk_level || 'medium');
+  const wasVerified = Boolean(after);
+  const tone = verifiedClean ? 'ok' : riskTone((after && after.risk_level) || 'medium');
   const fmt = String(payload.format || 'docx').toLowerCase();
   const preset = String(payload.preset || 'external_share');
   const redlineMode = String(payload.redline_mode || 'accept_all');
@@ -2830,7 +2831,7 @@ function renderSanitize(payload) {
     buildHeader(
       'Copy-Only Deterministic OOXML Sanitizer',
       fmt.toUpperCase() + ' · Preset: ' + preset + ' · Redlines: ' + redlineMode + (payload.dry_run ? ' · DRY RUN' : ''),
-      verifiedClean ? 'VERIFIED CLEAN' : String(after.risk_level || 'REVIEW').toUpperCase(),
+      verifiedClean ? 'NO SUPPORTED FINDINGS' : wasVerified ? 'REVIEW REQUIRED' : 'UNVERIFIED',
       tone
     )
   );
@@ -2844,9 +2845,19 @@ function renderSanitize(payload) {
       el(
         'div',
         'banner banner-ok',
-        'VERIFIED CLEAN COPY: Risk reduced ' +
+        'NO SUPPORTED FINDINGS DETECTED: Risk reduced ' +
           String(before.risk_level || 'unknown').toUpperCase() +
-          ' (' + String(before.findings_count || 0) + ' finding(s)) -> CLEAN (0 findings). Original file untouched; deterministic OPC package verified.'
+          ' (' + String(before.findings_count || 0) + ' finding(s)) -> CLEAN (0 supported findings). Original file untouched; review contract text before external delivery.'
+      )
+    );
+  } else if (wasVerified) {
+    wrap.appendChild(
+      el(
+        'div',
+        'banner banner-warn',
+        'REVIEW REQUIRED — REMAINING SIGNALS: Risk ' +
+          String(before.risk_level || 'unknown').toUpperCase() + ' (' + String(before.findings_count || 0) + ') -> ' +
+          String(after.risk_level || 'unknown').toUpperCase() + ' (' + String(after.findings_count || 0) + '). Check preset flags or warnings below before sharing.'
       )
     );
   } else {
@@ -2854,16 +2865,14 @@ function renderSanitize(payload) {
       el(
         'div',
         'banner banner-warn',
-        'SANITIZED WITH REMAINING SIGNALS: Risk ' +
-          String(before.risk_level || 'unknown').toUpperCase() + ' (' + String(before.findings_count || 0) + ') -> ' +
-          String(after.risk_level || 'unknown').toUpperCase() + ' (' + String(after.findings_count || 0) + '). Check preset flags or warnings below.'
+        'VERIFICATION NOT PERFORMED: Post-sanitization re-audit did not run. Inspect the generated copy carefully before sharing.'
       )
     );
   }
 
   const kpis = el('div', 'kpi-grid');
-  kpis.appendChild(kpi('Risk Delta', String(before.risk_level || '?').toUpperCase() + ' -> ' + String(after.risk_level || '?').toUpperCase(), tone));
-  kpis.appendChild(kpi('Findings Purged', String(before.findings_count || 0) + ' -> ' + String(after.findings_count || 0), tone));
+  kpis.appendChild(kpi('Risk Delta', String(before.risk_level || '?').toUpperCase() + ' -> ' + String((after && after.risk_level) || 'unverified').toUpperCase(), tone));
+  kpis.appendChild(kpi('Findings Purged', String(before.findings_count || 0) + ' -> ' + String((after && after.findings_count) ?? '?'), tone));
   kpis.appendChild(kpi('Parts Removed / Modified', String(payload.parts_removed_count || 0) + ' / ' + String(payload.parts_modified_count || 0), 'info'));
   kpis.appendChild(kpi('Package Size', String(Math.max(1, Math.round((payload.bytes_before || 0) / 1024))) + ' -> ' + String(Math.max(1, Math.round((payload.bytes_after || 0) / 1024))) + ' KiB', 'info'));
   wrap.appendChild(kpis);
@@ -2871,7 +2880,13 @@ function renderSanitize(payload) {
   // Preset + Redline Mode Switchers & 1-Click Local Download
   const actionBar = el('div', 'chip-bar');
   if (payload.sanitized_base64 && typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
-    const dlBtn = el('button', 'btn btn-primary', sanitizeDownloaded ? 'Downloaded Clean .' + fmt + '!' : 'Download Clean Copy (.' + fmt + ')');
+    const dlLabel = verifiedClean
+      ? (sanitizeDownloaded ? 'Downloaded Sanitized .' + fmt + '!' : 'Download Sanitized Copy (.' + fmt + ')')
+      : wasVerified
+        ? (sanitizeDownloaded ? 'Downloaded Copy (Review Required)' : 'Download Copy — Review Required (.' + fmt + ')')
+        : (sanitizeDownloaded ? 'Downloaded Unverified .' + fmt : 'Download Unverified Copy (.' + fmt + ')');
+    const dlSuffix = verifiedClean ? '.sanitized.' : wasVerified ? '.review-required.' : '.unverified.';
+    const dlBtn = el('button', verifiedClean ? 'btn btn-primary' : 'btn', dlLabel);
     dlBtn.type = 'button';
     dlBtn.dataset.sanitizeDownload = '1';
     dlBtn.addEventListener('click', () => {
@@ -2899,7 +2914,7 @@ function renderSanitize(payload) {
           .replace(/[^A-Za-z0-9._-]+/g, '_')
           .replace(/^_+|_+$/g, '') || 'sanitized-document';
         a.href = url;
-        a.download = baseName + '.clean.' + fmt;
+        a.download = baseName + dlSuffix + fmt;
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -2913,7 +2928,7 @@ function renderSanitize(payload) {
     });
     actionBar.appendChild(dlBtn);
   } else if (canCallServerTools() && lastInputArgs && (lastInputArgs.ooxml_base64 || lastInputArgs.file_path)) {
-    const genBtn = el('button', 'btn btn-primary', 'Generate Clean Copy (.' + fmt + ')');
+    const genBtn = el('button', 'btn btn-primary', 'Generate Sanitized Copy (.' + fmt + ')');
     genBtn.type = 'button';
     genBtn.dataset.sanitizeGenerate = '1';
     genBtn.disabled = busy;
@@ -2931,7 +2946,7 @@ function renderSanitize(payload) {
         if (typeof lastInputArgs[optKey] === 'boolean') nextArgs[optKey] = lastInputArgs[optKey];
       }
       sanitizeDownloaded = false;
-      return invokeServerTool('sanitize_ooxml_for_sharing', nextArgs, 'Generating downloadable clean .' + fmt + ' copy...', activeSource || 'host');
+      return invokeServerTool('sanitize_ooxml_for_sharing', nextArgs, 'Generating downloadable sanitized .' + fmt + ' copy...', activeSource || 'host');
     });
     actionBar.appendChild(genBtn);
   }

@@ -21,7 +21,7 @@ import { BENCHMARKS, FIXTURES } from './catalog-data.mjs';
 
 export const SERVER_INFO = {
   name: 'sophon-mcp',
-  version: '1.14.0',
+  version: '1.14.1',
 };
 
 function buildUiToolMeta(invoking, invoked, extra = {}) {
@@ -671,16 +671,73 @@ export const PROMPTS = [
   },
 ];
 
-function corsHeaders() {
-  return {
-    'access-control-allow-origin': '*',
-    'access-control-allow-methods': 'GET, POST, HEAD, OPTIONS',
+const ALLOWED_MCP_BROWSER_ORIGINS = new Set([
+  'https://cueoffice.ai',
+  'https://www.cueoffice.ai',
+  'https://chatgpt.com',
+  'https://chat.openai.com',
+  'https://claude.ai',
+  'https://www.claude.ai',
+  'https://sophon-llc.github.io',
+]);
+
+const FORBIDDEN_CREDENTIAL_QUERY_KEYS = new Set([
+  'api_key',
+  'apikey',
+  'x_api_key',
+  'token',
+  'access_token',
+  'auth',
+  'authorization',
+  'bearer',
+  'key',
+  'secret',
+  'client_secret',
+]);
+
+function hasForbiddenCredentialQueryParam(searchParams) {
+  for (const qk of searchParams.keys()) {
+    const normalized = String(qk).toLowerCase().replace(/-/g, '_');
+    if (FORBIDDEN_CREDENTIAL_QUERY_KEYS.has(normalized)) return true;
+  }
+  return false;
+}
+
+function isAllowedMcpOrigin(origin) {
+  if (!origin) return true;
+  if (ALLOWED_MCP_BROWSER_ORIGINS.has(origin)) return true;
+  try {
+    const parsed = new URL(origin);
+    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && isLocalHttpHost(parsed.hostname)) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function corsHeaders(request = null, isMcpEndpoint = false) {
+  const base = {
+    'access-control-allow-methods': isMcpEndpoint ? 'POST, OPTIONS' : 'GET, POST, HEAD, OPTIONS',
     'access-control-allow-headers': 'content-type, accept, mcp-session-id, mcp-protocol-version',
     'access-control-expose-headers': 'mcp-session-id, mcp-protocol-version',
     'strict-transport-security': 'max-age=31536000; includeSubDomains',
     'x-content-type-options': 'nosniff',
     'cache-control': 'no-store',
   };
+  if (!isMcpEndpoint) {
+    base['access-control-allow-origin'] = '*';
+    return base;
+  }
+  const reqOrigin = request ? String(request.headers.get('origin') || '').trim() : '';
+  if (reqOrigin) {
+    base.vary = 'origin';
+    if (isAllowedMcpOrigin(reqOrigin)) {
+      base['access-control-allow-origin'] = reqOrigin;
+    }
+  }
+  return base;
 }
 
 function escapeHtml(value) {
@@ -774,19 +831,34 @@ MCP App UI:   ${escapeHtml(INSPECTOR_APP_URI)} (${escapeHtml(INSPECTOR_APP_MIME)
 </html>`;
 }
 
-function jsonResponse(payload, status = 200) {
+function jsonResponse(payload, status = 200, request = null, isMcpEndpoint = false, extraHeaders = null) {
   return new Response(JSON.stringify(payload), {
     status,
     headers: {
       'content-type': 'application/json; charset=utf-8',
-      ...corsHeaders(),
+      ...corsHeaders(request, isMcpEndpoint),
+      ...(extraHeaders || {}),
     },
   });
 }
 
 function okTool(payload) {
+  let textPayload = payload;
+  if (
+    payload &&
+    typeof payload === 'object' &&
+    typeof payload.sanitized_base64 === 'string' &&
+    payload.sanitized_base64.length > 0
+  ) {
+    const { sanitized_base64: _omitted, ...rest } = payload;
+    textPayload = {
+      ...rest,
+      sanitized_base64_omitted_in_text: true,
+      sanitized_base64_location: 'structuredContent.sanitized_base64',
+    };
+  }
   return {
-    content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
+    content: [{ type: 'text', text: JSON.stringify(textPayload, null, 2) }],
     structuredContent: payload,
   };
 }
@@ -1529,7 +1601,7 @@ function handleToolCall(name, args = {}) {
       const includeB64 = Boolean(incB64Res.value);
       const res = sanitizeOoxmlBuffer(dec.buffer, {
         preset: presetRes.value || 'external_share',
-        redline_mode: redlineRes.value || 'accept_all',
+        redline_mode: redlineRes.value || undefined,
         dry_run: dryRun,
         if_match_sha256: ifMatchRes.value || undefined,
         verify_after: true,
@@ -1540,6 +1612,11 @@ function handleToolCall(name, args = {}) {
       }
       const { sanitized_buffer: sanitizedBuf, ...payload } = res;
       const emitB64 = Boolean(includeB64 && !dryRun && sanitizedBuf);
+      if (emitB64 && sanitizedBuf.length > MAX_EDGE_DECODED_BYTES) {
+        return errTool(
+          `Sanitized OOXML copy (${sanitizedBuf.length} bytes) exceeds ${MAX_EDGE_DECODED_BYTES} byte remote edge response limit; re-run with dry_run=true or use local CLI (npx @sophon-llc/sophon-mcp / sophon-ooxml-sanitize --out).`
+        );
+      }
       payload.sanitized_base64_included = emitB64;
       if (emitB64) {
         payload.sanitized_base64 = sanitizedBuf.toString('base64');
@@ -2046,7 +2123,7 @@ export function handleJsonRpc(msg, context = {}) {
 }
 
 const MAX_JSONRPC_BATCH = 20;
-const MAX_HEAVY_DOC_BATCH = 4;
+const MAX_HEAVY_DOC_BATCH = 1;
 const HEAVY_DOC_TOOLS = new Set([
   'audit_pdf_bytes_locally',
   'audit_ooxml_locally',
@@ -2154,7 +2231,7 @@ async function readBoundedText(request, maxBytes) {
 }
 
 export default {
-  async fetch(request) {
+  async fetch(request, env = null) {
     const url = new URL(request.url);
     const { pathname } = url;
 
@@ -2166,7 +2243,7 @@ export default {
         httpsUrl.protocol = 'https:';
         return new Response(null, {
           status: 308,
-          headers: { location: httpsUrl.toString(), ...corsHeaders() },
+          headers: { location: httpsUrl.toString(), ...corsHeaders(request, pathname === '/mcp') },
         });
       }
       return jsonResponse(
@@ -2178,12 +2255,31 @@ export default {
             message: 'HTTPS is required. Cleartext HTTP requests are rejected before reading body.',
           },
         },
-        426
+        426,
+        request,
+        pathname === '/mcp'
       );
     }
 
     if (request.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: corsHeaders() });
+      return new Response(null, { status: 204, headers: corsHeaders(request, pathname === '/mcp') });
+    }
+
+    if (hasForbiddenCredentialQueryParam(url.searchParams)) {
+      return jsonResponse(
+        {
+          jsonrpc: '2.0',
+          id: null,
+          error: {
+            code: -32600,
+            message:
+              'Credentials must never be passed in URL query parameters. This stateless endpoint requires no key; future authenticated tiers accept Authorization: Bearer headers only.',
+          },
+        },
+        400,
+        request,
+        pathname === '/mcp'
+      );
     }
 
     if (request.method === 'HEAD' && (pathname === '/health' || pathname === '/')) {
@@ -2328,6 +2424,23 @@ export default {
     }
 
     if (request.method === 'POST' && pathname === '/mcp') {
+      const reqOrigin = String(request.headers.get('origin') || '').trim();
+      if (reqOrigin && !isAllowedMcpOrigin(reqOrigin)) {
+        return jsonResponse(
+          {
+            jsonrpc: '2.0',
+            id: null,
+            error: {
+              code: -32600,
+              message:
+                'Cross-origin browser requests to /mcp are restricted to authorized MCP hosts. Connect from a server-side MCP client or run locally via npx @sophon-llc/sophon-mcp.',
+            },
+          },
+          403,
+          request,
+          true
+        );
+      }
       const tsRes = resolveToolsetFromSearchParams(url.searchParams, 'full');
       if (!tsRes.ok) {
         return jsonResponse(
@@ -2336,7 +2449,9 @@ export default {
             id: null,
             error: { code: -32600, message: tsRes.error },
           },
-          400
+          400,
+          request,
+          true
         );
       }
       const protoHdr = String(request.headers.get('mcp-protocol-version') || '').trim();
@@ -2350,8 +2465,31 @@ export default {
               message: `Unsupported MCP-Protocol-Version header "${protoHdr.slice(0, 32)}". Supported: ${SUPPORTED_PROTOCOL_VERSIONS.join(', ')}`,
             },
           },
-          400
+          400,
+          request,
+          true
         );
+      }
+      const clientIp = String(request.headers.get('cf-connecting-ip') || 'anonymous').slice(0, 64);
+      if (env && env.MCP_RPC_LIMITER && typeof env.MCP_RPC_LIMITER.limit === 'function') {
+        const rpcLimit = await env.MCP_RPC_LIMITER.limit({ key: `rpc:${clientIp}` });
+        if (!rpcLimit.success) {
+          return jsonResponse(
+            {
+              jsonrpc: '2.0',
+              id: null,
+              error: {
+                code: -32000,
+                message:
+                  'Rate limit exceeded for anonymous remote /mcp (30 req/min). For unlimited offline processing with zero latency, run locally via npx @sophon-llc/sophon-mcp (docs: https://cueoffice.ai/docs/mcp).',
+              },
+            },
+            429,
+            request,
+            true,
+            { 'retry-after': '60' }
+          );
+        }
       }
       const { tooLarge, text } = await readBoundedText(request, MAX_REQUEST_BYTES);
       if (tooLarge) {
@@ -2361,7 +2499,9 @@ export default {
             id: null,
             error: { code: -32600, message: `Payload exceeds ${MAX_REQUEST_BYTES} byte limit` },
           },
-          413
+          413,
+          request,
+          true
         );
       }
 
@@ -2371,8 +2511,40 @@ export default {
       } catch (_err) {
         return jsonResponse(
           { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error: invalid JSON' } },
-          400
+          400,
+          request,
+          true
         );
+      }
+
+      const items = Array.isArray(payload) ? payload : [payload];
+      const hasHeavyDocCall = items.some(
+        (item) => item && item.method === 'tools/call' && item.params && HEAVY_DOC_TOOLS.has(item.params.name)
+      );
+      if (
+        hasHeavyDocCall &&
+        env &&
+        env.MCP_HEAVY_DOC_LIMITER &&
+        typeof env.MCP_HEAVY_DOC_LIMITER.limit === 'function'
+      ) {
+        const heavyLimit = await env.MCP_HEAVY_DOC_LIMITER.limit({ key: `heavy:${clientIp}` });
+        if (!heavyLimit.success) {
+          return jsonResponse(
+            {
+              jsonrpc: '2.0',
+              id: null,
+              error: {
+                code: -32000,
+                message:
+                  'Heavy document inspection rate limit exceeded for anonymous remote /mcp (10 req/min). For unlimited offline document audits and sanitization, run locally via npx @sophon-llc/sophon-mcp (docs: https://cueoffice.ai/docs/mcp).',
+              },
+            },
+            429,
+            request,
+            true,
+            { 'retry-after': '60' }
+          );
+        }
       }
 
       const { status, body } = handleJsonRpcPayload(payload, {
@@ -2380,22 +2552,23 @@ export default {
         toolset: tsRes.toolset,
       });
       if (body === null) {
-        return new Response(null, { status, headers: corsHeaders() });
+        return new Response(null, { status, headers: corsHeaders(request, true) });
       }
       const isBatch = Array.isArray(payload);
       const rawMethod = !isBatch && payload && typeof payload.method === 'string' ? payload.method : undefined;
       const rawTool =
         !isBatch && payload && payload.params && typeof payload.params.name === 'string' ? payload.params.name : undefined;
-      console.log(
-        JSON.stringify({
-          event: 'mcp_rpc',
-          batch: isBatch ? payload.length : undefined,
-          method: rawMethod ? (KNOWN_RPC_METHODS.has(rawMethod) ? rawMethod : '<unknown>') : undefined,
-          tool: rawTool ? (KNOWN_TOOL_NAMES.has(rawTool) ? rawTool : '<unknown>') : undefined,
-          isError: !Array.isArray(body) && Boolean(body.error || (body.result && body.result.isError)),
-        })
-      );
-      return jsonResponse(body, status);
+      const isErr = !Array.isArray(body) && Boolean(body.error || (body.result && body.result.isError));
+      const logLine = JSON.stringify({
+        event: 'mcp_rpc',
+        batch: isBatch ? payload.length : undefined,
+        method: rawMethod ? (KNOWN_RPC_METHODS.has(rawMethod) ? rawMethod : '<unknown>') : undefined,
+        tool: rawTool ? (KNOWN_TOOL_NAMES.has(rawTool) ? rawTool : '<unknown>') : undefined,
+        isError: isErr,
+      });
+      if (isErr) console.error(logLine);
+      else console.log(logLine);
+      return jsonResponse(body, status, request, true);
     }
 
     return jsonResponse({ error: 'Not Found', hint: 'Use GET /health, GET /.well-known/mcp.json, or POST /mcp' }, 404);

@@ -1110,3 +1110,135 @@ test('Wave 26 R3 QA-GATE-01 regressions (R2-P0-01..05, R2-P1-01..04) with Expat 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Wave 27.1 P0-1 & P1-7 hardening: compressible >64 KiB .png media does not STORED-explode and default accept_all emits caution warning (Node === Python)', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sophon-w271-'));
+  try {
+    const zeroPng = Buffer.alloc(2 * 1024 * 1024, 0);
+    const bombDocx = makeZip({
+      '[Content_Types].xml':
+        '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+        '<Default Extension="xml" ContentType="application/xml"/>' +
+        '<Default Extension="png" ContentType="image/png"/>' +
+        '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
+        '</Types>',
+      '_rels/.rels':
+        '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>',
+      'word/document.xml':
+        '<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+        '<w:p><w:r><w:t>Keep</w:t></w:r><w:del w:id="1" w:author="Bob"><w:r><w:delText>Old</w:delText></w:r></w:del></w:p>' +
+        '</w:body></w:document>',
+      'word/media/image1.png': zeroPng,
+      'word/media/image2.png': zeroPng,
+      'word/media/image3.png': zeroPng,
+      'word/media/image4.png': zeroPng,
+    });
+    assert.ok(bombDocx.length < 32 * 1024, `Input test DOCX should be small, got ${bombDocx.length}`);
+
+    const nodeRes = sanitizeOoxmlBuffer(bombDocx);
+    assert.equal(nodeRes.ok, true);
+    assert.equal(nodeRes.before_vs_after.verified_clean, true);
+    assert.ok(nodeRes.bytes_after < 64 * 1024, `Output MUST remain compressed (<64 KiB), got ${nodeRes.bytes_after}`);
+    assert.ok(
+      nodeRes.warnings.some((w) => /default redline_mode="accept_all"/i.test(w)),
+      'Default accept_all resolving tracked revisions must emit explicit review warning'
+    );
+
+    const explicitRes = sanitizeOoxmlBuffer(bombDocx, { redline_mode: 'accept_all' });
+    assert.equal(
+      explicitRes.warnings.some((w) => /default redline_mode="accept_all"/i.test(w)),
+      false,
+      'Explicit redline_mode="accept_all" should not emit implicit-default warning'
+    );
+
+    const inPath = path.join(tmpDir, 'bomb.docx');
+    fs.writeFileSync(inPath, bombDocx);
+    const pyRes = JSON.parse(
+      execFileSync(
+        'python3',
+        ['-c', 'import json, sys; from sophon_pdf_audit.ooxml_sanitize import sanitize_ooxml_bytes; r = sanitize_ooxml_bytes(open(sys.argv[1],"rb").read()); r.pop("sanitized_bytes",None); print(json.dumps(r))', inPath],
+        { cwd: path.join(REPO_ROOT, 'python'), encoding: 'utf8' }
+      )
+    );
+    assert.equal(pyRes.ok, true);
+    assert.equal(pyRes.before_vs_after.verified_clean, true);
+    assert.ok(pyRes.bytes_after < 64 * 1024, `Python output MUST remain compressed (<64 KiB), got ${pyRes.bytes_after}`);
+    assert.ok(
+      pyRes.warnings.some((w) => /default redline_mode="accept_all"/i.test(w)),
+      'Python default accept_all must emit identical review warning'
+    );
+
+    // [P1-1] Verify caution warning also fires through real Node CLI, Python CLI, and MCP handleRpc when redline_mode is omitted
+    const cliDefault = JSON.parse(
+      execFileSync(process.execPath, [CLI_PATH, inPath, '--dry-run', '--json'], { encoding: 'utf8' })
+    );
+    assert.ok(
+      cliDefault.warnings.some((w) => /default redline_mode="accept_all"/i.test(w)),
+      'Node CLI omitting --redline-mode must emit default accept_all caution warning'
+    );
+    const cliExplicit = JSON.parse(
+      execFileSync(process.execPath, [CLI_PATH, inPath, '--dry-run', '--redline-mode', 'accept_all', '--json'], { encoding: 'utf8' })
+    );
+    assert.equal(
+      cliExplicit.warnings.some((w) => /default redline_mode="accept_all"/i.test(w)),
+      false,
+      'Node CLI explicit --redline-mode accept_all must not emit implicit-default warning'
+    );
+
+    const pyCliDefault = JSON.parse(
+      execFileSync('python3', ['-m', 'sophon_pdf_audit.ooxml_sanitize', inPath, '--dry-run', '--json'], {
+        cwd: path.join(REPO_ROOT, 'python'),
+        encoding: 'utf8',
+      })
+    );
+    assert.ok(
+      pyCliDefault.warnings.some((w) => /default redline_mode="accept_all"/i.test(w)),
+      'Python CLI omitting --redline-mode must emit default accept_all caution warning'
+    );
+    const pyCliExplicit = JSON.parse(
+      execFileSync('python3', ['-m', 'sophon_pdf_audit.ooxml_sanitize', inPath, '--dry-run', '--redline-mode', 'accept_all', '--json'], {
+        cwd: path.join(REPO_ROOT, 'python'),
+        encoding: 'utf8',
+      })
+    );
+    assert.equal(
+      pyCliExplicit.warnings.some((w) => /default redline_mode="accept_all"/i.test(w)),
+      false,
+      'Python CLI explicit --redline-mode accept_all must not emit implicit-default warning'
+    );
+
+    const mcpDefault = handleJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: 77,
+        method: 'tools/call',
+        params: { name: 'sanitize_ooxml_for_sharing', arguments: { ooxml_base64: bombDocx.toString('base64'), dry_run: true } },
+      },
+      { transport: 'stdio' }
+    );
+    assert.ok(
+      mcpDefault.result.structuredContent.warnings.some((w) => /default redline_mode="accept_all"/i.test(w)),
+      'MCP tools/call omitting redline_mode must emit default accept_all caution warning'
+    );
+    const mcpExplicit = handleJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: 78,
+        method: 'tools/call',
+        params: {
+          name: 'sanitize_ooxml_for_sharing',
+          arguments: { ooxml_base64: bombDocx.toString('base64'), dry_run: true, redline_mode: 'accept_all' },
+        },
+      },
+      { transport: 'stdio' }
+    );
+    assert.equal(
+      mcpExplicit.result.structuredContent.warnings.some((w) => /default redline_mode="accept_all"/i.test(w)),
+      false,
+      'MCP tools/call explicit redline_mode=accept_all must not emit implicit-default warning'
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

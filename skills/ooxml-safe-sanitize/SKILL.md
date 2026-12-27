@@ -5,7 +5,7 @@ description: Copy-only, non-destructive OOXML (.docx/.xlsx/.pptx) sanitizer that
 
 # Copy-Only OOXML Safe Sanitizer (`ooxml-safe-sanitize`)
 
-Use this skill whenever an agent or user has detected hidden leaks, unaccepted tracked changes, `veryHidden` Excel tabs, private speaker notes, macros, DDE/external formulas, external tracking beacons, author metadata, or invisible Unicode payloads in a `.docx`, `.xlsx`, or `.pptx` file and wants a **verified clean copy** ready for external sharing or safe RAG ingestion.
+Use this skill whenever an agent or user has detected hidden leaks, unaccepted tracked changes, `veryHidden` Excel tabs, private speaker notes, macros, DDE/external formulas, external tracking beacons, author metadata, or invisible Unicode payloads in a `.docx`, `.xlsx`, or `.pptx` file and wants a **sanitized copy** (with Before->After re-audit) ready for review before external sharing or RAG ingestion.
 
 ## Safety Rules
 
@@ -24,7 +24,7 @@ Use this skill whenever an agent or user has detected hidden leaks, unaccepted t
 
 ## How to Run
 
-### Via MCP Tool (`sophon-mcp` v1.14.0+)
+### Via MCP Tool (`sophon-mcp` v1.14.1+)
 Call `sanitize_ooxml_for_sharing` (pure read-only in-memory copy transform; never mutates files on disk):
 - `file_path` (local stdio) or `ooxml_base64` (stdio or remote Worker)
 - `preset`: `"external_share"` (default), `"rag_clean"`, or `"strict_clean"`
@@ -35,13 +35,13 @@ Call `sanitize_ooxml_for_sharing` (pure read-only in-memory copy transform; neve
 ### Via Zero-Install CLI (Node.js or Python stdlib)
 ```bash
 # Preview exact sanitization delta without writing a file
-npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.14.0 sophon-ooxml-sanitize \
+npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.14.1 sophon-ooxml-sanitize \
   ./leaky-contract.docx --dry-run
 
-# Write verified clean copy to a new file (with ETag lock & fail-on-remaining gate)
-npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.14.0 sophon-ooxml-sanitize \
-  ./leaky-contract.docx --out ./contract.clean.docx --preset external_share --fail-on-remaining
+# Write sanitized copy to a new file (with ETag lock & fail-on-remaining gate)
+npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.14.1 sophon-ooxml-sanitize \
+  ./leaky-contract.docx --out ./contract.sanitized.docx --preset external_share --fail-on-remaining
 
 # Pure Python 3.9+ stdlib CLI
-python3 -m sophon_pdf_audit.ooxml_sanitize ./leaky-model.xlsx --out ./model.clean.xlsx --fail-on-remaining
+python3 -m sophon_pdf_audit.ooxml_sanitize ./leaky-model.xlsx --out ./model.sanitized.xlsx --fail-on-remaining
 ```

@@ -532,13 +532,16 @@ export function buildDeterministicZipBuffer(entryList) {
     const rawBuf = Buffer.isBuffer(item.data) ? item.data : Buffer.from(item.data);
     const crc = crc32Buf(rawBuf);
 
-    // Store already-compressed raster images as-is; deflate XML & other parts
-    const skipDeflate = /\.(png|jpe?g|gif|webp|mp4|mp3|zip)$/i.test(low) || rawBuf.length < 32;
+    // Store small already-compressed raster images as-is; deflate XML, other parts,
+    // and any large binary entry (>64 KiB) that compresses by >=10% to prevent STORED expansion bombs.
+    const isMediaExt = /\.(png|jpe?g|gif|webp|mp4|mp3|zip)$/i.test(low);
+    const skipDeflate = rawBuf.length < 32 || (isMediaExt && rawBuf.length <= 65536);
     let method = 0;
     let compBuf = rawBuf;
     if (!skipDeflate) {
       const deflated = zlib.deflateRawSync(rawBuf, { level: 6 });
-      if (deflated.length < rawBuf.length) {
+      const worthCompressing = isMediaExt ? deflated.length * 10 < rawBuf.length * 9 : deflated.length < rawBuf.length;
+      if (worthCompressing) {
         method = 8;
         compBuf = deflated;
       }
@@ -2872,7 +2875,26 @@ export function sanitizeOoxmlBuffer(inputBuf, rawOpts = {}) {
   partsModified.sort();
 
   const sanitizedBuffer = buildDeterministicZipBuffer(outputEntries);
+  if (sanitizedBuffer.length > MAX_OOXML_BYTES) {
+    return buildFailClosedSanitizeResult(
+      format,
+      buf.length,
+      beforeSha256,
+      `Sanitized OOXML archive (${sanitizedBuffer.length} bytes) exceeds ${MAX_OOXML_BYTES} byte safety ceiling; fail-closed.`,
+      'UNSAFE_ARCHIVE'
+    );
+  }
   const afterSha256 = crypto.createHash('sha256').update(sanitizedBuffer).digest('hex');
+
+  if (
+    opts.redline_mode === 'accept_all' &&
+    rawOpts.redline_mode === undefined &&
+    (stats.trackedDeletionsResolved > 0 || stats.trackedInsertionsResolved > 0)
+  ) {
+    warnings.push(
+      'Tracked revisions were resolved using default redline_mode="accept_all". Review legal/financial changes via dry_run or pass redline_mode="reject_all" or "keep" explicitly before external delivery.'
+    );
+  }
 
   // Step 8: Closed-loop verification re-audit on sanitized output
   const afterAudit = opts.verify_after ? auditOoxmlBuffer(sanitizedBuffer) : null;

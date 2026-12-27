@@ -19,7 +19,7 @@ const OOXML_CLI = path.resolve(__dirname, '../bin/audit-ooxml.mjs');
 test('initialize negotiates MCP protocolVersion and exposes 17 read-only tools, 4 resources (incl. SEP-1865 + OpenAI Apps SDK MCP App), and 12 prompts', () => {
   const initDefault = handleJsonRpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
   assert.equal(initDefault.result.serverInfo.name, 'sophon-mcp');
-  assert.equal(initDefault.result.serverInfo.version, '1.14.0');
+  assert.equal(initDefault.result.serverInfo.version, '1.14.1');
   assert.equal(initDefault.result.protocolVersion, '2025-06-18');
   assert.ok(initDefault.result.capabilities.resources);
   assert.ok(initDefault.result.capabilities.prompts);
@@ -79,7 +79,7 @@ test('initialize negotiates MCP protocolVersion and exposes 17 read-only tools, 
     params: { name: 'open_cue_office_inspector', arguments: {} },
   });
   assert.equal(openRes.result.structuredContent.view, 'cue_office_inspector_home');
-  assert.equal(openRes.result.structuredContent.version, '1.14.0');
+  assert.equal(openRes.result.structuredContent.version, '1.14.1');
 
   const resList = handleJsonRpc({ jsonrpc: '2.0', id: 201, method: 'resources/list' });
   assert.equal(resList.result.resources.length, 4);
@@ -615,7 +615,7 @@ test('Streamable HTTP transport serves /health, POST /mcp, and enforces P1-2 DNS
     assert.equal(badHostStatus, 403);
 
     const card = await fetch(`http://127.0.0.1:${port}/.well-known/mcp/server-card.json`).then((r) => r.json());
-    assert.equal(card.serverInfo.version, '1.14.0');
+    assert.equal(card.serverInfo.version, '1.14.1');
     assert.equal(card.transport.endpoint, `http://127.0.0.1:${port}/mcp`);
     assert.equal(card.tools.length, 17);
 
@@ -1043,4 +1043,47 @@ test('v1.0.10 adversarial hardening: literal << evasion, spoofed /Subtype in lit
   assert.ok(performance.now() - t2 < 500, '4.4 MB unclosed ( flood too slow');
   assert.equal(repParenFlood.risk_level, 'low');
   assert.ok(repParenFlood.signals.uninspected_streams >= 1);
+});
+
+test('Release integrity gate (Wave 27.1): all manifests, lockfile bins, Python version, npm OIDC, and wrangler abuse limits stay synchronized', () => {
+  const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  const lock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
+  const plugin = JSON.parse(fs.readFileSync(path.join(root, 'plugin.json'), 'utf8'));
+  const codexPlugin = JSON.parse(fs.readFileSync(path.join(root, '.codex-plugin/plugin.json'), 'utf8'));
+  const serverJson = JSON.parse(fs.readFileSync(path.join(root, 'server.json'), 'utf8'));
+  const pyproject = fs.readFileSync(path.join(root, 'python/pyproject.toml'), 'utf8');
+  const pyInit = fs.readFileSync(path.join(root, 'python/sophon_pdf_audit/__init__.py'), 'utf8');
+  const npmPub = fs.readFileSync(path.join(root, '.github/workflows/publish-npm.yml'), 'utf8');
+  const wranglerRaw = fs.readFileSync(path.join(root, 'examples/remote-mcp-worker/wrangler.jsonc'), 'utf8');
+  const wrangler = JSON.parse(wranglerRaw);
+
+  const v = pkg.version;
+  assert.equal(lock.version, v, 'package-lock.json root version must match package.json');
+  assert.equal(lock.packages[''].version, v, 'package-lock.json packages[""].version must match package.json');
+  assert.deepStrictEqual(lock.packages[''].bin, pkg.bin, 'package-lock.json bins must match package.json');
+  assert.equal(manifest.version, v, 'manifest.json version must match package.json');
+  assert.equal(plugin.version, v, 'plugin.json version must match package.json');
+  assert.equal(codexPlugin.version, v, '.codex-plugin/plugin.json version must match package.json');
+  assert.equal(serverJson.version, v, 'server.json version must match package.json');
+  assert.ok(serverJson.packages[0].identifier.includes(`/v${v}/sophon-mcp.mcpb`), 'server.json mcpb URL must match version');
+  assert.match(serverJson.packages[0].fileSha256, /^[0-9a-f]{64}$/, 'server.json fileSha256 must be 64-char hex');
+  assert.ok(pyproject.includes(`version = "${v}"`), 'python/pyproject.toml version must match package.json');
+  assert.ok(pyInit.includes(`__version__ = "${v}"`), 'python/__init__.py version must match package.json');
+  assert.equal(plugin.extensions['com.openai'].interface.privacyPolicyURL, 'https://cueoffice.ai/privacy');
+  assert.equal(codexPlugin.interface.privacyPolicyURL, 'https://cueoffice.ai/privacy');
+
+  // npm OIDC Trusted Publishing requires npm >= 11.5.1
+  const npmPin = npmPub.match(/npm@(\d+)\.(\d+)\.(\d+)/);
+  assert.ok(npmPin, 'publish-npm.yml must pin npm version');
+  const [maj, min, pat] = npmPin.slice(1).map(Number);
+  assert.ok(maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1))), `npm pin ${npmPin[0]} must be >= 11.5.1`);
+
+  // Cloudflare Worker abuse & observability cost guards
+  assert.ok(wrangler.limits && wrangler.limits.cpu_ms > 0 && wrangler.limits.cpu_ms <= 1000, 'wrangler.jsonc must enforce bounded cpu_ms');
+  assert.ok(Array.isArray(wrangler.ratelimits) && wrangler.ratelimits.length >= 2, 'wrangler.jsonc must declare edge ratelimits');
+  assert.equal(wrangler.observability.logs.invocation_logs, false, 'wrangler.jsonc must disable unbounded invocation_logs');
+  assert.ok(wrangler.observability.logs.head_sampling_rate <= 0.1, 'wrangler.jsonc must sample logs <= 10%');
+  assert.ok(wrangler.observability.traces.head_sampling_rate <= 0.05, 'wrangler.jsonc must sample traces <= 5%');
 });

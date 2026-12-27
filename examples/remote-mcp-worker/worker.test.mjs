@@ -72,7 +72,7 @@ function makeTinyDocx(bodyXml) {
   return Buffer.concat([...localParts, cdBuf, eocd]);
 }
 
-test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return stateless discovery metadata for v1.14.0', async () => {
+test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return stateless discovery metadata for v1.14.1', async () => {
   const healthRes = await worker.fetch(new Request('https://mcp.example.com/health'));
   assert.equal(healthRes.status, 200);
   const health = await healthRes.json();
@@ -107,7 +107,7 @@ test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return state
   assert.equal(wellKnownRes.status, 200);
   const wk = await wellKnownRes.json();
   assert.equal(wk.name, 'io.github.Sophon-LLC/sophon-mcp');
-  assert.equal(wk.version, '1.14.0');
+  assert.equal(wk.version, '1.14.1');
   assert.equal(wk.endpoint, 'https://mcp.example.com/mcp');
   assert.equal(wk.serverCard, 'https://mcp.example.com/.well-known/mcp/server-card.json');
 
@@ -116,7 +116,7 @@ test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return state
   const card = await cardRes.json();
   assert.equal(card.version, '1.0');
   assert.equal(card.protocolVersion, '2025-06-18');
-  assert.equal(card.serverInfo.version, '1.14.0');
+  assert.equal(card.serverInfo.version, '1.14.1');
   assert.equal(card.transport.type, 'streamable-http');
   assert.equal(card.transport.endpoint, 'https://mcp.example.com/mcp');
   assert.equal(card.tools.length, 17);
@@ -135,10 +135,108 @@ test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return state
   }
 });
 
-test('OPTIONS /mcp returns CORS preflight 204', async () => {
-  const res = await worker.fetch(new Request('https://mcp.example.com/mcp', { method: 'OPTIONS' }));
-  assert.equal(res.status, 204);
-  assert.equal(res.headers.get('access-control-allow-origin'), '*');
+test('OPTIONS /mcp and POST /mcp enforce strict browser CORS allowlist while discovery endpoints remain public', async () => {
+  const allowedOpt = await worker.fetch(
+    new Request('https://mcp.example.com/mcp', {
+      method: 'OPTIONS',
+      headers: { origin: 'https://cueoffice.ai' },
+    })
+  );
+  assert.equal(allowedOpt.status, 204);
+  assert.equal(allowedOpt.headers.get('access-control-allow-origin'), 'https://cueoffice.ai');
+  assert.equal(allowedOpt.headers.get('vary'), 'origin');
+
+  const evilOpt = await worker.fetch(
+    new Request('https://mcp.example.com/mcp', {
+      method: 'OPTIONS',
+      headers: { origin: 'https://evil-wrapper.example' },
+    })
+  );
+  assert.equal(evilOpt.status, 204);
+  assert.equal(evilOpt.headers.get('access-control-allow-origin'), null);
+
+  const evilPost = await worker.fetch(
+    new Request('https://mcp.example.com/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'https://evil-wrapper.example' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+    })
+  );
+  assert.equal(evilPost.status, 403);
+
+  const queryCred = await worker.fetch(
+    new Request('https://mcp.example.com/mcp?api_key=cue_live_secret', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+    })
+  );
+  assert.equal(queryCred.status, 400);
+
+  // Rate limiter bindings return HTTP 429 + Retry-After: 60
+  const rlRpc = await worker.fetch(
+    new Request('https://mcp.example.com/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'cf-connecting-ip': '203.0.113.9' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+    }),
+    { MCP_RPC_LIMITER: { limit: async () => ({ success: false }) } }
+  );
+  assert.equal(rlRpc.status, 429);
+  assert.equal(rlRpc.headers.get('retry-after'), '60');
+
+  const tinyB64 = makeTinyDocx('<w:p><w:r><w:t>Hello</w:t></w:r></w:p>').toString('base64');
+  const rlHeavy = await worker.fetch(
+    new Request('https://mcp.example.com/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'cf-connecting-ip': '203.0.113.9' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'audit_ooxml_locally', arguments: { ooxml_base64: tinyB64 } },
+      }),
+    }),
+    {
+      MCP_RPC_LIMITER: { limit: async () => ({ success: true }) },
+      MCP_HEAVY_DOC_LIMITER: { limit: async () => ({ success: false }) },
+    }
+  );
+  assert.equal(rlHeavy.status, 429);
+  assert.equal(rlHeavy.headers.get('retry-after'), '60');
+
+  // Batch of 2 heavy calls rejected under MAX_HEAVY_DOC_BATCH = 1 even on 2025-03-26
+  const twoHeavy = await worker.fetch(
+    new Request('https://mcp.example.com/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'MCP-Protocol-Version': '2025-03-26' },
+      body: JSON.stringify([
+        { jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'audit_ooxml_locally', arguments: { ooxml_base64: tinyB64 } } },
+        { jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'audit_ooxml_locally', arguments: { ooxml_base64: tinyB64 } } },
+      ]),
+    })
+  );
+  assert.equal(twoHeavy.status, 400);
+
+  // okTool omits duplicate sanitized_base64 in content[0].text while keeping structuredContent.sanitized_base64
+  const sanRes = await worker
+    .fetch(
+      new Request('https://mcp.example.com/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 12,
+          method: 'tools/call',
+          params: { name: 'sanitize_ooxml_for_sharing', arguments: { ooxml_base64: tinyB64, include_base64: true } },
+        }),
+      })
+    )
+    .then((r) => r.json());
+  assert.equal(typeof sanRes.result.structuredContent.sanitized_base64, 'string');
+  const parsedText = JSON.parse(sanRes.result.content[0].text);
+  assert.equal(parsedText.sanitized_base64, undefined);
+  assert.equal(parsedText.sanitized_base64_omitted_in_text, true);
 });
 
 test('POST /mcp negotiates protocolVersion and serves tools, resources, and prompts', async () => {
@@ -678,4 +776,93 @@ test('POST /mcp searches voice-agent benchmarks and rejects oversized payloads w
     })
   );
   assert.equal(hugeRes.status, 413);
+});
+
+test('Worker rejects credential query params on all GET/POST routes (including hyphenated keys) and preserves implicit redline_mode warning', async () => {
+  for (const badUrl of [
+    'https://mcp.example.com/health?api-key=secret123',
+    'https://mcp.example.com/?token=secret123',
+    'https://mcp.example.com/.well-known/mcp/server-card.json?access-token=secret123',
+    'https://mcp.example.com/mcp?x-api-key=secret123',
+  ]) {
+    const method = badUrl.includes('/mcp?') ? 'POST' : 'GET';
+    const res = await worker.fetch(
+      new Request(badUrl, {
+        method,
+        headers: method === 'POST' ? { 'content-type': 'application/json' } : {},
+        body: method === 'POST' ? JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }) : undefined,
+      })
+    );
+    assert.equal(res.status, 400, `expected 400 for ${badUrl}, got ${res.status}`);
+  }
+
+  // Verify implicit vs explicit redline_mode warning through Worker tools/call
+  const { buildDeterministicZipBuffer } = await import('../../src/ooxml-sanitize.mjs');
+  const redlineDocx = buildDeterministicZipBuffer([
+    {
+      name: '[Content_Types].xml',
+      data: Buffer.from(
+        '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+          '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+          '<Default Extension="xml" ContentType="application/xml"/>' +
+          '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'
+      ),
+    },
+    {
+      name: '_rels/.rels',
+      data: Buffer.from(
+        '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+          '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'
+      ),
+    },
+    {
+      name: 'word/document.xml',
+      data: Buffer.from(
+        '<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+          '<w:p><w:del w:id="1" w:author="Legal"><w:r><w:delText>Old</w:delText></w:r></w:del><w:r><w:t>New</w:t></w:r></w:p></w:body></w:document>'
+      ),
+    },
+  ]);
+
+  const implicitRes = await worker
+    .fetch(
+      new Request('https://mcp.example.com/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 91,
+          method: 'tools/call',
+          params: { name: 'sanitize_ooxml_for_sharing', arguments: { ooxml_base64: redlineDocx.toString('base64'), dry_run: true } },
+        }),
+      })
+    )
+    .then((r) => r.json());
+  assert.ok(
+    implicitRes.result.structuredContent.warnings.some((w) => /default redline_mode="accept_all"/i.test(w)),
+    'Worker omitting redline_mode must emit implicit-default caution warning'
+  );
+
+  const explicitRes = await worker
+    .fetch(
+      new Request('https://mcp.example.com/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 92,
+          method: 'tools/call',
+          params: {
+            name: 'sanitize_ooxml_for_sharing',
+            arguments: { ooxml_base64: redlineDocx.toString('base64'), dry_run: true, redline_mode: 'accept_all' },
+          },
+        }),
+      })
+    )
+    .then((r) => r.json());
+  assert.equal(
+    explicitRes.result.structuredContent.warnings.some((w) => /default redline_mode="accept_all"/i.test(w)),
+    false,
+    'Worker explicit redline_mode=accept_all must not emit implicit-default warning'
+  );
 });
