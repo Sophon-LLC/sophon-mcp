@@ -78,6 +78,11 @@ test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return state
   const health = await healthRes.json();
   assert.equal(health.ok, true);
   assert.equal(health.stateless, true);
+  assert.equal(health.recommendedEndpoint, 'https://mcp.example.com/mcp?toolset=core');
+  assert.equal(health.rateLimits.rpcPer60s, 30);
+  assert.equal(health.rateLimits.heavyDocPer60s, 10);
+  assert.equal(health.docsUrl, 'https://cueoffice.ai/docs/mcp#hosted-tiers');
+  assert.equal(health.toolsHubUrl, 'https://cueoffice.ai/tools');
   assert.equal(health.tools.length, 17);
   assert.equal(health.resources.length, 4);
   assert.equal(health.prompts.length, 12);
@@ -96,6 +101,8 @@ test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return state
   const htmlBody = await htmlHome.text();
   assert.ok(htmlBody.includes('Cue Office Remote MCP Server'));
   assert.ok(htmlBody.includes('https://mcp.example.com/mcp'));
+  assert.ok(htmlBody.includes('https://cueoffice.ai/tools'));
+  assert.ok(htmlBody.includes('https://cueoffice.ai/docs/mcp#hosted-tiers'));
   assert.ok(!htmlBody.includes('<script'));
 
   const jsonHome = await worker.fetch(new Request('https://mcp.example.com/', { headers: { accept: '*/*' } }));
@@ -865,4 +872,44 @@ test('Worker rejects credential query params on all GET/POST routes (including h
     false,
     'Worker explicit redline_mode=accept_all must not emit implicit-default warning'
   );
+
+  // Verify 429 rate-limit responses include X-RateLimit-Limit, X-RateLimit-Window, Retry-After & #hosted-tiers URL
+  const rpcDenied = await worker.fetch(
+    new Request('https://mcp.example.com/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'cf-connecting-ip': '203.0.113.9' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 93, method: 'ping' }),
+    }),
+    { MCP_RPC_LIMITER: { limit: async () => ({ success: false }) } }
+  );
+  assert.equal(rpcDenied.status, 429);
+  assert.equal(rpcDenied.headers.get('retry-after'), '60');
+  assert.equal(rpcDenied.headers.get('x-ratelimit-limit'), '30');
+  assert.equal(rpcDenied.headers.get('x-ratelimit-window'), '60');
+  assert.match(rpcDenied.headers.get('access-control-expose-headers') || '', /retry-after.*x-ratelimit-limit.*x-ratelimit-window/i);
+  const rpcDeniedJson = await rpcDenied.json();
+  assert.match(rpcDeniedJson.error.message, /https:\/\/cueoffice\.ai\/docs\/mcp#hosted-tiers/);
+
+  const heavyDenied = await worker.fetch(
+    new Request('https://mcp.example.com/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'cf-connecting-ip': '203.0.113.9' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 94,
+        method: 'tools/call',
+        params: { name: 'audit_ooxml_locally', arguments: { ooxml_base64: redlineDocx.toString('base64') } },
+      }),
+    }),
+    {
+      MCP_RPC_LIMITER: { limit: async () => ({ success: true }) },
+      MCP_HEAVY_DOC_LIMITER: { limit: async () => ({ success: false }) },
+    }
+  );
+  assert.equal(heavyDenied.status, 429);
+  assert.equal(heavyDenied.headers.get('retry-after'), '60');
+  assert.equal(heavyDenied.headers.get('x-ratelimit-limit'), '10');
+  assert.equal(heavyDenied.headers.get('x-ratelimit-window'), '60');
+  const heavyDeniedJson = await heavyDenied.json();
+  assert.match(heavyDeniedJson.error.message, /https:\/\/cueoffice\.ai\/docs\/mcp#hosted-tiers/);
 });

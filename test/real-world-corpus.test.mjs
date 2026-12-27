@@ -11,6 +11,7 @@ import { auditOoxmlBuffer } from '../src/ooxml-audit.mjs';
 import { sanitizeOoxmlBuffer } from '../src/ooxml-sanitize.mjs';
 import { extractOoxmlContext } from '../src/ooxml-context.mjs';
 import { verifyOoxmlBuffer } from '../src/ooxml-verify.mjs';
+import { traceOoxmlBuffer } from '../src/ooxml-trace.mjs';
 import { auditDocumentRevisionsBuffer } from '../src/doc-redline.mjs';
 import { prepareDocumentForLlmBuffer } from '../src/doc-prepare.mjs';
 
@@ -160,4 +161,36 @@ test('Real-world LibreOffice DOCX, XLSX, and PPTX corpus: audit, context, redlin
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('Real-world LibreOffice Calc circular-formula workbook and Writer tracked-changes + comments contract', () => {
+  // 1. Real LibreOffice Calc XLSX with circular formula cycle (B4 <-> B5) and clean downstream chain (B1 -> B2, B3)
+  const cycleXlsx = fs.readFileSync(path.join(FIX_DIR, 'libreoffice-formula-cycle.xlsx'));
+  const ver = verifyOoxmlBuffer(cycleXlsx);
+  assert.equal(ver.valid_ooxml_package, true);
+  assert.equal(ver.status, 'fail');
+  assert.ok(
+    ver.checks.some((c) => c.rule_id === 'SOPHON-VERIFY-002' && /Model!B4.*Model!B5/.test(c.message)),
+    'Must detect real LibreOffice Calc circular formula cycle SOPHON-VERIFY-002'
+  );
+  assert.ok(
+    ver.checks.some((c) => c.rule_id === 'SOPHON-VERIFY-001'),
+    'Must detect real LibreOffice Calc cached formula error SOPHON-VERIFY-001'
+  );
+
+  const trace = traceOoxmlBuffer(cycleXlsx, { target: 'Model!B1', direction: 'both' });
+  assert.equal(trace.valid_ooxml_package, true);
+  assert.equal(trace.summary.downstream_count, 2);
+
+  // 2. Real LibreOffice Writer DOCX with tracked deletion/insertion, commercial shift, polarity flip & review comment
+  const redlineDocx = fs.readFileSync(path.join(FIX_DIR, 'libreoffice-tracked-comments.docx'));
+  const rev = auditDocumentRevisionsBuffer(redlineDocx, { policy: 'signoff_gate' });
+  assert.equal(rev.verdict, 'REVIEW_BLOCKERS_DETECTED');
+  assert.equal(rev.manual_review_required, true);
+  assert.ok(rev.summary.tracked_changes_count >= 1);
+  assert.equal(rev.summary.unresolved_comments_count, 1);
+  assert.ok(rev.summary.material_numeric_shifts_count >= 1, 'Must flag real $500,000 -> $50,000 / 30d -> 90d shift');
+  assert.ok(rev.summary.obligation_polarity_flips_count >= 1, 'Must flag real shall -> shall not polarity flip');
+  assert.ok(rev.findings.some((f) => f.rule_id === 'SOPHON-REDLINE-004' && f.severity === 'critical'));
+  assert.ok(rev.comments.some((c) => c.author === 'Legal Reviewer' && /CFO sign-off/.test(c.text)));
 });

@@ -721,7 +721,7 @@ function corsHeaders(request = null, isMcpEndpoint = false) {
   const base = {
     'access-control-allow-methods': isMcpEndpoint ? 'POST, OPTIONS' : 'GET, POST, HEAD, OPTIONS',
     'access-control-allow-headers': 'content-type, accept, mcp-session-id, mcp-protocol-version',
-    'access-control-expose-headers': 'mcp-session-id, mcp-protocol-version',
+    'access-control-expose-headers': 'mcp-session-id, mcp-protocol-version, retry-after, x-ratelimit-limit, x-ratelimit-window',
     'strict-transport-security': 'max-age=31536000; includeSubDomains',
     'x-content-type-options': 'nosniff',
     'cache-control': 'no-store',
@@ -809,6 +809,8 @@ MCP App UI:   ${escapeHtml(INSPECTOR_APP_URI)} (${escapeHtml(INSPECTOR_APP_MIME)
     <div class="links">
       <a href="${escapeHtml(origin)}/.well-known/mcp/server-card.json">SEP-1649 Server Card</a>
       <a href="${escapeHtml(origin)}/health">Health JSON</a>
+      <a href="https://cueoffice.ai/tools">Zero-Upload Browser Tools</a>
+      <a href="https://cueoffice.ai/docs/mcp#hosted-tiers">Quotas &amp; Pro Tiers</a>
       <a href="https://cueoffice.ai/docs/mcp">Developer Docs</a>
       <a href="https://github.com/Sophon-LLC/cue-office-antigravity">Antigravity Plugin</a>
       <a href="https://github.com/Sophon-LLC/sophon-mcp">GitHub (MIT)</a>
@@ -2330,8 +2332,18 @@ export default {
         stateless: true,
         persistence: 'none',
         mcpEndpoint: `${url.origin}/mcp${endpointSuffix}`,
+        recommendedEndpoint: `${url.origin}/mcp?toolset=core`,
         toolset: tsRes.toolset,
         toolsets: TOOLSET_SUMMARY,
+        rateLimits: {
+          rpcPer60s: 30,
+          heavyDocPer60s: 10,
+          maxRequestBytes: MAX_REQUEST_BYTES,
+          maxDecodedBytes: MAX_EDGE_DECODED_BYTES,
+          maxSanitizedBytes: MAX_EDGE_DECODED_BYTES,
+        },
+        docsUrl: 'https://cueoffice.ai/docs/mcp#hosted-tiers',
+        toolsHubUrl: 'https://cueoffice.ai/tools',
         tools: tsRes.tools.map((t) => t.name),
         resources: RESOURCES.map((r) => r.uri),
         prompts: PROMPTS.map((p) => p.name),
@@ -2481,13 +2493,13 @@ export default {
               error: {
                 code: -32000,
                 message:
-                  'Rate limit exceeded for anonymous remote /mcp (30 req/min). For unlimited offline processing with zero latency, run locally via npx @sophon-llc/sophon-mcp (docs: https://cueoffice.ai/docs/mcp).',
+                  'Rate limit exceeded for anonymous remote /mcp (30 req/60s). For unlimited offline processing with zero latency, run locally via npx @sophon-llc/sophon-mcp (quotas & Pro tiers: https://cueoffice.ai/docs/mcp#hosted-tiers).',
               },
             },
             429,
             request,
             true,
-            { 'retry-after': '60' }
+            { 'retry-after': '60', 'x-ratelimit-limit': '30', 'x-ratelimit-window': '60' }
           );
         }
       }
@@ -2536,13 +2548,13 @@ export default {
               error: {
                 code: -32000,
                 message:
-                  'Heavy document inspection rate limit exceeded for anonymous remote /mcp (10 req/min). For unlimited offline document audits and sanitization, run locally via npx @sophon-llc/sophon-mcp (docs: https://cueoffice.ai/docs/mcp).',
+                  'Heavy document inspection rate limit exceeded for anonymous remote /mcp (10 req/60s). For unlimited offline document audits and sanitization, run locally via npx @sophon-llc/sophon-mcp (quotas & Pro tiers: https://cueoffice.ai/docs/mcp#hosted-tiers).',
               },
             },
             429,
             request,
             true,
-            { 'retry-after': '60' }
+            { 'retry-after': '60', 'x-ratelimit-limit': '10', 'x-ratelimit-window': '60' }
           );
         }
       }
