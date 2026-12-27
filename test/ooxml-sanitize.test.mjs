@@ -1023,19 +1023,30 @@ test('Wave 26 R3 QA-GATE-01 regressions (R2-P0-01..05, R2-P1-01..04) with Expat 
       })
     );
     assert.equal(r4Py.before_vs_after.verified_clean, true);
-    assert.equal(r4Py.after_sha256, r4Node.after_sha256);
     assert.deepStrictEqual(r4Py.operations_applied, r4Node.operations_applied);
-    for (const p of [r4NodeOut, r4PyOut]) {
-      execFileSync(
-        'python3',
-        [
-          '-c',
-          'import sys, zipfile, xml.etree.ElementTree as ET\nwith zipfile.ZipFile(sys.argv[1]) as zf:\n  for n in zf.namelist():\n    if n.endswith((".xml",".rels")): ET.fromstring(zf.read(n))',
-          p,
-        ],
-        { stdio: 'pipe' }
-      );
-    }
+    assert.deepStrictEqual(r4Py.parts_removed, r4Node.parts_removed);
+    assert.deepStrictEqual(r4Py.parts_modified, r4Node.parts_modified);
+    // Verify Expat well-formedness AND exact byte-for-byte uncompressed entry parity (independent of OS zlib DEFLATE implementation)
+    execFileSync(
+      'python3',
+      [
+        '-c',
+        'import sys, zipfile, xml.etree.ElementTree as ET\n' +
+          'def load(p):\n' +
+          '  out = {}\n' +
+          '  with zipfile.ZipFile(p) as zf:\n' +
+          '    for n in sorted(zf.namelist()):\n' +
+          '      raw = zf.read(n)\n' +
+          '      if n.endswith((".xml",".rels")): ET.fromstring(raw)\n' +
+          '      out[n] = raw\n' +
+          '  return out\n' +
+          'a, b = load(sys.argv[1]), load(sys.argv[2])\n' +
+          'assert a == b, f"Uncompressed entry mismatch: {set(a)^set(b)}"\n',
+        r4NodeOut,
+        r4PyOut,
+      ],
+      { stdio: 'pipe' }
+    );
 
     // [R4-P0-03] PPTX show="&#x200B;0" hidden slide stealth bypass
     const r4Pptx = makeZip({
@@ -1062,17 +1073,39 @@ test('Wave 26 R3 QA-GATE-01 regressions (R2-P0-01..05, R2-P1-01..04) with Expat 
         '<?xml version="1.0" encoding="UTF-8"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" show="&#x200B;0"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>SECRET_SLIDE</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>',
     });
     const r4PptIn = path.join(tmpDir, 'r4.pptx');
+    const r4PptNodeOut = path.join(tmpDir, 'r4-node.pptx');
+    const r4PptPyOut = path.join(tmpDir, 'r4-py.pptx');
     fs.writeFileSync(r4PptIn, r4Pptx);
     const r4PptNode = sanitizeOoxmlBuffer(r4Pptx);
+    fs.writeFileSync(r4PptNodeOut, r4PptNode.sanitized_buffer);
     const r4PptPy = JSON.parse(
-      execFileSync('python3', ['-m', 'sophon_pdf_audit.ooxml_sanitize', r4PptIn, '--dry-run', '--json'], {
+      execFileSync('python3', ['-m', 'sophon_pdf_audit.ooxml_sanitize', r4PptIn, '--out', r4PptPyOut, '--json'], {
         cwd: path.join(REPO_ROOT, 'python'),
         encoding: 'utf8',
       })
     );
     assert.equal(r4PptNode.before_vs_after.verified_clean, true);
     assert.equal(r4PptNode.operations_applied.hiddenSlidesRemoved, 1);
-    assert.equal(r4PptPy.after_sha256, r4PptNode.after_sha256);
+    assert.deepStrictEqual(r4PptPy.operations_applied, r4PptNode.operations_applied);
+    execFileSync(
+      'python3',
+      [
+        '-c',
+        'import sys, zipfile, xml.etree.ElementTree as ET\n' +
+          'def load(p):\n' +
+          '  out = {}\n' +
+          '  with zipfile.ZipFile(p) as zf:\n' +
+          '    for n in sorted(zf.namelist()):\n' +
+          '      raw = zf.read(n)\n' +
+          '      if n.endswith((".xml",".rels")): ET.fromstring(raw)\n' +
+          '      out[n] = raw\n' +
+          '  return out\n' +
+          'assert load(sys.argv[1]) == load(sys.argv[2])\n',
+        r4PptNodeOut,
+        r4PptPyOut,
+      ],
+      { stdio: 'pipe' }
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
