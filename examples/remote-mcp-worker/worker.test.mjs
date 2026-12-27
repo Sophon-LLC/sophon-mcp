@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import zlib from 'node:zlib';
 import worker from './src/index.mjs';
 import { encodeUnicodeTagPayload } from '../../src/unicode-scan.mjs';
@@ -82,6 +83,7 @@ test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return state
   assert.equal(health.rateLimits.rpcPer60s, 30);
   assert.equal(health.rateLimits.heavyDocPer60s, 10);
   assert.equal(health.docsUrl, 'https://cueoffice.ai/docs/mcp#hosted-tiers');
+  assert.equal(health.securityDocsUrl, 'https://cueoffice.ai/docs/security');
   assert.equal(health.toolsHubUrl, 'https://cueoffice.ai/tools');
   assert.equal(health.tools.length, 17);
   assert.equal(health.resources.length, 4);
@@ -102,6 +104,7 @@ test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return state
   assert.ok(htmlBody.includes('Cue Office Remote MCP Server'));
   assert.ok(htmlBody.includes('https://mcp.example.com/mcp'));
   assert.ok(htmlBody.includes('https://cueoffice.ai/tools'));
+  assert.ok(htmlBody.includes('https://cueoffice.ai/docs/security'));
   assert.ok(htmlBody.includes('https://cueoffice.ai/docs/mcp#hosted-tiers'));
   assert.ok(!htmlBody.includes('<script'));
 
@@ -109,6 +112,9 @@ test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return state
   assert.equal(jsonHome.status, 200);
   assert.equal(jsonHome.headers.get('vary'), 'accept');
   assert.match(jsonHome.headers.get('content-type') || '', /application\/json/i);
+  const jsonHomeBody = await jsonHome.json();
+  assert.equal(jsonHomeBody.securityDocsUrl, 'https://cueoffice.ai/docs/security');
+  assert.equal(jsonHomeBody.toolsHubUrl, 'https://cueoffice.ai/tools');
 
   const wellKnownRes = await worker.fetch(new Request('https://mcp.example.com/.well-known/mcp.json'));
   assert.equal(wellKnownRes.status, 200);
@@ -170,6 +176,12 @@ test('OPTIONS /mcp and POST /mcp enforce strict browser CORS allowlist while dis
     })
   );
   assert.equal(evilPost.status, 403);
+  const evilPostJson = await evilPost.json();
+  assert.match(
+    evilPostJson.error.message,
+    /https:\/\/github\.com\/Sophon-LLC\/sophon-mcp\/archive\/refs\/tags\/v1\.14\.2\.tar\.gz/
+  );
+  assert.ok(!evilPostJson.error.message.includes('@sophon-llc/sophon-mcp'));
 
   const queryCred = await worker.fetch(
     new Request('https://mcp.example.com/mcp?api_key=cue_live_secret', {
@@ -401,6 +413,8 @@ test('POST /mcp negotiates protocolVersion and serves tools, resources, and prom
     )
     .then((r) => r.json());
   assert.equal(openUi.result.structuredContent.view, 'cue_office_inspector_home');
+  assert.equal(openUi.result.structuredContent.security_docs_url, 'https://cueoffice.ai/docs/security');
+  assert.equal(openUi.result.structuredContent.tools_hub_url, 'https://cueoffice.ai/tools');
 
   const resRead = await worker
     .fetch(
@@ -889,6 +903,11 @@ test('Worker rejects credential query params on all GET/POST routes (including h
   assert.match(rpcDenied.headers.get('access-control-expose-headers') || '', /retry-after.*x-ratelimit-limit.*x-ratelimit-window/i);
   const rpcDeniedJson = await rpcDenied.json();
   assert.match(rpcDeniedJson.error.message, /https:\/\/cueoffice\.ai\/docs\/mcp#hosted-tiers/);
+  assert.match(
+    rpcDeniedJson.error.message,
+    /https:\/\/github\.com\/Sophon-LLC\/sophon-mcp\/archive\/refs\/tags\/v1\.14\.2\.tar\.gz/
+  );
+  assert.ok(!rpcDeniedJson.error.message.includes('@sophon-llc/sophon-mcp'));
 
   const heavyDenied = await worker.fetch(
     new Request('https://mcp.example.com/mcp', {
@@ -912,4 +931,21 @@ test('Worker rejects credential query params on all GET/POST routes (including h
   assert.equal(heavyDenied.headers.get('x-ratelimit-window'), '60');
   const heavyDeniedJson = await heavyDenied.json();
   assert.match(heavyDeniedJson.error.message, /https:\/\/cueoffice\.ai\/docs\/mcp#hosted-tiers/);
+  assert.match(
+    heavyDeniedJson.error.message,
+    /https:\/\/github\.com\/Sophon-LLC\/sophon-mcp\/archive\/refs\/tags\/v1\.14\.2\.tar\.gz/
+  );
+  assert.ok(!heavyDeniedJson.error.message.includes('@sophon-llc/sophon-mcp'));
+
+  // Regression guard: remote worker source must never emit unpublished npm npx remedies
+  const workerSource = fs.readFileSync(new URL('./src/index.mjs', import.meta.url), 'utf8');
+  assert.equal(
+    workerSource.includes('npx @sophon-llc/sophon-mcp'),
+    false,
+    'Worker must not emit unpublished npx @sophon-llc/sophon-mcp remedies'
+  );
+  assert.ok(
+    workerSource.includes('npx -y --package=${OFFLINE_TARBALL_SPEC} sophon-ooxml-sanitize --out'),
+    'Oversized sanitized output error must recommend live pinned tarball sophon-ooxml-sanitize CLI'
+  );
 });

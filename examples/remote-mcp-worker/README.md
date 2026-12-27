@@ -2,7 +2,7 @@
 
 Deploy `Sophon-LLC/sophon-mcp` as a zero-persistence, stateless **Streamable HTTP MCP (`2025-06-18` / `2025-03-26`) + SEP-1865 MCP Apps** server on Cloudflare Workers for remote MCP directories (ChatGPT Apps Directory, Claude Connectors Directory, Antigravity Remote Agents, Smithery, PulseMCP).
 
-> **Hosted Production Endpoint (Sophon LLC, zero persistence):** `https://mcp.cueoffice.ai/mcp` (SEP-1649 Server Card: `https://mcp.cueoffice.ai/.well-known/mcp/server-card.json`)
+> **Hosted Production Endpoint (Sophon LLC, zero persistence):** `https://mcp.cueoffice.ai/mcp` (recommended Core profile: `https://mcp.cueoffice.ai/mcp?toolset=core` · SEP-1649 Server Card: `https://mcp.cueoffice.ai/.well-known/mcp/server-card.json` · Security Architecture: `https://cueoffice.ai/docs/security`)
 
 ## Security & Privacy Guarantees
 
@@ -33,4 +33,4 @@ cd examples/remote-mcp-worker
 npx wrangler deploy
 ```
 
-> **Note**: For confidential corporate or legal documents that must never leave your machine, use the local stdio MCP server (`npx github:Sophon-LLC/sophon-mcp#v1.7.0`) or local CLIs (`sophon-pdf-audit`, `sophon-ooxml-audit`, `sophon-ooxml-context`, `sophon-ooxml-diff`, `sophon-ooxml-verify`, `sophon-ooxml-trace`) instead of a remote HTTP endpoint.
+> **Note**: For confidential corporate or legal documents that must never leave your machine, use the local stdio MCP server (`npx -y https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.14.2.tar.gz --toolset core`) or local CLIs (`sophon-ooxml-sanitize`, `sophon-doc-redline`, `sophon-doc-prepare`, `sophon-doc-injection-scan`, `sophon-doc-pii-scan`, `sophon-ooxml-reconcile`, `sophon-ooxml-trace`, `sophon-ooxml-verify`, `sophon-ooxml-diff`, `sophon-ooxml-context`, `sophon-ooxml-audit`, `sophon-pdf-audit`) instead of a remote HTTP endpoint.

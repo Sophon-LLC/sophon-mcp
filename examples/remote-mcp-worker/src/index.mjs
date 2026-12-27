@@ -24,6 +24,9 @@ export const SERVER_INFO = {
   version: '1.14.2',
 };
 
+const OFFLINE_TARBALL_SPEC = `https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v${SERVER_INFO.version}.tar.gz`;
+const OFFLINE_STDIO_CMD = `npx -y ${OFFLINE_TARBALL_SPEC} --toolset core`;
+
 function buildUiToolMeta(invoking, invoked, extra = {}) {
   return {
     ui: { resourceUri: INSPECTOR_APP_URI },
@@ -93,7 +96,7 @@ Run these stateless, zero-persistence checks before sharing Office/PDF documents
 12. **Copy-Only Deterministic OOXML Sanitizer (\`.docx\`/\`.xlsx\`/\`.pptx\`/\`.docm\`/\`.xlsm\`/\`.pptm\`)**: Call \`sanitize_ooxml_for_sharing\` with \`ooxml_base64\` (pure in-memory transform, zero persistence; pass \`include_base64: true\` to get clean bytes) to deterministically resolve tracked revisions, purge hidden/vanished layers, comments, \`veryHidden\` sheets, hidden slides, speaker notes, macros, DDE/web formulas, beacons, metadata, and invisible Unicode/entity stealth with closed-loop \`before_vs_after\` verification.
 13. **Text / prompts**: Call \`scan_invisible_unicode\` with \`text\` (optional \`include_cleaned: true\`).
 
-Docs: https://cueoffice.ai/docs/mcp · Zero-upload Tools: https://cueoffice.ai/tools/ooxml-security-checker
+Docs: https://cueoffice.ai/docs/mcp · Security: https://cueoffice.ai/docs/security · Zero-upload Tools: https://cueoffice.ai/tools
 `;
 
 export const TOOLS = [
@@ -810,6 +813,7 @@ MCP App UI:   ${escapeHtml(INSPECTOR_APP_URI)} (${escapeHtml(INSPECTOR_APP_MIME)
       <a href="${escapeHtml(origin)}/.well-known/mcp/server-card.json">SEP-1649 Server Card</a>
       <a href="${escapeHtml(origin)}/health">Health JSON</a>
       <a href="https://cueoffice.ai/tools">Zero-Upload Browser Tools</a>
+      <a href="https://cueoffice.ai/docs/security">Security Architecture</a>
       <a href="https://cueoffice.ai/docs/mcp#hosted-tiers">Quotas &amp; Pro Tiers</a>
       <a href="https://cueoffice.ai/docs/mcp">Developer Docs</a>
       <a href="https://github.com/Sophon-LLC/cue-office-antigravity">Antigravity Plugin</a>
@@ -1616,7 +1620,7 @@ function handleToolCall(name, args = {}) {
       const emitB64 = Boolean(includeB64 && !dryRun && sanitizedBuf);
       if (emitB64 && sanitizedBuf.length > MAX_EDGE_DECODED_BYTES) {
         return errTool(
-          `Sanitized OOXML copy (${sanitizedBuf.length} bytes) exceeds ${MAX_EDGE_DECODED_BYTES} byte remote edge response limit; re-run with dry_run=true or use local CLI (npx @sophon-llc/sophon-mcp / sophon-ooxml-sanitize --out).`
+          `Sanitized OOXML copy (${sanitizedBuf.length} bytes) exceeds ${MAX_EDGE_DECODED_BYTES} byte remote edge response limit; re-run with dry_run=true or use local CLI (npx -y --package=${OFFLINE_TARBALL_SPEC} sophon-ooxml-sanitize --out).`
         );
       }
       payload.sanitized_base64_included = emitB64;
@@ -1651,7 +1655,9 @@ function handleToolCall(name, args = {}) {
       transport: 'streamable-http',
       resource_uri: INSPECTOR_APP_URI,
       web_checker_url: 'https://cueoffice.ai/tools/ooxml-security-checker',
+      tools_hub_url: 'https://cueoffice.ai/tools',
       docs_url: 'https://cueoffice.ai/docs/mcp',
+      security_docs_url: 'https://cueoffice.ai/docs/security',
       tools: TOOLS.map((t) => ({ name: t.name, title: t.title })),
     });
   }
@@ -2343,6 +2349,7 @@ export default {
           maxSanitizedBytes: MAX_EDGE_DECODED_BYTES,
         },
         docsUrl: 'https://cueoffice.ai/docs/mcp#hosted-tiers',
+        securityDocsUrl: 'https://cueoffice.ai/docs/security',
         toolsHubUrl: 'https://cueoffice.ai/tools',
         tools: tsRes.tools.map((t) => t.name),
         resources: RESOURCES.map((r) => r.uri),
@@ -2444,8 +2451,7 @@ export default {
             id: null,
             error: {
               code: -32600,
-              message:
-                'Cross-origin browser requests to /mcp are restricted to authorized MCP hosts. Connect from a server-side MCP client or run locally via npx @sophon-llc/sophon-mcp.',
+              message: `Cross-origin browser requests to /mcp are restricted to authorized MCP hosts. Connect from a server-side MCP client or run locally via ${OFFLINE_STDIO_CMD}.`,
             },
           },
           403,
@@ -2492,8 +2498,7 @@ export default {
               id: null,
               error: {
                 code: -32000,
-                message:
-                  'Rate limit exceeded for anonymous remote /mcp (30 req/60s). For unlimited offline processing with zero latency, run locally via npx @sophon-llc/sophon-mcp (quotas & Pro tiers: https://cueoffice.ai/docs/mcp#hosted-tiers).',
+                message: `Rate limit exceeded for anonymous remote /mcp (30 req/60s). For unlimited offline processing with zero latency, run locally via ${OFFLINE_STDIO_CMD} (quotas & Pro tiers: https://cueoffice.ai/docs/mcp#hosted-tiers).`,
               },
             },
             429,
@@ -2547,8 +2552,7 @@ export default {
               id: null,
               error: {
                 code: -32000,
-                message:
-                  'Heavy document inspection rate limit exceeded for anonymous remote /mcp (10 req/60s). For unlimited offline document audits and sanitization, run locally via npx @sophon-llc/sophon-mcp (quotas & Pro tiers: https://cueoffice.ai/docs/mcp#hosted-tiers).',
+                message: `Heavy document inspection rate limit exceeded for anonymous remote /mcp (10 req/60s). For unlimited offline document audits and sanitization, run locally via ${OFFLINE_STDIO_CMD} (quotas & Pro tiers: https://cueoffice.ai/docs/mcp#hosted-tiers).`,
               },
             },
             429,
