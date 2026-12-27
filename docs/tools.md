@@ -1,6 +1,8 @@
 # MCP Tool, Resource & Prompt Reference (`v1.14.2` · MCP `2025-06-18` + SEP-1865 + OpenAI ChatGPT Apps SDK)
 
-Every tool exposed by **Sophon MCP** declares explicit read-only MCP safety annotations (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`). Protocol negotiation supports both `2025-06-18` and `2025-03-26`, plus JSON-RPC 2.0 batching (capped at 20 requests) and strict Streamable HTTP (`202 Accepted` on notifications, `405 Method Not Allowed` on non-POST `/mcp`). All 12 inspection/workbench tools emit dual **SEP-1865** (`_meta.ui.resourceUri`) and **OpenAI ChatGPT Apps SDK** (`openai/outputTemplate`, `openai/widgetAccessible`, `openai/widgetCSP`, `openai/toolInvocation/*`) metadata.
+Every tool exposed by **Sophon MCP** declares explicit read-only MCP safety annotations (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`). Protocol negotiation supports both `2025-06-18` and `2025-03-26`, plus strict Streamable HTTP (`202 Accepted` on notifications, `405 Method Not Allowed` on non-POST `/mcp`, and JSON-RPC 2.0 batching under `2025-03-26`). All 14 inspection/sanitization/workbench tools emit dual **SEP-1865** (`_meta.ui.resourceUri`) and **OpenAI ChatGPT Apps SDK** (`openai/outputTemplate`, `openai/widgetAccessible`, `openai/widgetCSP`, `openai/toolInvocation/*`) metadata.
+
+**Context-Window Toolset Profiles (`--toolset` / `?toolset=`):** Pass `--toolset core` (stdio) or connect to `https://mcp.cueoffice.ai/mcp?toolset=core` to expose 8 flagship tools (cutting idle `tools/list` schema tokens by >55%), `--toolset security` (`?toolset=security`) for the 7 security/compliance/remediation tools, or `--toolset full` (default, all 17 tools). Full security architecture and real-world corpus evidence: [`https://cueoffice.ai/docs/security`](https://cueoffice.ai/docs/security) · 15-locale zero-upload browser tools: [`https://cueoffice.ai/tools`](https://cueoffice.ai/tools).
 
 In `stdio` mode, all local `file_path` reads canonicalize symlinks via `fs.realpathSync`, enforce format extensions, reject sensitive system/credential paths (`~/.ssh`, `~/.aws`, `~/.gnupg`, `.env*`, `*.pem`/`*.key`), and honor optional workspace confinement via `SOPHON_MCP_ALLOWED_ROOTS`. Over Streamable HTTP, `file_path` is strictly disabled.
 
@@ -77,34 +79,48 @@ Zero-dependency **Safe LLM Document Ingestion & Unified Pre-Flight Firewall** (`
 - **`document_base64`** / **`file_path`** — Input `.docx`, `.xlsx`, `.pptx`, or `.pdf`.
 - **`policy`** *(enum `rag_ingest|strict_zero_trust|external_share_gate`, default `rag_ingest`)*, **`max_tokens`** (`256..16000`, default `4000`), **`mask_pii`** *(default `true`)*, **`strip_injections`** *(default `true`)*, **`include_safe_markdown`** *(default `true`)*, **`preserve_ocr_layer`** *(default `false`)*.
 
-## 11. `scan_invisible_unicode`
+## 11. `audit_document_revisions_and_comments`
+
+Deterministic **Document Redline, Track-Changes & Review-Comment Audit Engine** (`sophon-doc-redline` Node + Python stdlib, `SOPHON-REDLINE-001`–`006`) across `.docx`, `.xlsx`, `.pptx`, and `.pdf`. Audits unaccepted Word tracked changes (`<w:ins>`, `<w:del>`, moves, field instructions, table/formatting changes), DOCX/XLSX/PPTX threaded comments, Excel revision logs, and PDF review `/Annots` + incremental `%%EOF` saves; flags commercial value/currency/day-basis/duration shifts (`SOPHON-REDLINE-003`), EN/ZH legal obligation polarity flips (`SOPHON-REDLINE-004`), and embedded PII/secrets or prompt injections (`SOPHON-REDLINE-006`) with Zero-Echo & Zero-Reinjection output and zero-mutation `accept_all` vs. `reject_all` previews.
+
+- **`document_base64`** / **`file_path`** — Input `.docx`, `.xlsx`, `.pptx`, or `.pdf`.
+- **`policy`** *(enum `review_audit|signoff_gate`, default `review_audit`)*, **`max_preview_tokens`** (`128..8000`, default `1200`), **`include_previews`** *(default `true`)*, **`include_resolved_comments`** *(default `true`)*.
+
+## 12. `sanitize_ooxml_for_sharing`
+
+Pure in-memory, copy-only deterministic **OOXML (`.docx`/`.xlsx`/`.pptx`) Safe Sanitizer & Outbound Remediator** (`sophon-ooxml-sanitize` Node + Python stdlib; never writes to disk from MCP, preserving `readOnlyHint: true`). Fails closed on Zip-Slip, duplicate entry shadowing, encryption, CRC mismatch, or `if_match_sha256` mismatch; resolves tracked redlines (`accept_all`/`reject_all`/`keep`), strips vanished text, comments, `veryHidden`/hidden sheets (with `sharedStrings` compaction, `localSheetId`/`activeTab` remapping, `calcChain.xml` pruning & Never-Stale `fullCalcOnLoad="1"`), hidden slides, speaker notes, VBA/ActiveX/XLM macros, Word/Excel DDE & web formulas, external beacons, DTD/XXE, metadata, embeddings, and invisible Unicode/entity stealth with closed-loop `before_vs_after` verification and optional `sanitized_base64`.
+
+- **`ooxml_base64`** / **`file_path`** — Input OOXML archive.
+- **`preset`** *(enum `external_share|rag_clean|strict_clean`, default `external_share`)*, **`redline_mode`** *(enum `accept_all|reject_all|keep`)*, **`dry_run`** *(default `false`)*, **`include_base64`** *(default `false`)*, **`if_match_sha256`** *(optional hex SHA-256)*.
+
+## 13. `scan_invisible_unicode`
 
 Scans UTF-8 text or a local UTF-8 file (max 2 MiB) offline for zero-width formatters (`U+200B..U+200F`, `U+FEFF`), Bidi Trojan Source overrides (`U+202A..U+202E`, `U+2066..U+2069`), and hidden Unicode Tag payloads (`U+E0000..U+E007F`) with automatic ASCII Tag payload decoding.
 
-## 12. `search_voice_agent_benchmarks`
+## 14. `search_voice_agent_benchmarks`
 
 Searches and filters the 17 source-audited public voice-agent, ASR, diarization, full-duplex, and spoken tool-use benchmarks archived under [Zenodo DOI `10.5281/zenodo.25570051`](https://doi.org/10.5281/zenodo.25570051).
 
-## 13. `get_voice_benchmark_by_id`
+## 15. `get_voice_benchmark_by_id`
 
 Returns the complete 9-axis rubric, license, and source-audited links for one voice-agent benchmark by ID (e.g. `voiceagentbench`, `aicc-bench`).
 
-## 14. `list_pdf_ooxml_fixtures`
+## 16. `list_pdf_ooxml_fixtures`
 
 Lists and filters the 25 deterministic MIT/CC0 benchmark fixtures covering PDF redaction text leaks, `/Info` + XMP metadata hygiene, and local `DOCX`/`XLSX`/`PPTX` fidelity from [Sophon-LLC/office-pdf-local-fidelity-benchmark](https://github.com/Sophon-LLC/office-pdf-local-fidelity-benchmark).
 
-## 15. `open_cue_office_inspector`
+## 17. `open_cue_office_inspector`
 
-Zero-argument interactive entrypoint opening the self-contained, zero-egress **Cue Office Inspector** workbench (`ui://cue-office/inspector.html`, MIME `text/html;profile=mcp-app`) in Google Antigravity (`aux_pane` + `global`), Claude, and ChatGPT. Supports 9 one-click live demos (Safe LLM Document Prep & Gate, Excel circular cycle & R1C1 plug, Excel EBITDA lineage & TaxRate trace, L3 formula override diff, Cross-Doc Numeric/Chart Reconcile, Layer-Aware PII & Secret Leak Audit, Prompt-Injection & Steganographic Concealment Firewall, fake black-box PDF redaction, Trojan Source Unicode scan), interactive click-to-trace lineage navigation, local `.docx`/`.xlsx`/`.pptx`/`.pdf` dropzone + dual-file L3 diff & reconcile pickers, L0-L2 anchor drill-down, and live Unicode text scanning via `callServerTool()`.
+Zero-argument interactive entrypoint opening the self-contained, zero-egress **Cue Office Inspector** workbench (`ui://cue-office/inspector.html`, MIME `text/html;profile=mcp-app`, `114 KB` zero-dependency bundle) in Google Antigravity (`aux_pane` + `global`), Claude, and ChatGPT. Supports **11 one-click live demos** (Copy-Only OOXML Safe Sanitizer with 1-click clean Blob download, Contract Redline & Comment Audit, Safe LLM Document Prep & Gate, Excel circular cycle & R1C1 plug, Excel EBITDA lineage & TaxRate trace, L3 formula override diff, Cross-Doc Numeric/Chart Reconcile, Layer-Aware PII & Secret Leak Audit, Prompt-Injection & Steganographic Concealment Firewall, fake black-box PDF redaction, Trojan Source Unicode scan), interactive click-to-trace lineage navigation, local `.docx`/`.xlsx`/`.pptx`/`.pdf` dropzone + dual-file L3 diff & reconcile pickers, L0-L2 anchor drill-down, and live Unicode text scanning via `callServerTool()`.
 
 ## MCP Resources (`resources/list`, `resources/read`)
 
 - `sophon://catalog/voice-agent-benchmarks` (`application/json`) — Full 17-benchmark voice-agent dataset.
 - `sophon://catalog/pdf-ooxml-fixtures` (`application/json`) — Full 25-fixture PDF & OOXML catalog.
 - `sophon://guides/outbound-document-audit` (`text/markdown`) — Concise agent playbook for pre-share / pre-RAG auditing & verification.
-- `ui://cue-office/inspector.html` (`text/html;profile=mcp-app`) — Self-contained interactive SEP-1865 + OpenAI Apps SDK HTML workbench (`0` external network requests, `0` `.innerHTML`, `0` `eval`/`new Function`, explicit empty zero-egress CSP).
+- `ui://cue-office/inspector.html` (`text/html;profile=mcp-app`) — Self-contained `114 KB` zero-dependency interactive SEP-1865 + OpenAI Apps SDK HTML workbench (`0` external network requests, `0` `.innerHTML`, `0` `eval`/`new Function`, explicit empty zero-egress CSP).
 
-## MCP Prompts (`prompts/list`, `prompts/get`)
+## MCP Prompts (`prompts/list`, `prompts/get` — 12 Prompts)
 
 - `audit-outbound-office-file` (`file_path`, optional `canary`) — Guides an agent through auditing a local PDF/DOCX/XLSX/PPTX document.
 - `read-office-document-safely` (`file_path`, optional `question`) — Guides progressive L0 -> L1 -> L2 reading with untrusted-data isolation.
@@ -115,4 +131,6 @@ Zero-argument interactive entrypoint opening the self-contained, zero-egress **C
 - `scan-document-for-pii-and-secrets` (`file_path`, optional `include_hidden`) — Guides layer-aware PII, credential & secret auditing with Zero-Echo Masking.
 - `scan-document-for-prompt-injection` (`file_path`, optional `include_hidden`) — Guides pre-RAG / pre-agent firewalling against hidden prompt injections & steganographic concealment with Zero-Reinjection Defanged Output.
 - `prepare-document-safely-for-llm` (`file_path`, optional `policy`, optional `max_tokens`) — Guides end-to-end Safe LLM Document Ingestion & Unified Pre-Flight Gate (`ALLOW | ALLOW_WITH_SANITIZATION | BLOCK_RECOMMENDED`) returning quarantined, zero-echo, zero-reinjection fenced Markdown & chunks.
+- `audit-contract-redlines-and-comments` (`file_path`, optional `policy`) — Guides deterministic contract redline, tracked-changes, threaded-comment, commercial-shift & EN/ZH polarity-flip auditing with Zero-Echo & Zero-Reinjection guarantees.
+- `sanitize-office-document-for-sharing` (`file_path`, optional `preset`, optional `redline_mode`) — Guides copy-only deterministic OOXML sanitization (`sanitize_ooxml_for_sharing` / `sophon-ooxml-sanitize --out`) with closed-loop `before_vs_after` verification.
 - `compare-voice-agent-benchmarks` (optional `focus`) — Guides structured comparison across the 17 benchmarks.

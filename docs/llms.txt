@@ -4,9 +4,10 @@
 
 ## Canonical Links
 
-- Live Hosted Production Remote MCP (Stateless, Zero Persistence): https://mcp.cueoffice.ai/mcp (Status/Health: https://mcp.cueoffice.ai/ · Server Card: https://mcp.cueoffice.ai/.well-known/mcp/server-card.json)
+- Live Hosted Production Remote MCP (Stateless, Zero Persistence): https://mcp.cueoffice.ai/mcp (Recommended Core Profile: https://mcp.cueoffice.ai/mcp?toolset=core · Status/Health: https://mcp.cueoffice.ai/ · Server Card: https://mcp.cueoffice.ai/.well-known/mcp/server-card.json)
+- Security Architecture & Real-World Benchmark Evidence: https://cueoffice.ai/docs/security (Markdown: https://cueoffice.ai/docs/security.md)
 - Google Antigravity Partner Plugin (`v1.14.2`, `agy plugin validate --strict` 0 errors/0 warnings): https://github.com/Sophon-LLC/cue-office-antigravity
-- Live Zero-Upload Browser PDF & OOXML Checkers (15 locales): https://cueoffice.ai/tools/pdf-redaction-checker · https://cueoffice.ai/tools/ooxml-security-checker
+- Live Zero-Upload Browser Tools Hub & Checkers (15 locales): https://cueoffice.ai/tools · https://cueoffice.ai/tools/pdf-redaction-checker · https://cueoffice.ai/tools/ooxml-security-checker
 - Official MCP Registry: https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Sophon-LLC%2Fsophon-mcp/versions/latest
 - Documentation (Read the Docs): https://sophon-mcp.readthedocs.io/en/latest/
 - Source Repository (MIT): https://github.com/Sophon-LLC/sophon-mcp
