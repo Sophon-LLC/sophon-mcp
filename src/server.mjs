@@ -26,7 +26,7 @@ const DATA_DIR = path.resolve(__dirname, '../data');
 
 export const SERVER_INFO = {
   name: 'sophon-mcp',
-  version: '1.14.1',
+  version: '1.14.2',
 };
 
 function buildUiToolMeta(invoking, invoked, extra = {}) {

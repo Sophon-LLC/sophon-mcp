@@ -320,7 +320,9 @@ test('v1.10.1 R2 [P0-1]: inspector-app.html inline JS parses cleanly with vm.Scr
   assert.doesNotThrow(() => new vm.Script(scriptBody), 'Inline UI script must be syntactically valid JS');
   assert.equal(/(?<!\.)\bFunction\b(?!\.prototype\b)/.test(scriptBody), false, 'Must not contain Function constructor');
   assert.equal(/\beval\s*\(/.test(scriptBody), false, 'Must not contain eval()');
-  assert.ok(scriptBody.includes('1.14.1'), 'Bundle must carry current APP_VERSION 1.14.1');
+  const pkgVersion = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../package.json'), 'utf8')).version;
+  assert.ok(scriptBody.includes(pkgVersion), `Bundle must carry current APP_VERSION ${pkgVersion}`);
+  assert.ok(Buffer.byteLength(fileHtml, 'utf8') < 140 * 1024, 'Zero-dep Inspector UI bundle must stay under 140 KiB');
 });
 
 test('v1.10.1 R2 [P0-2]: PDF Unicode-Tag PII scanning works across UTF-16BE /Info, XMP UTF-8 + entities, and BT <FEFF...> Tj hex streams (Node & Python)', () => {

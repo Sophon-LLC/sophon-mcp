@@ -3,9 +3,9 @@ import {
   applyDocumentTheme,
   applyHostFonts,
   applyHostStyleVariables,
-} from '@modelcontextprotocol/ext-apps';
+} from './sep1865-client.mjs';
 
-const APP_VERSION = '1.14.1';
+const APP_VERSION = '1.14.2';
 const MAX_SINGLE_FILE_BYTES = 5 * 1024 * 1024;
 const MAX_DIFF_FILE_BYTES = 3 * 1024 * 1024;
 

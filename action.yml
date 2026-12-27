@@ -181,6 +181,7 @@ runs:
                 fi
               } >> "$GITHUB_OUTPUT"
             fi
+            echo "::warning title=Sophon Audit Skipped (0 targets)::sophon-action ($mode) received 0 target paths under allow-empty=true. Set allow-empty: 'false' for strict CI security gates."
             echo "sophon-action ($mode): 0 target paths provided (allow-empty=true)."
             exit 0
           fi

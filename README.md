@@ -44,7 +44,7 @@ npm test
 node src/index.mjs
 ```
 
-Example MCP client config (tag-pinned `v1.14.1` tarball via `npx`, zero clone required — add `--toolset core` to cut `tools/list` schema tokens by >45%):
+Example MCP client config (tag-pinned `v1.14.2` tarball via `npx`, zero clone required — add `--toolset core` to cut `tools/list` schema tokens by >45%):
 
 ```json
 {
@@ -53,7 +53,7 @@ Example MCP client config (tag-pinned `v1.14.1` tarball via `npx`, zero clone re
       "command": "npx",
       "args": [
         "-y",
-        "https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.14.1.tar.gz",
+        "https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.14.2.tar.gz",
         "--toolset",
         "core"
       ],
@@ -67,7 +67,7 @@ Example MCP client config (tag-pinned `v1.14.1` tarball via `npx`, zero clone re
 
 ### 2. Hosted Stateless Streamable HTTP Endpoint & Self-Hosted Mode (ChatGPT Apps / Claude Connectors / Antigravity)
 
-- **Hosted Production Endpoint (Sophon LLC, Cloudflare Workers, zero persistence):** `https://mcp.cueoffice.ai/mcp` (or `https://mcp.cueoffice.ai/mcp?toolset=core` for 8 flagship tools / `?toolset=security` for 7 security/remediation tools)
+- **Hosted Production Endpoint (Sophon LLC, Cloudflare Workers, zero persistence):** `https://mcp.cueoffice.ai/mcp?toolset=core` *(recommended default: 8 flagship Office security/sanitization tools, >55% lower schema token overhead)* or `https://mcp.cueoffice.ai/mcp` (full 17 tools) / `?toolset=security` (7 security/remediation tools). Edge limits: `30 req/60s` RPC, `10 req/60s` heavy docs, `5 MiB` remote ceiling — run locally via stdio/CLI for unlimited offline volume.
 - **SEP-1649 Server Card:** `https://mcp.cueoffice.ai/.well-known/mcp/server-card.json`
 - **Antigravity Native Plugin (with SEP-1865 MCP App UI):** https://github.com/Sophon-LLC/cue-office-antigravity
 
@@ -99,9 +99,9 @@ MIT — see [LICENSE](LICENSE). Bundled benchmark catalogs follow their MIT / CC
 
 Beyond MCP clients and Agent Skills, the zero-dependency offline engines ship as standalone CLIs (`sophon-pdf-audit`, `sophon-ooxml-audit`, `sophon-ooxml-context`, `sophon-ooxml-diff`, `sophon-ooxml-verify`, `sophon-ooxml-trace`, `sophon-ooxml-reconcile`, `sophon-doc-pii-scan`, `sophon-doc-injection-scan`, `sophon-doc-prepare`, `sophon-doc-redline`, and copy-only `sophon-ooxml-sanitize`), a composite multi-mode **GitHub Action** (`action.yml` with `mode: pdf | ooxml | verify | reconcile | pii | injection | prepare | redline`), and **`pre-commit` hooks** (`.pre-commit-hooks.yaml`):
 
-- **GitHub Actions PR Gate + SARIF 2.1.0 Code Scanning** ([workflow example](examples/integrations/github-actions-pdf-gate.yml)) — pin to a release tag (e.g., `@v1.14.1`) or 40-char commit SHA in production:
+- **GitHub Actions PR Gate + SARIF 2.1.0 Code Scanning** ([workflow example](examples/integrations/github-actions-pdf-gate.yml)) — pin to a release tag (e.g., `@v1.14.2`) or 40-char commit SHA in production:
   ```yaml
-  - uses: Sophon-LLC/sophon-mcp@v1.14.1
+  - uses: Sophon-LLC/sophon-mcp@v1.14.2
     with:
       mode: 'redline' # or 'pdf' (default) / 'ooxml' / 'verify' / 'reconcile' / 'pii' / 'injection' / 'prepare'
       policy: 'signoff_gate'
@@ -109,12 +109,13 @@ Beyond MCP clients and Agent Skills, the zero-dependency offline engines ship as
         docs/
         models/
       fail-on: 'block'
+      allow-empty: 'false' # recommended for strict CI security gates
       sarif-file: 'sophon-doc-redline.sarif'
   ```
 - **`pre-commit` Hooks** ([config example](examples/integrations/pre-commit-config.yaml)):
   ```yaml
   - repo: https://github.com/Sophon-LLC/sophon-mcp
-    rev: v1.14.1
+    rev: v1.14.2
     hooks:
       - id: sophon-pdf-redaction-audit
       - id: sophon-ooxml-leak-audit
