@@ -2,10 +2,10 @@
 
 ## Scope & Threat Model
 
-`sophon-mcp` (`io.github.Sophon-LLC/sophon-mcp` `v1.13.0`) is a **strictly read-only, zero-dependency** Node.js (`>=20`) & pure-Python 3.9+ stdlib MCP server, CLI toolkit, and MIT Agent Skill suite (`16` read-only MCP tools with `--toolset full|core|security` context-diet profiles, `11` prompts, `4` resources, `11` CLI binaries):
+`sophon-mcp` (`io.github.Sophon-LLC/sophon-mcp` `v1.14.0`) is a **strictly read-only MCP, zero-dependency** Node.js (`>=20`) & pure-Python 3.9+ stdlib MCP server, CLI toolkit, and MIT Agent Skill suite (`17` read-only MCP tools with `--toolset full|core|security` context-diet profiles, `12` prompts, `4` resources, `12` CLI binaries including copy-only `sophon-ooxml-sanitize`):
 
-- **Local-first offline execution**: All PDF, OOXML (`.docx`/`.xlsx`/`.pptx`), PII/secret scanning, indirect prompt-injection firewalling, safe LLM ingestion preparation, contract redline/comment auditing, lineage tracing, formula-graph verification, cross-document reconciliation, and invisible Unicode scanning run 100% locally offline using built-in runtime modules (`node:fs`, `node:zlib`, `node:crypto`, Python stdlib) with zero network egress.
-- **Zero file mutation**: All `16` exposed MCP tools carry `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, and `openWorldHint: false` annotations, and enforce `additionalProperties: false` unknown-parameter rejection.
+- **Local-first offline execution**: All PDF, OOXML (`.docx`/`.xlsx`/`.pptx`), copy-only OOXML sanitization, PII/secret scanning, indirect prompt-injection firewalling, safe LLM ingestion preparation, contract redline/comment auditing, lineage tracing, formula-graph verification, cross-document reconciliation, and invisible Unicode scanning run 100% locally offline using built-in runtime modules (`node:fs`, `node:zlib`, `node:crypto`, Python stdlib) with zero network egress.
+- **Zero file mutation from MCP**: All `17` exposed MCP tools (including `sanitize_ooxml_for_sharing`, which runs as a pure in-memory byte transform) carry honest `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, and `openWorldHint: false` annotations, and enforce `additionalProperties: false` unknown-parameter rejection. Local copy-only disk export is provided exclusively via the standalone `sophon-ooxml-sanitize --out <path>` CLI, which refuses in-place overwrite, symlinks, and existing targets without `--force`, using atomic `O_CREAT|O_EXCL|O_NOFOLLOW` + `fsync` + `rename` writes and optional `--if-match <sha256>` optimistic locking.
 - **Confused-deputy `file_path` hardening (stdio mode)**:
   - `file_path` is strictly disabled over HTTP and Cloudflare Workers remote transports.
   - In stdio mode, local file reads use single-fd `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` bounded reads, canonicalize symlinks via `fs.realpathSync`, enforce format-specific extensions, block sensitive credential/config/history paths (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.docker`, `~/.config/gcloud`, `~/.claude`, `~/.cursor`, `~/.gemini`, `~/.codex`, `~/.wrangler`, `Keychains`, `Application Support`, `.env*`, `.npmrc`, `.pypirc`, `.netrc`, `.git-credentials`, `.pgpass`, `*.tfstate*`, `*.tfvars`, `.*_history`, `/etc/shadow`, `/etc/sudoers`, `id_rsa*`, `id_ed25519*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`), and support strict workspace confinement via `SOPHON_MCP_ALLOWED_ROOTS`.
@@ -23,9 +23,9 @@
 
 | Version | Supported |
 | --- | --- |
-| `1.13.x` | Yes |
-| `1.12.x` | Upgrade to `1.13.x` |
-| `<= 1.11.x` | Upgrade to `1.13.x` |
+| `1.14.x` | Yes |
+| `1.13.x` | Upgrade to `1.14.x` |
+| `<= 1.12.x` | Upgrade to `1.14.x` |
 
 ## Reporting a Vulnerability
 

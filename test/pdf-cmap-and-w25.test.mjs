@@ -257,12 +257,12 @@ test('Wave 25: --toolset full|core|security context-window diet across stdio, lo
   assert.equal(fullList.result.tools.length, TOOLS.length);
   assert.equal(coreList.result.tools.length, TOOLSET_SUMMARY.core);
   assert.equal(secList.result.tools.length, TOOLSET_SUMMARY.security);
-  assert.equal(TOOLSET_SUMMARY.core, 7);
-  assert.equal(TOOLSET_SUMMARY.security, 6);
+  assert.equal(TOOLSET_SUMMARY.core, 8);
+  assert.equal(TOOLSET_SUMMARY.security, 7);
 
   const fullBytes = Buffer.byteLength(JSON.stringify(fullList.result.tools), 'utf8');
   const coreBytes = Buffer.byteLength(JSON.stringify(coreList.result.tools), 'utf8');
-  assert.ok(coreBytes < fullBytes * 0.6, `Expected core toolset (${coreBytes} B) to save >40% over full (${fullBytes} B)`);
+  assert.ok(coreBytes < fullBytes * 0.65, `Expected core toolset (${coreBytes} B) to save >35% over full (${fullBytes} B)`);
 
   // 2. CLI stdio --toolset core & fail-closed on invalid --toolset
   const stdioOut = execFileSync(
@@ -274,7 +274,7 @@ test('Wave 25: --toolset full|core|security context-window diet across stdio, lo
     }
   );
   const stdioParsed = JSON.parse(stdioOut.trim());
-  assert.equal(stdioParsed.result.tools.length, 7);
+  assert.equal(stdioParsed.result.tools.length, 8);
   assert.throws(
     () => execFileSync(process.execPath, [path.join(REPO_ROOT, 'src/index.mjs'), '--toolset', 'bogus'], { stdio: 'pipe' }),
     (err) => err.status === 2
@@ -290,14 +290,14 @@ test('Wave 25: --toolset full|core|security context-window diet across stdio, lo
   );
   assert.equal(wCore.status, 200);
   const wCoreBody = await wCore.json();
-  assert.equal(wCoreBody.result.tools.length, 7);
+  assert.equal(wCoreBody.result.tools.length, 8);
 
   const wHealth = await worker.fetch(new Request('https://mcp.cueoffice.ai/health?toolset=security'));
   assert.equal(wHealth.status, 200);
   const wHealthBody = await wHealth.json();
   assert.equal(wHealthBody.toolset, 'security');
-  assert.equal(wHealthBody.tools.length, 6);
-  assert.deepStrictEqual(wHealthBody.toolsets, { full: 16, core: 7, security: 6 });
+  assert.equal(wHealthBody.tools.length, 7);
+  assert.deepStrictEqual(wHealthBody.toolsets, { full: 17, core: 8, security: 7 });
 
   const wBad = await worker.fetch(
     new Request('https://mcp.cueoffice.ai/mcp?toolset=unknown', {
@@ -332,7 +332,7 @@ test('Wave 25: --toolset full|core|security context-window diet across stdio, lo
     assert.equal(hRes.status, 200);
     const hJson = await hRes.json();
     assert.equal(hJson.toolset, 'core');
-    assert.equal(hJson.tools.length, 7);
+    assert.equal(hJson.tools.length, 8);
 
     const badRes = await fetch(`http://127.0.0.1:${port}/mcp?toolset=nope`, {
       method: 'POST',

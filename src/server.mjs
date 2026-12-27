@@ -13,6 +13,11 @@ import { scanDocumentPiiBuffer } from './doc-pii.mjs';
 import { scanDocumentPromptInjectionBuffer } from './doc-injection.mjs';
 import { prepareDocumentForLlmBuffer, VALID_POLICIES } from './doc-prepare.mjs';
 import { auditDocumentRevisionsBuffer, VALID_REDLINE_POLICIES } from './doc-redline.mjs';
+import {
+  sanitizeOoxmlBuffer,
+  VALID_SANITIZE_PRESETS,
+  VALID_REDLINE_MODES,
+} from './ooxml-sanitize.mjs';
 import { scanUnicodeText } from './unicode-scan.mjs';
 import { INSPECTOR_APP_HTML, INSPECTOR_APP_MIME, INSPECTOR_APP_URI } from './ui/inspector-app-html.mjs';
 
@@ -21,7 +26,7 @@ const DATA_DIR = path.resolve(__dirname, '../data');
 
 export const SERVER_INFO = {
   name: 'sophon-mcp',
-  version: '1.13.0',
+  version: '1.14.0',
 };
 
 function buildUiToolMeta(invoking, invoked, extra = {}) {
@@ -123,7 +128,8 @@ Run these read-only, zero-upload local checks before sharing Office/PDF document
 9. **Layer-Aware Document Prompt-Injection & Concealment Firewall (\`.docx\`/\`.xlsx\`/\`.pptx\`/\`.pdf\`)**: Call \`scan_document_prompt_injection\` before ingesting external documents into an AI agent or RAG pipeline to detect multilingual instruction overrides, tool/shell/exfiltration hijacks, chat-template delimiter spoofing, ATS/LLM-judge bias manipulation, invisible Unicode stealth payloads, and visually concealed text layers (PDF \`3 Tr\` invisible render mode, white-on-white, \`<=2pt\` micro-font, PPTX off-slide shapes, and PDF dark overlays) with guaranteed zero-reinjection defanged output (\`SOPHON-INJ-001..006\`).
 10. **Safe LLM Document Ingestion & Unified Pre-Flight Gate (\`.docx\`/\`.xlsx\`/\`.pptx\`/\`.pdf\`)**: Call \`prepare_document_for_llm\` to run a single unified read-only gate (\`rag_ingest\`, \`strict_zero_trust\`, or \`external_share_gate\`) that drops all hidden layers and visually concealed spans (including PDF text hidden under black-box fake redactions), strips invisible Unicode, neutralizes visible prompt injections, inline-masks visible PII/secrets with Zero-Echo placeholders, and emits token-budgeted anchor-cited \`safe_chunks[]\` + fenced \`safe_markdown\` ready for safe LLM/RAG ingestion.
 11. **Contract & Document Redline, Track-Changes & Review-Comment Audit (\`.docx\`/\`.xlsx\`/\`.pptx\`/\`.pdf\`)**: Call \`audit_document_revisions_and_comments\` before sending, summarizing, or routing reviewed files for final human review to audit unaccepted Word tracked changes (\`<w:ins>\`, \`<w:del>\`, \`<w:moveFrom>\`, \`<w:moveTo>\`, formatting changes), Excel revision logs & M365 threaded comments, PowerPoint comments, and PDF review \`/Annots\` + incremental \`%%EOF\` revisions — flagging material commercial numeric/duration shifts (\`SOPHON-REDLINE-003\`) and EN/ZH legal obligation polarity flips (\`SOPHON-REDLINE-004\`, e.g. \`shall\` <-> \`shall not\`) with Zero-Echo PII masking & Zero-Reinjection defanging (\`SOPHON-REDLINE-006\`).
-12. **Untrusted text / prompts / filenames**: Call \`scan_invisible_unicode\` to detect zero-width characters (\`U+200B..U+200F\`), Bidi Trojan Source overrides (\`U+202E\`, \`U+2066..U+2069\`), and hidden Unicode Tag payloads (\`U+E0000..U+E007F\`).
+12. **Copy-Only Deterministic OOXML Sanitizer (\`.docx\`/\`.xlsx\`/\`.pptx\`/\`.docm\`/\`.xlsm\`/\`.pptm\`)**: Call \`sanitize_ooxml_for_sharing\` (in-memory read-only pure byte transform; never writes to disk from MCP; pass \`dry_run: true\` to preview or \`include_base64: true\` to obtain the clean sanitized copy) to deterministically resolve tracked revisions (\`accept_all\`/\`reject_all\`), purge vanished text, comments, \`veryHidden\`/\`hidden\` sheets (with \`localSheetId\`/\`activeTab\`/\`calcChain\` repair + \`fullCalcOnLoad="1"\`), hidden slides, speaker notes, VBA/ActiveX macros, DDE/web formulas, external beacons, PII metadata, and invisible Unicode/entity stealth, returning closed-loop \`before_vs_after\` verification proof. For local copy-only disk export, use the \`sophon-ooxml-sanitize --out <path>\` CLI.
+13. **Untrusted text / prompts / filenames**: Call \`scan_invisible_unicode\` to detect zero-width characters (\`U+200B..U+200F\`), Bidi Trojan Source overrides (\`U+202E\`, \`U+2066..U+2069\`), and hidden Unicode Tag payloads (\`U+E0000..U+E007F\`).
 
 - Developer docs: https://cueoffice.ai/docs/mcp
 - Zero-upload browser PDF checker (15 locales): https://cueoffice.ai/tools/pdf-redaction-checker
@@ -758,6 +764,65 @@ export const TOOLS = [
     },
   },
   {
+    name: 'sanitize_ooxml_for_sharing',
+    title: 'Sanitize OOXML (.docx/.xlsx/.pptx) Copy Safely (In-Memory)',
+    description:
+      'Pure in-memory, fail-closed, deterministic OOXML (.docx/.xlsx/.pptx/.docm/.xlsm/.pptm) safe sanitizer & outbound remediator (never writes to disk): resolves Word tracked changes (accept_all/reject_all/keep), strips <w:vanish>, comments, Excel hidden/veryHidden sheets (remapping definedNames/activeTab, dropping stale calcChain, setting fullCalcOnLoad="1"), PPTX hidden slides & speaker notes, VBA/ActiveX macros (downgrading macro Content-Types), DDE/web formulas, external beacons, PII metadata, embeddings, and invisible Unicode/entity stealth; prunes orphaned OPC .rels/[Content_Types].xml and returns closed-loop before_vs_after verification proof (plus optional sanitized_base64 when include_base64=true).',
+    annotations: {
+      title: 'Sanitize OOXML (.docx/.xlsx/.pptx) Copy Safely (In-Memory)',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    _meta: buildUiToolMeta('Sanitizing OOXML copy in memory & verifying clean...', 'OOXML sanitization & verification complete'),
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ooxml_base64: {
+          type: 'string',
+          description: 'Base64-encoded .docx, .xlsx, .pptx, .docm, .xlsm, or .pptm bytes (max 10 MiB stdio / 5 MiB HTTP).',
+        },
+        file_path: {
+          type: 'string',
+          description: 'Local filesystem path to an OOXML file (read-only stdio only; disabled over HTTP; never modified on disk).',
+        },
+        preset: {
+          type: 'string',
+          enum: ['external_share', 'rag_clean', 'strict_clean'],
+          description: 'Sanitization preset: external_share (default), rag_clean, or strict_clean (also unwraps external hyperlinks).',
+        },
+        redline_mode: {
+          type: 'string',
+          enum: ['accept_all', 'reject_all', 'keep'],
+          description: 'Word tracked-change resolution mode: accept_all (default), reject_all, or keep.',
+        },
+        dry_run: {
+          type: 'boolean',
+          description: 'When true, runs the full sanitization & before_vs_after verification without emitting sanitized_base64 (default false).',
+        },
+        include_base64: {
+          type: 'boolean',
+          description: 'When true (and dry_run is false), returns sanitized_base64 containing the clean deterministic OOXML bytes (default false to protect context budgets).',
+        },
+        if_match_sha256: {
+          type: 'string',
+          description: 'Optional 64-hex SHA-256 optimistic concurrency lock; fails closed with ETAG_MISMATCH if input digest differs.',
+        },
+        strip_comments: { type: 'boolean', description: 'Override preset: strip Word/Excel/PowerPoint comments and comment anchors.' },
+        strip_hidden_layers: { type: 'boolean', description: 'Override preset: strip vanished runs, hidden/veryHidden sheets, and hidden slides.' },
+        strip_speaker_notes: { type: 'boolean', description: 'Override preset: strip PowerPoint speaker notes.' },
+        strip_metadata: { type: 'boolean', description: 'Override preset: scrub PII fields in core.xml/app.xml and remove custom.xml/customXml/thumbnails.' },
+        strip_active_content: { type: 'boolean', description: 'Override preset: remove VBA/ActiveX macros, neutralize DDE/web formulas & dangerous Word fields, remove external beacons/DTD.' },
+        strip_embeddings: { type: 'boolean', description: 'Override preset: remove embedded OLE/package objects.' },
+        strip_invisible_unicode: { type: 'boolean', description: 'Override preset: strip zero-width, Bidi overrides, Unicode Tag stealth, and matching numeric XML entities.' },
+        strip_external_hyperlinks: { type: 'boolean', description: 'Override preset: strip external hyperlink relationships and unwrap <w:hyperlink> text.' },
+        repair_stale_formula_cache: { type: 'boolean', description: 'Override preset: drop stale calcChain.xml and set fullCalcOnLoad="1" when sheets/formulas change.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'scan_invisible_unicode',
     title: 'Scan Invisible Unicode & Prompt Injections',
     description:
@@ -821,6 +886,7 @@ const TOOLSET_NAMES = Object.freeze({
     'reconcile_ooxml_numbers',
     'prepare_document_for_llm',
     'audit_document_revisions_and_comments',
+    'sanitize_ooxml_for_sharing',
     'open_cue_office_inspector',
   ]),
   security: new Set([
@@ -830,6 +896,7 @@ const TOOLSET_NAMES = Object.freeze({
     'scan_document_prompt_injection',
     'prepare_document_for_llm',
     'audit_document_revisions_and_comments',
+    'sanitize_ooxml_for_sharing',
   ]),
 });
 
@@ -1100,6 +1167,28 @@ export const PROMPTS = [
       {
         name: 'policy',
         description: 'Gate policy: review_audit (default) or signoff_gate.',
+        required: false,
+      },
+    ],
+  },
+  {
+    name: 'sanitize-office-document-for-sharing',
+    title: 'Sanitize Office Document Copy Safely Before External Sharing',
+    description: 'Run deterministic, non-destructive OOXML sanitization in memory (or via copy-only CLI) on a .docx, .xlsx, or .pptx file to purge tracked deletions, vanished text, comments, veryHidden sheets, hidden slides, speaker notes, macros, DDE/web formulas, beacons, metadata, and Unicode stealth, with closed-loop before_vs_after verification.',
+    arguments: [
+      {
+        name: 'file_path',
+        description: 'Local path to the .docx, .xlsx, .pptx, .docm, .xlsm, or .pptm file to sanitize.',
+        required: true,
+      },
+      {
+        name: 'preset',
+        description: 'Sanitization preset: external_share (default), rag_clean, or strict_clean.',
+        required: false,
+      },
+      {
+        name: 'redline_mode',
+        description: 'Word tracked-change mode: accept_all (default), reject_all, or keep.',
         required: false,
       },
     ],
@@ -2045,6 +2134,117 @@ export function handleToolCall(name, args = {}, context = { transport: 'stdio' }
     }
   }
 
+  if (name === 'sanitize_ooxml_for_sharing') {
+    const allowedKeys = new Set([
+      'ooxml_base64',
+      'file_path',
+      'preset',
+      'redline_mode',
+      'dry_run',
+      'include_base64',
+      'if_match_sha256',
+      'strip_comments',
+      'strip_hidden_layers',
+      'strip_speaker_notes',
+      'strip_metadata',
+      'strip_active_content',
+      'strip_embeddings',
+      'strip_invisible_unicode',
+      'strip_external_hyperlinks',
+      'repair_stale_formula_cache',
+    ]);
+    for (const k of Object.keys(args || {})) {
+      if (!allowedKeys.has(k)) {
+        return errTool(`Unknown parameter "${k}" for sanitize_ooxml_for_sharing.`);
+      }
+    }
+    const ooxmlB64 = readOptString(args, 'ooxml_base64');
+    if (!ooxmlB64.ok) return errTool(ooxmlB64.error);
+    const fpRes = readOptString(args, 'file_path');
+    if (!fpRes.ok) return errTool(fpRes.error);
+    if (fpRes.value && context.transport !== 'stdio') {
+      return errTool('file_path is disabled over HTTP transport for security; pass ooxml_base64 instead.');
+    }
+    const presetRes = readOptString(args, 'preset');
+    if (!presetRes.ok) return errTool(presetRes.error);
+    if (presetRes.value && !VALID_SANITIZE_PRESETS.includes(presetRes.value)) {
+      return errTool(`Parameter "preset" must be one of: ${VALID_SANITIZE_PRESETS.join(', ')}.`);
+    }
+    const redlineRes = readOptString(args, 'redline_mode');
+    if (!redlineRes.ok) return errTool(redlineRes.error);
+    if (redlineRes.value && !VALID_REDLINE_MODES.includes(redlineRes.value)) {
+      return errTool(`Parameter "redline_mode" must be one of: ${VALID_REDLINE_MODES.join(', ')}.`);
+    }
+    const dryRunRes = readOptBool(args, 'dry_run');
+    if (!dryRunRes.ok) return errTool(dryRunRes.error);
+    const incB64Res = readOptBool(args, 'include_base64');
+    if (!incB64Res.ok) return errTool(incB64Res.error);
+    const ifMatchRes = readOptString(args, 'if_match_sha256');
+    if (!ifMatchRes.ok) return errTool(ifMatchRes.error);
+
+    const optFlags = {};
+    for (const flagName of [
+      'strip_comments',
+      'strip_hidden_layers',
+      'strip_speaker_notes',
+      'strip_metadata',
+      'strip_active_content',
+      'strip_embeddings',
+      'strip_invisible_unicode',
+      'strip_external_hyperlinks',
+      'repair_stale_formula_cache',
+    ]) {
+      const r = readOptBool(args, flagName);
+      if (!r.ok) return errTool(r.error);
+      if (r.value !== undefined) optFlags[flagName] = r.value;
+    }
+
+    let buf;
+    if (ooxmlB64.value) {
+      const maxBytes = context.transport === 'stdio' ? MAX_OOXML_BYTES : 5 * 1024 * 1024;
+      if (ooxmlB64.value.length > Math.ceil((maxBytes * 4) / 3) + 64) {
+        return errTool(`ooxml_base64 exceeds ${maxBytes} byte transport limit.`);
+      }
+      buf = Buffer.from(ooxmlB64.value, 'base64');
+      if (buf.length > maxBytes) {
+        return errTool(`Decoded OOXML payload exceeds ${maxBytes} byte transport limit (${buf.length} bytes).`);
+      }
+    } else if (fpRes.value) {
+      const res = readLocalFileBounded(fpRes.value, MAX_OOXML_BYTES, '10 MiB', {
+        allowedExtensions: OOXML_EXTENSIONS,
+      });
+      if (res.error) return errTool(res.error);
+      buf = res.buffer;
+    } else {
+      return errTool('Provide either ooxml_base64 (all transports) or file_path (stdio only).');
+    }
+
+    try {
+      const dryRun = Boolean(dryRunRes.value);
+      const includeB64 = Boolean(incB64Res.value);
+      const res = sanitizeOoxmlBuffer(buf, {
+        preset: presetRes.value || 'external_share',
+        redline_mode: redlineRes.value || 'accept_all',
+        dry_run: dryRun,
+        if_match_sha256: ifMatchRes.value || undefined,
+        verify_after: true,
+        ...optFlags,
+      });
+      if (!res.ok) {
+        return errTool(`[${res.error_code || 'FAIL_CLOSED'}] ${res.error || 'Unable to sanitize OOXML document.'}`);
+      }
+      const { sanitized_buffer: sanitizedBuf, ...payload } = res;
+      const emitB64 = Boolean(includeB64 && !dryRun && sanitizedBuf);
+      payload.sanitized_base64_included = emitB64;
+      if (emitB64) {
+        payload.sanitized_base64 = sanitizedBuf.toString('base64');
+      }
+      return okTool(payload);
+    } catch (e) {
+      return errTool(String(e && e.message ? e.message : e));
+    }
+  }
+
   if (name === 'scan_invisible_unicode') {
     const fpRes = readOptString(args, 'file_path');
     if (!fpRes.ok) return errTool(fpRes.error);
@@ -2500,6 +2700,42 @@ export function handlePromptGet(name, args = {}, context = { transport: 'stdio' 
       },
     };
   }
+  if (name === 'sanitize-office-document-for-sharing') {
+    const fpRes = readOptString(args, 'file_path');
+    if (!fpRes.ok) return { error: fpRes.error };
+    const cleanPath = sanitizePromptArg(fpRes.value);
+    if (!cleanPath) {
+      return { error: 'Missing required prompt argument: file_path' };
+    }
+    const presetRes = readOptString(args, 'preset');
+    if (!presetRes.ok) return { error: presetRes.error };
+    const preset = presetRes.value && VALID_SANITIZE_PRESETS.includes(presetRes.value) ? presetRes.value : 'external_share';
+    const redlineRes = readOptString(args, 'redline_mode');
+    if (!redlineRes.ok) return { error: redlineRes.error };
+    const redlineMode = redlineRes.value && VALID_REDLINE_MODES.includes(redlineRes.value) ? redlineRes.value : 'accept_all';
+    const quotedPath = JSON.stringify(cleanPath);
+    const inputArgInstruction = isHttp
+      ? `base64-encoded bytes of ${quotedPath} via \`ooxml_base64\` (HTTP transport disables \`file_path\` for security)`
+      : `\`file_path: ${quotedPath}\``;
+    return {
+      result: {
+        description: `Copy-only deterministic OOXML sanitization (${preset}, ${redlineMode}) for ${cleanPath}`,
+        messages: [
+          {
+            role: 'user',
+            content: {
+              type: 'text',
+              text:
+                `Sanitize ${quotedPath} safely before external sharing without ever modifying the original file:\n` +
+                `1. Call \`sanitize_ooxml_for_sharing\` with ${inputArgInstruction}, \`preset: ${JSON.stringify(preset)}\`, \`redline_mode: ${JSON.stringify(redlineMode)}\`, and \`dry_run: true\` first to inspect the exact remediation plan and closed-loop \`before_vs_after\` verification.\n` +
+                `2. Report \`before_vs_after.before.risk_level\` -> \`before_vs_after.after.risk_level\`, \`verified_clean\`, \`operations_applied\`, \`parts_removed\`, \`parts_modified\`, and any \`warnings\`.\n` +
+                `3. To write a copy-only clean file to disk locally, run \`sophon-ooxml-sanitize ${quotedPath} --out <new-copy-path> --preset ${preset} --redline-mode ${redlineMode} --if-match <before_sha256>\` (never overwrite the original).`,
+            },
+          },
+        ],
+      },
+    };
+  }
   if (name === 'compare-voice-agent-benchmarks') {
     const fRes = readOptString(args, 'focus');
     if (!fRes.ok) return { error: fRes.error };
@@ -2701,6 +2937,7 @@ const HEAVY_DOC_TOOLS = new Set([
   'scan_document_prompt_injection',
   'prepare_document_for_llm',
   'audit_document_revisions_and_comments',
+  'sanitize_ooxml_for_sharing',
 ]);
 
 export function handleJsonRpcPayload(payload, context = { transport: 'stdio' }) {

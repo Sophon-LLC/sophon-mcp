@@ -222,7 +222,7 @@ if (useHttp) {
             title: 'Sophon MCP',
             version: SERVER_INFO.version,
             description:
-              'Zero-dependency MIT MCP server for offline Document Redline/Comment Auditing (audit_document_revisions_and_comments), Safe LLM Document Ingestion (prepare_document_for_llm), Prompt-Injection Firewalling, PII/Secret Scanning, PDF redaction/metadata auditing (with ISO 32000-1 /ToUnicode CMap decoding), OOXML (.docx/.xlsx/.pptx) security auditing, L0-L2 progressive context, L3 semantic diffing, deterministic OOXML quality & formula-graph verification, lineage tracing, cross-document numeric reconciliation, invisible Unicode scanning, SEP-1865 MCP App UI, and 17 voice-agent benchmarks.',
+              'Zero-dependency MIT MCP server for Copy-Only Deterministic OOXML Sanitization (sanitize_ooxml_for_sharing), offline Document Redline/Comment Auditing (audit_document_revisions_and_comments), Safe LLM Document Ingestion (prepare_document_for_llm), Prompt-Injection Firewalling, PII/Secret Scanning, PDF redaction/metadata auditing (with ISO 32000-1 /ToUnicode CMap decoding), OOXML (.docx/.xlsx/.pptx) security auditing, L0-L2 progressive context, L3 semantic diffing, deterministic OOXML quality & formula-graph verification, lineage tracing, cross-document numeric reconciliation, invisible Unicode scanning, SEP-1865 MCP App UI, and 17 voice-agent benchmarks.',
             documentationUrl: 'https://cueoffice.ai/docs/mcp',
           },
           transport: { type: 'streamable-http', endpoint: `${origin}/mcp${endpointSuffix}` },

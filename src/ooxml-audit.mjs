@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { scanUnicodeText } from './unicode-scan.mjs';
 
-export const OOXML_ENGINE_VERSION = '1.11.0';
+export const OOXML_ENGINE_VERSION = '1.12.0';
 export const MAX_OOXML_BYTES = 10 * 1024 * 1024;
 const MAX_ZIP_ENTRIES = 2000;
 const MAX_ENTRY_UNCOMPRESSED = 4 * 1024 * 1024;
@@ -214,17 +214,21 @@ function decodeXmlBuffer(buf) {
 
 function decodeXmlEntities(str) {
   if (!str || !str.includes('&')) return str || '';
-  return str.replace(/&(#x[0-9a-fA-F]{1,6}|#[0-9]{1,7}|amp|lt|gt|quot|apos);/g, (m, ent) => {
+  return str.replace(/&(#(?:[xX][0-9a-fA-F]+|[0-9]+)|amp|lt|gt|quot|apos);/g, (m, ent) => {
     if (ent === 'amp') return '&';
     if (ent === 'lt') return '<';
     if (ent === 'gt') return '>';
     if (ent === 'quot') return '"';
     if (ent === 'apos') return "'";
     let cp;
-    if (ent.startsWith('#x')) {
-      cp = parseInt(ent.slice(2), 16);
+    if (ent.startsWith('#x') || ent.startsWith('#X')) {
+      const hex = ent.slice(2).replace(/^0+/, '') || '0';
+      if (hex.length > 6) return m;
+      cp = parseInt(hex, 16);
     } else if (ent.startsWith('#')) {
-      cp = parseInt(ent.slice(1), 10);
+      const dec = ent.slice(1).replace(/^0+/, '') || '0';
+      if (dec.length > 7) return m;
+      cp = parseInt(dec, 10);
     }
     if (!Number.isInteger(cp) || cp < 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
       return m;
@@ -240,20 +244,27 @@ function stripXmlCommentsAndUnwrapCdata(xml) {
   while (i < xml.length) {
     const cStart = xml.indexOf('<!--', i);
     const cdStart = xml.indexOf('<![CDATA[', i);
+    const piStart = xml.indexOf('<?', i);
     let next = -1;
-    let isCdata = false;
-    if (cStart !== -1 && (cdStart === -1 || cStart < cdStart)) {
+    let kind = '';
+    if (cStart !== -1) {
       next = cStart;
-    } else if (cdStart !== -1) {
+      kind = 'comment';
+    }
+    if (cdStart !== -1 && (next === -1 || cdStart < next)) {
       next = cdStart;
-      isCdata = true;
+      kind = 'cdata';
+    }
+    if (piStart !== -1 && (next === -1 || piStart < next)) {
+      next = piStart;
+      kind = 'pi';
     }
     if (next === -1) {
       out += xml.slice(i);
       break;
     }
     out += xml.slice(i, next);
-    if (isCdata) {
+    if (kind === 'cdata') {
       const end = xml.indexOf(']]>', next + 9);
       if (end === -1) {
         unclosedComment = true;
@@ -264,6 +275,15 @@ function stripXmlCommentsAndUnwrapCdata(xml) {
       const raw = xml.slice(next + 9, end);
       out += raw.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
       i = end + 3;
+    } else if (kind === 'pi') {
+      const end = xml.indexOf('?>', next + 2);
+      if (end === -1) {
+        unclosedComment = true;
+        out += xml.slice(next + 2);
+        break;
+      }
+      out += xml.slice(next, end + 2);
+      i = end + 2;
     } else {
       const end = xml.indexOf('-->', next + 4);
       if (end === -1) {
@@ -288,7 +308,13 @@ function isZipSlipPath(rawName) {
 }
 
 function normalizeZipPath(rawName) {
-  return rawName.replace(/\\/g, '/').replace(/^(\.\/)+/, '');
+  const trailingSlash = /[\\/]$/.test(rawName);
+  const parts = String(rawName || '')
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter((seg) => seg && seg !== '.');
+  const joined = parts.join('/');
+  return trailingSlash && joined ? `${joined}/` : joined;
 }
 
 function resolveInternalRelTarget(relsPath, target) {
@@ -445,6 +471,7 @@ function parseZipPackage(buf) {
     }
     const gpFlag = buf.readUInt16LE(ptr + 8);
     const method = buf.readUInt16LE(ptr + 10);
+    const cdCrc = buf.readUInt32LE(ptr + 16);
     let compSize = buf.readUInt32LE(ptr + 20);
     let uncompSize = buf.readUInt32LE(ptr + 24);
     const nameLen = buf.readUInt16LE(ptr + 28);
@@ -496,8 +523,6 @@ function parseZipPackage(buf) {
     entries.push({ name: normName, method, compSize, uncompSize, encrypted: false });
 
     if (normName.endsWith('/')) continue;
-    const shouldInflate = TEXT_PART_EXT_RE.test(normName) || lowerName === '[content_types].xml';
-    if (!shouldInflate) continue;
 
     if (compSize === 0xffffffff || uncompSize === 0xffffffff || localOffset === 0xffffffff) {
       uninspectedEntries += 1;
@@ -510,6 +535,9 @@ function parseZipPackage(buf) {
       continue;
     }
 
+    const localFlag = buf.readUInt16LE(localOffset + 6);
+    const localMethod = buf.readUInt16LE(localOffset + 8);
+    const localCrc = buf.readUInt32LE(localOffset + 14);
     const localNameLen = buf.readUInt16LE(localOffset + 26);
     const localExtraLen = buf.readUInt16LE(localOffset + 28);
     const dataStart = localOffset + 30 + localNameLen + localExtraLen;
@@ -519,6 +547,23 @@ function parseZipPackage(buf) {
       uninspectedEntries += 1;
       continue;
     }
+    if ((localFlag & 0x0001) !== 0) {
+      isEncrypted = true;
+      uninspectedEntries += 1;
+      continue;
+    }
+    const localRawName = buf.subarray(localOffset + 30, localOffset + 30 + localNameLen).toString('utf8');
+    if (localMethod !== method || localRawName !== rawName) {
+      uninspectedEntries += 1;
+      continue;
+    }
+    if ((gpFlag & 0x08) === 0 && (localFlag & 0x08) === 0 && localCrc !== 0 && cdCrc !== 0 && localCrc !== cdCrc) {
+      uninspectedEntries += 1;
+      continue;
+    }
+
+    const shouldInflate = TEXT_PART_EXT_RE.test(normName) || lowerName === '[content_types].xml';
+    if (!shouldInflate) continue;
 
     const remaining = MAX_TOTAL_UNCOMPRESSED - totalUncompressed;
     const entryBudget = Math.min(MAX_ENTRY_UNCOMPRESSED, remaining);
@@ -548,6 +593,11 @@ function parseZipPackage(buf) {
       if (err && (err.code === 'ERR_BUFFER_TOO_LARGE' || err.code === 'Z_BUF_ERROR' || err instanceof RangeError)) {
         zipBombOrCapExceeded = true;
       }
+      uninspectedEntries += 1;
+      continue;
+    }
+
+    if (cdCrc !== 0 && zlib.crc32 && zlib.crc32(inflated) !== cdCrc) {
       uninspectedEntries += 1;
       continue;
     }
@@ -688,7 +738,7 @@ function extractWordFieldInstructions(xml) {
 
 const DANGEROUS_WORD_FIELD_RE = /^\s*(?:DDEAUTO|DDE|INCLUDETEXT|INCLUDEPICTURE|IMPORT|LINK)\b/i;
 const DANGEROUS_EXCEL_DDE_RE =
-  /(?:^|[=+\-*/^&@(,\s])(?:cmd|powershell|pwsh|mshta|msexcel|winword|calc|rundll32|wscript|cscript|regsvr32|certutil|bitsadmin)\s*\||(?:[A-Za-z0-9_.-]+|'[^']{1,120}'|"[^"]{1,120}")\s*\|\s*(?:[A-Za-z0-9_./\\:-]+|'[^']{1,240}'|"[^"]{1,240}")\s*!/i;
+  /(?:^|[=+\-*/^&@(,\s])(?:cmd|powershell|pwsh|mshta|msexcel|winword|calc|rundll32|wscript|cscript|regsvr32|certutil|bitsadmin)\s*\||(?:(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]{1,128}|'[^']{1,120}'|"[^"]{1,120}")\s*\|\s*(?:[A-Za-z0-9_./\\:-]{1,256}|'[^']{1,240}'|"[^"]{1,240}")\s*!/i;
 const DANGEROUS_EXCEL_FUNC_RE = /\b(?:WEBSERVICE|FILTERXML|RTD|CALL|REGISTER\.ID)\s*\(/i;
 const DANGEROUS_URI_SCHEME_RE = /^(?:file:|smb:|ftp:|javascript:|vbscript:|data:|ms-msdt:|mhtml:|search-ms:|cmd:|[/\\]{2})/i;
 const SAFE_EXTERNAL_REL_TYPES = new Set(['hyperlink']);

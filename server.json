@@ -2,8 +2,8 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.Sophon-LLC/sophon-mcp",
   "title": "Sophon MCP",
-  "description": "Read-only MIT MCP: Redline audit, Safe LLM prep, injection firewall, PII, reconcile, L0-L3.",
-  "version": "1.13.0",
+  "description": "Read-only MIT MCP: Safe OOXML sanitize, redline audit, LLM prep, firewall, PII, L0-L3.",
+  "version": "1.14.0",
   "repository": {
     "url": "https://github.com/Sophon-LLC/sophon-mcp",
     "source": "github"
@@ -12,11 +12,11 @@
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/Sophon-LLC/sophon-mcp/releases/download/v1.13.0/sophon-mcp.mcpb",
+      "identifier": "https://github.com/Sophon-LLC/sophon-mcp/releases/download/v1.14.0/sophon-mcp.mcpb",
       "transport": {
         "type": "stdio"
       },
-      "fileSha256": "850ef57b29a3e69a88390c6c8e4c2564daa7c44c1ba142ba603a38a25e0961d5"
+      "fileSha256": "364933a7bd8a105e9e0c7bd3b9a53ef512261e5b47dda27429385f041e5a787e"
     }
   ]
 }

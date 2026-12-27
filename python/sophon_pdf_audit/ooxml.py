@@ -24,7 +24,7 @@ import zipfile
 import zlib
 from typing import Any
 
-OOXML_ENGINE_VERSION = "1.11.0"
+OOXML_ENGINE_VERSION = "1.12.0"
 MAX_OOXML_BYTES = 10 * 1024 * 1024
 MAX_ZIP_ENTRIES = 2000
 MAX_ENTRY_UNCOMPRESSED = 4 * 1024 * 1024
@@ -53,7 +53,7 @@ DANGEROUS_WORD_FIELD_RE = re.compile(
     r"^\s*(?:DDEAUTO|DDE|INCLUDETEXT|INCLUDEPICTURE|IMPORT|LINK)\b", re.IGNORECASE
 )
 DANGEROUS_EXCEL_DDE_RE = re.compile(
-    r"""(?:^|[=+\-*/^&@(,\s])(?:cmd|powershell|pwsh|mshta|msexcel|winword|calc|rundll32|wscript|cscript|regsvr32|certutil|bitsadmin)\s*\||(?:[A-Za-z0-9_.-]+|'[^']{1,120}'|"[^"]{1,120}")\s*\|\s*(?:[A-Za-z0-9_./\\:-]+|'[^']{1,240}'|"[^"]{1,240}")\s*!""",
+    r"""(?:^|[=+\-*/^&@(,\s])(?:cmd|powershell|pwsh|mshta|msexcel|winword|calc|rundll32|wscript|cscript|regsvr32|certutil|bitsadmin)\s*\||(?:(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]{1,128}|'[^']{1,120}'|"[^"]{1,120}")\s*\|\s*(?:[A-Za-z0-9_./\\:-]{1,256}|'[^']{1,240}'|"[^"]{1,240}")\s*!""",
     re.IGNORECASE,
 )
 DANGEROUS_EXCEL_FUNC_RE = re.compile(
@@ -349,28 +349,47 @@ def _strip_xml_comments_and_unwrap_cdata(xml: str) -> tuple[str, bool]:
     while i < len(xml):
         c_start = xml.find("<!--", i)
         cd_start = xml.find("<![CDATA[", i)
-        if c_start != -1 and (cd_start == -1 or c_start < cd_start):
-            out.append(xml[i:c_start])
-            end = xml.find("-->", c_start + 4)
-            if end == -1:
-                unclosed = True
-                out.append(xml[c_start + 4 :])
-                break
-            i = end + 3
-        elif cd_start != -1:
-            out.append(xml[i:cd_start])
-            end = xml.find("]]>", cd_start + 9)
-            if end == -1:
-                unclosed = True
-                raw = xml[cd_start + 9 :]
-                out.append(raw.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
-                break
-            raw = xml[cd_start + 9 : end]
-            out.append(raw.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
-            i = end + 3
-        else:
+        pi_start = xml.find("<?", i)
+        nxt = -1
+        kind = ""
+        if c_start != -1:
+            nxt = c_start
+            kind = "comment"
+        if cd_start != -1 and (nxt == -1 or cd_start < nxt):
+            nxt = cd_start
+            kind = "cdata"
+        if pi_start != -1 and (nxt == -1 or pi_start < nxt):
+            nxt = pi_start
+            kind = "pi"
+        if nxt == -1:
             out.append(xml[i:])
             break
+        out.append(xml[i:nxt])
+        if kind == "cdata":
+            end = xml.find("]]>", nxt + 9)
+            if end == -1:
+                unclosed = True
+                raw = xml[nxt + 9 :]
+                out.append(raw.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+                break
+            raw = xml[nxt + 9 : end]
+            out.append(raw.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+            i = end + 3
+        elif kind == "pi":
+            end = xml.find("?>", nxt + 2)
+            if end == -1:
+                unclosed = True
+                out.append(xml[nxt + 2 :])
+                break
+            out.append(xml[nxt : end + 2])
+            i = end + 2
+        else:
+            end = xml.find("-->", nxt + 4)
+            if end == -1:
+                unclosed = True
+                out.append(xml[nxt + 4 :])
+                break
+            i = end + 3
     return "".join(out), unclosed
 
 
@@ -385,10 +404,11 @@ def _is_zip_slip(raw_name: str) -> bool:
 
 
 def _norm_zip_path(raw_name: str) -> str:
-    p = raw_name.replace("\\", "/")
-    while p.startswith("./"):
-        p = p[2:]
-    return p
+    s = str(raw_name or "")
+    trailing_slash = s.endswith("/") or s.endswith("\\")
+    parts = [seg for seg in s.replace("\\", "/").split("/") if seg and seg != "."]
+    joined = "/".join(parts)
+    return (joined + "/") if (trailing_slash and joined) else joined
 
 
 def _resolve_internal_rel(rels_path: str, target: str) -> tuple[str | None, bool]:
@@ -428,7 +448,7 @@ def _resolve_internal_rel(rels_path: str, target: str) -> tuple[str | None, bool
     return "/".join(stack), False
 
 
-_XML_ENTITY_RE = re.compile(r"&(#x[0-9a-fA-F]{1,6}|#[0-9]{1,7}|amp|lt|gt|quot|apos);")
+_XML_ENTITY_RE = re.compile(r"&(#(?:[xX][0-9a-fA-F]+|[0-9]+)|amp|lt|gt|quot|apos);")
 
 
 def _decode_xml_entities_strict(text: str) -> str:
@@ -447,10 +467,16 @@ def _decode_xml_entities_strict(text: str) -> str:
             return '"'
         if ent == "apos":
             return "'"
-        if ent.startswith("#x"):
-            cp = int(ent[2:], 16)
+        if ent.startswith("#x") or ent.startswith("#X"):
+            hex_s = ent[2:].lstrip("0") or "0"
+            if len(hex_s) > 6:
+                return m.group(0)
+            cp = int(hex_s, 16)
         elif ent.startswith("#"):
-            cp = int(ent[1:], 10)
+            dec_s = ent[1:].lstrip("0") or "0"
+            if len(dec_s) > 7:
+                return m.group(0)
+            cp = int(dec_s, 10)
         else:
             return m.group(0)
         if cp < 0 or cp > 0x10FFFF or (0xD800 <= cp <= 0xDFFF):
@@ -683,6 +709,31 @@ def audit_ooxml_bytes(data: bytes, canary: str | None = None) -> dict[str, Any]:
                 continue
             if norm.endswith("/"):
                 continue
+
+            off = info.header_offset
+            if off + 30 > len(data) or data[off : off + 4] != b"PK\x03\x04":
+                uninspected_entries += 1
+                continue
+            lflag, lmethod = struct.unpack_from("<HH", data, off + 6)
+            lcrc = struct.unpack_from("<I", data, off + 14)[0]
+            lname, lextra = struct.unpack_from("<HH", data, off + 26)
+            dstart = off + 30 + lname + lextra
+            dend = dstart + info.compress_size
+            if dstart > len(data) or dend > len(data) or dend < dstart:
+                uninspected_entries += 1
+                continue
+            if lflag & 0x1:
+                is_encrypted = True
+                uninspected_entries += 1
+                continue
+            lraw_name = data[off + 30 : off + 30 + lname].decode("utf-8", errors="replace")
+            if lmethod != info.compress_type or lraw_name != raw_name:
+                uninspected_entries += 1
+                continue
+            if (info.flag_bits & 0x8) == 0 and (lflag & 0x8) == 0 and lcrc != 0 and info.CRC != 0 and lcrc != info.CRC:
+                uninspected_entries += 1
+                continue
+
             if not (TEXT_PART_EXT_RE.search(norm) or low == "[content_types].xml"):
                 continue
 
@@ -694,16 +745,6 @@ def audit_ooxml_bytes(data: bytes, canary: str | None = None) -> dict[str, Any]:
                 continue
 
             try:
-                off = info.header_offset
-                if off + 30 > len(data) or data[off : off + 4] != b"PK\x03\x04":
-                    uninspected_entries += 1
-                    continue
-                lname, lextra = struct.unpack_from("<HH", data, off + 26)
-                dstart = off + 30 + lname + lextra
-                dend = dstart + info.compress_size
-                if dstart > len(data) or dend > len(data) or dend < dstart:
-                    uninspected_entries += 1
-                    continue
                 raw_comp = data[dstart:dend]
                 if info.compress_type == zipfile.ZIP_STORED:
                     if len(raw_comp) > budget:
@@ -726,6 +767,9 @@ def audit_ooxml_bytes(data: bytes, canary: str | None = None) -> dict[str, Any]:
                         continue
                     chunk = part + tail
                 else:
+                    uninspected_entries += 1
+                    continue
+                if info.CRC != 0 and (zlib.crc32(chunk) & 0xFFFFFFFF) != info.CRC:
                     uninspected_entries += 1
                     continue
                 total_uncompressed += len(chunk)

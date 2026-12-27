@@ -2,8 +2,8 @@
   "manifest_version": "0.3",
   "name": "sophon-mcp",
   "display_name": "Sophon MCP",
-  "version": "1.13.0",
-  "description": "Zero-dependency read-only MIT MCP server (MCP 2025-06-18 + SEP-1865 + OpenAI ChatGPT Apps SDK) for Document Redline, Track-Changes & Review-Comment Auditing, Safe LLM Document Ingestion & Unified Pre-Flight Firewall, Layer-Aware OOXML & PDF Prompt-Injection Firewalling, Layer-Aware OOXML & PDF PII/Secret Scanning, local PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security auditing, Progressive OOXML Context (L0-L2), L3 Semantic Diffing, OOXML Quality & Excel Formula-Graph Verification, OOXML Lineage & Impact Tracing, Cross-Document Numeric & Chart Reconciliation, invisible Unicode scanning, and 17 open voice-agent benchmarks + 25 PDF/OOXML fidelity fixtures.",
+  "version": "1.14.0",
+  "description": "Zero-dependency read-only MIT MCP server (MCP 2025-06-18 + SEP-1865 + OpenAI ChatGPT Apps SDK) for Copy-Only Deterministic OOXML Sanitization, Document Redline, Track-Changes & Review-Comment Auditing, Safe LLM Document Ingestion & Unified Pre-Flight Firewall, Layer-Aware OOXML & PDF Prompt-Injection Firewalling, Layer-Aware OOXML & PDF PII/Secret Scanning, local PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security auditing, Progressive OOXML Context (L0-L2), L3 Semantic Diffing, OOXML Quality & Excel Formula-Graph Verification, OOXML Lineage & Impact Tracing, Cross-Document Numeric & Chart Reconciliation, invisible Unicode scanning, and 17 open voice-agent benchmarks + 25 PDF/OOXML fidelity fixtures.",
   "author": {
     "name": "Sophon LLC",
     "url": "https://sophoninc.com/"
@@ -68,6 +68,10 @@
     {
       "name": "audit_document_revisions_and_comments",
       "description": "Deterministic offline redline, track-changes & threaded review-comment audit engine (SOPHON-REDLINE-001..006) for .docx, .xlsx, .pptx, and .pdf files: audits Word tracked changes (<w:ins>/<w:del>/moves/formatting), DOCX/XLSX/PPTX threaded comments, Excel revision logs, and PDF review /Annots + %%EOF saves; flags commercial value/duration shifts (SOPHON-REDLINE-003), EN/ZH legal obligation polarity flips (SOPHON-REDLINE-004), and PII/prompt-injection hits (SOPHON-REDLINE-006) with Zero-Echo & Zero-Reinjection defanged output (static technical hygiene check only; manual review required)."
+    },
+    {
+      "name": "sanitize_ooxml_for_sharing",
+      "description": "Pure in-memory, fail-closed, deterministic OOXML (.docx/.xlsx/.pptx) safe sanitizer & outbound remediator (never writes to disk): resolves Word tracked changes (accept_all/reject_all/keep), strips <w:vanish>, comments, Excel hidden/veryHidden sheets (remapping definedNames/activeTab, dropping stale calcChain, setting fullCalcOnLoad=\"1\"), PPTX hidden slides & speaker notes, VBA/ActiveX macros, DDE/web formulas, external beacons, PII metadata, embeddings, and invisible Unicode/entity stealth; prunes orphaned OPC .rels/[Content_Types].xml and returns closed-loop before_vs_after verification proof."
     },
     {
       "name": "scan_invisible_unicode",

@@ -10,13 +10,18 @@ import { scanDocumentPiiBuffer } from '../../../src/doc-pii.mjs';
 import { scanDocumentPromptInjectionBuffer } from '../../../src/doc-injection.mjs';
 import { prepareDocumentForLlmBuffer, VALID_POLICIES } from '../../../src/doc-prepare.mjs';
 import { auditDocumentRevisionsBuffer, VALID_REDLINE_POLICIES } from '../../../src/doc-redline.mjs';
+import {
+  sanitizeOoxmlBuffer,
+  VALID_SANITIZE_PRESETS,
+  VALID_REDLINE_MODES,
+} from '../../../src/ooxml-sanitize.mjs';
 import { scanUnicodeText } from '../../../src/unicode-scan.mjs';
 import { INSPECTOR_APP_HTML, INSPECTOR_APP_MIME, INSPECTOR_APP_URI } from '../../../src/ui/inspector-app-html.mjs';
 import { BENCHMARKS, FIXTURES } from './catalog-data.mjs';
 
 export const SERVER_INFO = {
   name: 'sophon-mcp',
-  version: '1.13.0',
+  version: '1.14.0',
 };
 
 function buildUiToolMeta(invoking, invoked, extra = {}) {
@@ -85,7 +90,8 @@ Run these stateless, zero-persistence checks before sharing Office/PDF documents
 9. **Layer-Aware Prompt-Injection & Concealment Firewall (\`.docx\`/\`.xlsx\`/\`.pptx\`/\`.pdf\`)**: Call \`scan_document_prompt_injection\` with \`document_base64\` to detect multilingual instruction overrides, agent tool/exfiltration hijacks, PDF \`3 Tr\` invisible text, white-on-white / \`<=2pt\` micro-font, off-slide PPTX text, Unicode Tag / Bidi / zero-width stealth, chat-template spoofing, and ATS/LLM-judge bias manipulation with zero-reinjection defanged output.
 10. **Safe LLM Document Ingestion & Unified Pre-Flight Gate (\`.docx\`/\`.xlsx\`/\`.pptx\`/\`.pdf\`)**: Call \`prepare_document_for_llm\` with \`document_base64\` (and \`policy\`: \`rag_ingest\`, \`strict_zero_trust\`, or \`external_share_gate\`) to strip hidden/concealed layers (including PDF text hidden under dark-box fake redactions), neutralize visible prompt injections, inline-mask PII/secrets with Zero-Echo placeholders, and output token-budgeted anchor-cited \`safe_markdown\`.
 11. **Contract & Document Redline, Track-Changes & Review-Comment Audit (\`.docx\`/\`.xlsx\`/\`.pptx\`/\`.pdf\`)**: Call \`audit_document_revisions_and_comments\` with \`document_base64\` (and \`policy\`: \`review_audit\` or \`signoff_gate\`) to audit Word tracked changes, threaded comments, Excel revision logs, PowerPoint comments, and PDF review \`/Annots\` — flagging commercial value/duration shifts (\`SOPHON-REDLINE-003\`) and EN/ZH legal obligation polarity flips (\`SOPHON-REDLINE-004\`) with Zero-Echo + Zero-Reinjection guarantees.
-12. **Text / prompts**: Call \`scan_invisible_unicode\` with \`text\` (optional \`include_cleaned: true\`).
+12. **Copy-Only Deterministic OOXML Sanitizer (\`.docx\`/\`.xlsx\`/\`.pptx\`/\`.docm\`/\`.xlsm\`/\`.pptm\`)**: Call \`sanitize_ooxml_for_sharing\` with \`ooxml_base64\` (pure in-memory transform, zero persistence; pass \`include_base64: true\` to get clean bytes) to deterministically resolve tracked revisions, purge hidden/vanished layers, comments, \`veryHidden\` sheets, hidden slides, speaker notes, macros, DDE/web formulas, beacons, metadata, and invisible Unicode/entity stealth with closed-loop \`before_vs_after\` verification.
+13. **Text / prompts**: Call \`scan_invisible_unicode\` with \`text\` (optional \`include_cleaned: true\`).
 
 Docs: https://cueoffice.ai/docs/mcp · Zero-upload Tools: https://cueoffice.ai/tools/ooxml-security-checker
 `;
@@ -444,6 +450,42 @@ export const TOOLS = [
     },
   },
   {
+    name: 'sanitize_ooxml_for_sharing',
+    title: 'Sanitize OOXML (.docx/.xlsx/.pptx) Copy Safely (Stateless)',
+    description:
+      'Stateless in-memory, fail-closed, deterministic OOXML (.docx/.xlsx/.pptx/.docm/.xlsm/.pptm) safe sanitizer & outbound remediator (zero persistence, max 5 MiB): resolves Word tracked changes (accept_all/reject_all/keep), strips <w:vanish>, comments, Excel hidden/veryHidden sheets (remapping definedNames/activeTab, dropping stale calcChain, setting fullCalcOnLoad="1"), PPTX hidden slides & speaker notes, VBA/ActiveX macros, DDE/web formulas, external beacons, PII metadata, embeddings, and invisible Unicode/entity stealth; prunes orphaned OPC .rels/[Content_Types].xml and returns closed-loop before_vs_after verification proof (plus optional sanitized_base64 when include_base64=true).',
+    annotations: {
+      title: 'Sanitize OOXML (.docx/.xlsx/.pptx) Copy Safely (Stateless)',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    _meta: buildUiToolMeta('Sanitizing OOXML copy in memory & verifying clean...', 'OOXML sanitization & verification complete'),
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ooxml_base64: { type: 'string', description: 'Base64-encoded .docx, .xlsx, .pptx, .docm, .xlsm, or .pptm bytes (max 5 MiB).' },
+        preset: { type: 'string', enum: ['external_share', 'rag_clean', 'strict_clean'] },
+        redline_mode: { type: 'string', enum: ['accept_all', 'reject_all', 'keep'] },
+        dry_run: { type: 'boolean' },
+        include_base64: { type: 'boolean' },
+        if_match_sha256: { type: 'string' },
+        strip_comments: { type: 'boolean' },
+        strip_hidden_layers: { type: 'boolean' },
+        strip_speaker_notes: { type: 'boolean' },
+        strip_metadata: { type: 'boolean' },
+        strip_active_content: { type: 'boolean' },
+        strip_embeddings: { type: 'boolean' },
+        strip_invisible_unicode: { type: 'boolean' },
+        strip_external_hyperlinks: { type: 'boolean' },
+        repair_stale_formula_cache: { type: 'boolean' },
+      },
+      required: ['ooxml_base64'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'scan_invisible_unicode',
     title: 'Scan Invisible Unicode & Prompt Injections (Stateless)',
     description:
@@ -612,6 +654,16 @@ export const PROMPTS = [
     ],
   },
   {
+    name: 'sanitize-office-document-for-sharing',
+    title: 'Sanitize Office Document Copy Safely Before External Sharing',
+    description: 'Run deterministic, non-destructive OOXML sanitization in memory on a .docx, .xlsx, or .pptx file to purge tracked deletions, vanished text, comments, veryHidden sheets, hidden slides, speaker notes, macros, DDE/web formulas, beacons, metadata, and Unicode stealth, with closed-loop before_vs_after verification.',
+    arguments: [
+      { name: 'file_path', description: 'Document name (.docx, .xlsx, .pptx, .docm, .xlsm, or .pptm).', required: true },
+      { name: 'preset', description: 'Sanitization preset: external_share (default), rag_clean, or strict_clean.', required: false },
+      { name: 'redline_mode', description: 'Word tracked-change mode: accept_all (default), reject_all, or keep.', required: false },
+    ],
+  },
+  {
     name: 'compare-voice-agent-benchmarks',
     title: 'Compare Open Voice-Agent Benchmarks',
     description: 'Query and compare the 17 source-audited public voice-agent benchmarks.',
@@ -692,8 +744,8 @@ function renderStatusHtml(origin) {
     <h2 style="margin-top:0">Streamable HTTP Endpoint</h2>
     <p>Connect directly from <strong>Claude</strong>, <strong>ChatGPT</strong>, <strong>Google Antigravity</strong>, or any MCP <code>2025-06-18</code> client. All ${TOOLS.length} tools are strictly read-only, stateless, and discard bytes immediately after in-memory inspection (<code>persistence: "none"</code>).</p>
     <pre><code>Endpoint:     ${escapeHtml(endpoint)}
-Core Profile: ${escapeHtml(endpoint)}?toolset=core (7 flagship tools, ~55% fewer schema tokens)
-Security Set: ${escapeHtml(endpoint)}?toolset=security (6 security/compliance gate tools)
+Core Profile: ${escapeHtml(endpoint)}?toolset=core (${TOOLSET_SUMMARY.core} flagship tools, ~50% fewer schema tokens)
+Security Set: ${escapeHtml(endpoint)}?toolset=security (${TOOLSET_SUMMARY.security} security/compliance/remediation tools)
 Server Card:  ${escapeHtml(origin)}/.well-known/mcp/server-card.json
 Health JSON:  ${escapeHtml(origin)}/health
 MCP App UI:   ${escapeHtml(INSPECTOR_APP_URI)} (${escapeHtml(INSPECTOR_APP_MIME)})</code></pre>
@@ -820,6 +872,7 @@ const TOOLSET_NAMES = Object.freeze({
     'reconcile_ooxml_numbers',
     'prepare_document_for_llm',
     'audit_document_revisions_and_comments',
+    'sanitize_ooxml_for_sharing',
     'open_cue_office_inspector',
   ]),
   security: new Set([
@@ -829,6 +882,7 @@ const TOOLSET_NAMES = Object.freeze({
     'scan_document_prompt_injection',
     'prepare_document_for_llm',
     'audit_document_revisions_and_comments',
+    'sanitize_ooxml_for_sharing',
   ]),
 });
 
@@ -1404,6 +1458,98 @@ function handleToolCall(name, args = {}) {
     }
   }
 
+  if (name === 'sanitize_ooxml_for_sharing') {
+    const allowedKeys = new Set([
+      'ooxml_base64',
+      'file_path',
+      'preset',
+      'redline_mode',
+      'dry_run',
+      'include_base64',
+      'if_match_sha256',
+      'strip_comments',
+      'strip_hidden_layers',
+      'strip_speaker_notes',
+      'strip_metadata',
+      'strip_active_content',
+      'strip_embeddings',
+      'strip_invisible_unicode',
+      'strip_external_hyperlinks',
+      'repair_stale_formula_cache',
+    ]);
+    for (const k of Object.keys(args || {})) {
+      if (!allowedKeys.has(k)) {
+        return errTool(`Unknown parameter "${k}" for sanitize_ooxml_for_sharing.`);
+      }
+    }
+    if (args.file_path !== undefined && args.file_path !== null && args.file_path !== '') {
+      return errTool('file_path is disabled over remote HTTP transport for security; pass ooxml_base64 instead.');
+    }
+    if (!args.ooxml_base64 || typeof args.ooxml_base64 !== 'string') {
+      return errTool('Provide ooxml_base64 (base64-encoded .docx, .xlsx, .pptx, .docm, .xlsm, or .pptm bytes, max 5 MiB).');
+    }
+    const presetRes = readOptString(args, 'preset');
+    if (!presetRes.ok) return errTool(presetRes.error);
+    if (presetRes.value && !VALID_SANITIZE_PRESETS.includes(presetRes.value)) {
+      return errTool(`Parameter "preset" must be one of: ${VALID_SANITIZE_PRESETS.join(', ')}.`);
+    }
+    const redlineRes = readOptString(args, 'redline_mode');
+    if (!redlineRes.ok) return errTool(redlineRes.error);
+    if (redlineRes.value && !VALID_REDLINE_MODES.includes(redlineRes.value)) {
+      return errTool(`Parameter "redline_mode" must be one of: ${VALID_REDLINE_MODES.join(', ')}.`);
+    }
+    const dryRunRes = readOptBool(args, 'dry_run');
+    if (!dryRunRes.ok) return errTool(dryRunRes.error);
+    const incB64Res = readOptBool(args, 'include_base64');
+    if (!incB64Res.ok) return errTool(incB64Res.error);
+    const ifMatchRes = readOptString(args, 'if_match_sha256');
+    if (!ifMatchRes.ok) return errTool(ifMatchRes.error);
+
+    const optFlags = {};
+    for (const flagName of [
+      'strip_comments',
+      'strip_hidden_layers',
+      'strip_speaker_notes',
+      'strip_metadata',
+      'strip_active_content',
+      'strip_embeddings',
+      'strip_invisible_unicode',
+      'strip_external_hyperlinks',
+      'repair_stale_formula_cache',
+    ]) {
+      const r = readOptBool(args, flagName);
+      if (!r.ok) return errTool(r.error);
+      if (r.value !== undefined) optFlags[flagName] = r.value;
+    }
+
+    try {
+      const dec = decodeBase64Bounded(args.ooxml_base64, MAX_EDGE_DECODED_BYTES, 'OOXML sanitization');
+      if (dec.error) return errTool(dec.error);
+      const dryRun = Boolean(dryRunRes.value);
+      const includeB64 = Boolean(incB64Res.value);
+      const res = sanitizeOoxmlBuffer(dec.buffer, {
+        preset: presetRes.value || 'external_share',
+        redline_mode: redlineRes.value || 'accept_all',
+        dry_run: dryRun,
+        if_match_sha256: ifMatchRes.value || undefined,
+        verify_after: true,
+        ...optFlags,
+      });
+      if (!res.ok) {
+        return errTool(`[${res.error_code || 'FAIL_CLOSED'}] ${res.error || 'Unable to sanitize OOXML document.'}`);
+      }
+      const { sanitized_buffer: sanitizedBuf, ...payload } = res;
+      const emitB64 = Boolean(includeB64 && !dryRun && sanitizedBuf);
+      payload.sanitized_base64_included = emitB64;
+      if (emitB64) {
+        payload.sanitized_base64 = sanitizedBuf.toString('base64');
+      }
+      return okTool(payload);
+    } catch (err) {
+      return errTool(String(err && err.message ? err.message : err));
+    }
+  }
+
   if (name === 'scan_invisible_unicode') {
     if (args.file_path !== undefined && args.file_path !== null && args.file_path !== '') {
       return errTool('file_path is disabled over remote HTTP transport for security; pass text instead.');
@@ -1712,6 +1858,33 @@ function handlePromptGet(name, args = {}) {
       },
     };
   }
+  if (name === 'sanitize-office-document-for-sharing') {
+    const fpRes = readOptString(args, 'file_path');
+    if (!fpRes.ok) return { error: fpRes.error };
+    const cleanPath = sanitizePromptArg(fpRes.value);
+    if (!cleanPath) return { error: 'Missing required prompt argument: file_path' };
+    const presetRes = readOptString(args, 'preset');
+    if (!presetRes.ok) return { error: presetRes.error };
+    const preset = presetRes.value && VALID_SANITIZE_PRESETS.includes(presetRes.value) ? presetRes.value : 'external_share';
+    const redlineRes = readOptString(args, 'redline_mode');
+    if (!redlineRes.ok) return { error: redlineRes.error };
+    const redlineMode = redlineRes.value && VALID_REDLINE_MODES.includes(redlineRes.value) ? redlineRes.value : 'accept_all';
+    const quotedPath = JSON.stringify(cleanPath);
+    return {
+      result: {
+        description: `Stateless copy-only deterministic OOXML sanitization (${preset}, ${redlineMode}) for ${cleanPath}`,
+        messages: [
+          {
+            role: 'user',
+            content: {
+              type: 'text',
+              text: `Call \`sanitize_ooxml_for_sharing\` on base64 bytes of ${quotedPath} with preset=${JSON.stringify(preset)} and redline_mode=${JSON.stringify(redlineMode)} (pass dry_run=true to preview or include_base64=true for clean bytes), and report before_vs_after risk delta, verified_clean, operations_applied, parts_removed, and warnings.`,
+            },
+          },
+        ],
+      },
+    };
+  }
   if (name === 'compare-voice-agent-benchmarks') {
     const fRes = readOptString(args, 'focus');
     if (!fRes.ok) return { error: fRes.error };
@@ -1886,6 +2059,7 @@ const HEAVY_DOC_TOOLS = new Set([
   'scan_document_prompt_injection',
   'prepare_document_for_llm',
   'audit_document_revisions_and_comments',
+  'sanitize_ooxml_for_sharing',
 ]);
 
 export function handleJsonRpcPayload(payload, context = {}) {
@@ -2084,7 +2258,7 @@ export default {
           title: 'Sophon MCP',
           version: SERVER_INFO.version,
           description:
-            'Read-only, zero-persistence MIT MCP server for Document Redline, Track-Changes & Review-Comment Auditing (audit_document_revisions_and_comments, SOPHON-REDLINE-001..006), Safe LLM Document Ingestion & Unified Pre-Flight Gate (prepare_document_for_llm), Layer-Aware OOXML & PDF Prompt-Injection Firewalling (SOPHON-INJ-001..006, Zero-Reinjection Defanged), Layer-Aware OOXML & PDF PII/Secret Scanning (SOPHON-PII-001..008, Zero-Echo Masked), PDF redaction & metadata auditing (with ISO 32000-1 /ToUnicode CMap decoding), OOXML (.docx/.xlsx/.pptx) security auditing, L0-L2 progressive context, L3 semantic diffing, deterministic OOXML quality & formula-graph verification, OOXML lineage & impact tracing, cross-document OOXML numeric & chart reconciliation, invisible Unicode scanning, OOXML fidelity fixtures, and 17 source-audited voice-agent benchmarks.',
+            'Read-only, zero-persistence MIT MCP server for Copy-Only Deterministic OOXML Sanitization (sanitize_ooxml_for_sharing), Document Redline, Track-Changes & Review-Comment Auditing (audit_document_revisions_and_comments, SOPHON-REDLINE-001..006), Safe LLM Document Ingestion & Unified Pre-Flight Gate (prepare_document_for_llm), Layer-Aware OOXML & PDF Prompt-Injection Firewalling (SOPHON-INJ-001..006, Zero-Reinjection Defanged), Layer-Aware OOXML & PDF PII/Secret Scanning (SOPHON-PII-001..008, Zero-Echo Masked), PDF redaction & metadata auditing (with ISO 32000-1 /ToUnicode CMap decoding), OOXML (.docx/.xlsx/.pptx) security auditing, L0-L2 progressive context, L3 semantic diffing, deterministic OOXML quality & formula-graph verification, OOXML lineage & impact tracing, cross-document OOXML numeric & chart reconciliation, invisible Unicode scanning, OOXML fidelity fixtures, and 17 source-audited voice-agent benchmarks.',
           documentationUrl: 'https://cueoffice.ai/docs/mcp',
         },
         transport: {
