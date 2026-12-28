@@ -1061,6 +1061,8 @@ test('Release integrity gate (Wave 27.1): all manifests, lockfile bins, Python v
 
   const v = pkg.version;
   const securityMd = fs.readFileSync(path.join(root, 'SECURITY.md'), 'utf8');
+  const sarifUiSrc = fs.readFileSync(path.join(root, 'src/ui/sarif-export.mjs'), 'utf8');
+  assert.ok(sarifUiSrc.includes(`SARIF_UI_VERSION = '${v}'`), 'src/ui/sarif-export.mjs SARIF_UI_VERSION must match package.json');
   assert.equal(handleJsonRpc({ jsonrpc: '2.0', id: 999, method: 'initialize', params: {} }).result.serverInfo.version, v, 'SERVER_INFO.version must match package.json');
   assert.ok(securityMd.includes(`\`v${v}\``), 'SECURITY.md must carry current version');
   assert.equal(lock.version, v, 'package-lock.json root version must match package.json');

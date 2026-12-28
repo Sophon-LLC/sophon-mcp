@@ -4,6 +4,14 @@ import {
   applyHostFonts,
   applyHostStyleVariables,
 } from './sep1865-client.mjs';
+import {
+  SARIF_UI_MODE_SET,
+  buildUiSarifReport,
+  fallbackFileForFormat,
+  getSarifSuffixForMode,
+  isSarifPayloadTruncated,
+  sarifDownloadFilename,
+} from './sarif-export.mjs';
 
 const APP_VERSION = '1.14.3';
 const MAX_SINGLE_FILE_BYTES = 5 * 1024 * 1024;
@@ -33,6 +41,7 @@ let redlineCopied = false;
 let sanitizePreset = 'external_share';
 let sanitizeRedlineMode = 'accept_all';
 let sanitizeDownloaded = false;
+let sarifStatusNote = '';
 let statusError = '';
 let unicodeDraft = '';
 let busy = false;
@@ -620,6 +629,7 @@ async function invokeServerTool(name, args, label, sourceTag = 'demo') {
     } else {
       const parsed = parsePayload(res);
       if (parsed) {
+        sarifStatusNote = '';
         lastPayload = parsed;
         lastInputArgs = args;
         activeSource = sourceTag;
@@ -874,6 +884,7 @@ function buildHeader(title, subtitle, badgeText, badgeTone) {
     homeBtn.type = 'button';
     homeBtn.addEventListener('click', () => {
       statusError = '';
+      sarifStatusNote = '';
       lastPayload = { view: 'cue_office_inspector_home', version: APP_VERSION };
       render();
     });
@@ -1201,7 +1212,7 @@ function renderWelcome(payload) {
       btn: 'Run Reconcile Demo',
       run: () => {
         reconcileFilter = 'all';
-        return invokeServerTool('reconcile_ooxml_numbers', buildDemoReconcilePairBase64(), 'Reconciling Excel model against PowerPoint deck & chart...', 'reconcile');
+        return invokeServerTool('reconcile_ooxml_numbers', buildDemoReconcilePairBase64(), 'Reconciling Excel model against PowerPoint deck & chart...', 'demo');
       },
     },
     {
@@ -3058,6 +3069,170 @@ function renderSanitize(payload) {
   return wrap;
 }
 
+function resolveSarifContext(uiMode, payload) {
+  const args = activeSource === 'host' && lastInputArgs && typeof lastInputArgs === 'object' ? lastInputArgs : {};
+  const rep = payload && typeof payload === 'object' ? payload : {};
+  if (uiMode === 'diff') {
+    const beforeLocal = activeSource === 'diff' && diffBeforeFile && diffBeforeFile.name;
+    const afterLocal = activeSource === 'diff' && diffAfterFile && diffAfterFile.name;
+    return {
+      beforeFileName: beforeLocal || args.before_file_path || rep.before_file || fallbackFileForFormat(rep.format, 'before.xlsx', 'before'),
+      afterFileName: afterLocal || args.after_file_path || rep.after_file || fallbackFileForFormat(rep.format, 'after.xlsx', 'after'),
+      version: APP_VERSION,
+    };
+  }
+  if (uiMode === 'reconcile') {
+    const srcLocal = activeSource === 'reconcile' && reconcileSourceFile && reconcileSourceFile.name;
+    const tgtLocal = activeSource === 'reconcile' && reconcileTargetFile && reconcileTargetFile.name;
+    return {
+      sourceFileName: srcLocal || args.source_file_path || rep.source_file || fallbackFileForFormat(rep.source_format, 'source.xlsx', 'source'),
+      targetFileName: tgtLocal || args.target_file_path || rep.target_file || fallbackFileForFormat(rep.target_format, 'target.pptx', 'target'),
+      version: APP_VERSION,
+    };
+  }
+  const baseFb = uiMode === 'pdf_audit' ? 'document.pdf' : uiMode === 'quality' ? 'document.xlsx' : uiMode === 'redline' ? 'contract.docx' : 'document.docx';
+  const fallback = fallbackFileForFormat(rep.format, baseFb, uiMode === 'redline' ? 'contract' : 'document');
+  const uploadLocal = activeSource === 'upload' && loadedFile && loadedFile.name;
+  return {
+    fileName: uploadLocal || args.file_path || rep.file || fallback,
+    version: APP_VERSION,
+  };
+}
+
+function getDownloadSandboxMode() {
+  if (typeof window === 'undefined') return 'blocked';
+  try {
+    const fe = window.frameElement;
+    if (fe && fe.sandbox && fe.sandbox.length > 0 && !fe.sandbox.contains('allow-downloads')) {
+      return 'blocked';
+    }
+    if (window.self !== window.top && !fe) return 'cross-origin';
+    return 'direct';
+  } catch (_err) {
+    return 'cross-origin';
+  }
+}
+
+function buildSarifExportBar(uiMode, payload) {
+  if (!SARIF_UI_MODE_SET.has(uiMode) || !payload) return null;
+  const ctx = resolveSarifContext(uiMode, payload);
+  let sarifObj;
+  try {
+    sarifObj = buildUiSarifReport(uiMode, payload, ctx);
+  } catch (_err) {
+    return null;
+  }
+  const run = sarifObj && sarifObj.runs && sarifObj.runs[0];
+  const alertCount = run && Array.isArray(run.results) ? run.results.length : 0;
+  const driverName = (run && run.tool && run.tool.driver && run.tool.driver.name) || 'sophon';
+  const truncated = isSarifPayloadTruncated(uiMode, payload);
+  const suffix = getSarifSuffixForMode(uiMode);
+  const nameHint = ctx.afterFileName || ctx.targetFileName || ctx.fileName || 'document';
+  const filename = sarifDownloadFilename(nameHint, suffix);
+
+  const sec = el('div', 'section');
+  sec.dataset.sarifExportBar = uiMode;
+  const bar = el('div', 'chip-bar');
+  const pillLabel = `OASIS SARIF 2.1.0 · ${driverName} · ${alertCount} alert${alertCount === 1 ? '' : 's'}${truncated ? ' (partial)' : ''}`;
+  bar.appendChild(pill(pillLabel, alertCount > 0 || truncated ? 'warn' : 'ok'));
+
+  const statusBanner = el('div', 'banner banner-warn', sarifStatusNote || '');
+  statusBanner.style.display = sarifStatusNote ? '' : 'none';
+  const setStatusNote = (msg) => {
+    sarifStatusNote = msg || '';
+    statusBanner.textContent = sarifStatusNote;
+    statusBanner.style.display = sarifStatusNote ? '' : 'none';
+  };
+
+  const tryClipboard = (text) => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      return navigator.clipboard.writeText(text).then(() => true).catch(() => false);
+    }
+    return Promise.resolve(false);
+  };
+
+  const dlBtn = el('button', 'chip', 'Download SARIF 2.1.0');
+  dlBtn.type = 'button';
+  dlBtn.dataset.sarifDownload = '1';
+  dlBtn.addEventListener('click', () => {
+    const jsonText = JSON.stringify(sarifObj, null, 2) + '\n';
+    const sbMode = getDownloadSandboxMode();
+    if (sbMode === 'blocked') {
+      tryClipboard(jsonText).then((ok) => {
+        if (ok) {
+          setStatusNote('');
+          dlBtn.textContent = 'Copied SARIF (Sandbox)!';
+          setTimeout(() => { dlBtn.textContent = 'Download SARIF 2.1.0'; }, 2000);
+        } else {
+          setStatusNote('Host sandbox blocks downloads & clipboard; run CLI --sarif instead.');
+        }
+      });
+      return;
+    }
+    try {
+      if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        const blob = new Blob([jsonText], { type: 'application/sarif+json;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_e) {} }, 1000);
+        if (sbMode === 'cross-origin') {
+          tryClipboard(jsonText).then((copied) => {
+            setStatusNote(copied ? '' : 'Download requested; if host iframe blocks downloads, click Copy SARIF 2.1.0 or run CLI --sarif.');
+            dlBtn.textContent = copied ? 'Exported + Copied SARIF!' : 'Download Requested';
+            setTimeout(() => { dlBtn.textContent = 'Download SARIF 2.1.0'; }, 2000);
+          });
+        } else {
+          setStatusNote('');
+          dlBtn.textContent = 'Downloaded .sarif!';
+          setTimeout(() => { dlBtn.textContent = 'Download SARIF 2.1.0'; }, 1800);
+        }
+        return;
+      }
+      throw new Error('Blob unavailable');
+    } catch (_err) {
+      tryClipboard(jsonText).then((ok) => {
+        if (ok) {
+          setStatusNote('');
+          dlBtn.textContent = 'Copied SARIF (Sandbox)!';
+          setTimeout(() => { dlBtn.textContent = 'Download SARIF 2.1.0'; }, 2000);
+        } else {
+          setStatusNote('Host sandbox blocked download/clipboard; run CLI --sarif instead.');
+        }
+      });
+    }
+  });
+  bar.appendChild(dlBtn);
+
+  const copyBtn = el('button', 'chip', 'Copy SARIF 2.1.0');
+  copyBtn.type = 'button';
+  copyBtn.dataset.sarifCopy = '1';
+  copyBtn.addEventListener('click', () => {
+    const jsonText = JSON.stringify(sarifObj, null, 2) + '\n';
+    tryClipboard(jsonText).then((ok) => {
+      if (ok) {
+        setStatusNote('');
+        copyBtn.textContent = 'Copied SARIF 2.1.0!';
+        setTimeout(() => { copyBtn.textContent = 'Copy SARIF 2.1.0'; }, 1800);
+      } else {
+        copyBtn.textContent = 'Clipboard Blocked';
+        setTimeout(() => { copyBtn.textContent = 'Copy SARIF 2.1.0'; }, 1800);
+      }
+    });
+  });
+  bar.appendChild(copyBtn);
+  sec.appendChild(bar);
+  if (truncated) {
+    sec.appendChild(el('div', 'banner banner-warn', 'Partial view (truncated by token budget) — run CLI --sarif for full exhaustive SARIF export.'));
+  }
+  sec.appendChild(statusBanner);
+  return sec;
+}
+
 function render() {
   clear(root);
   if (busy) {
@@ -3068,29 +3243,42 @@ function render() {
     return;
   }
   const mode = detectMode(lastPayload);
-  if (mode === 'welcome') root.appendChild(renderWelcome(lastPayload));
-  else if (mode === 'sanitize') root.appendChild(renderSanitize(lastPayload));
-  else if (mode === 'redline') root.appendChild(renderRedline(lastPayload));
-  else if (mode === 'prepare') root.appendChild(renderPrepare(lastPayload));
-  else if (mode === 'injection') root.appendChild(renderInjectionScan(lastPayload));
-  else if (mode === 'pii') root.appendChild(renderPiiScan(lastPayload));
-  else if (mode === 'reconcile') root.appendChild(renderReconcile(lastPayload));
-  else if (mode === 'quality') root.appendChild(renderQuality(lastPayload));
-  else if (mode === 'trace') root.appendChild(renderTrace(lastPayload));
-  else if (mode === 'diff') root.appendChild(renderDiff(lastPayload));
-  else if (mode === 'context') root.appendChild(renderContext(lastPayload));
-  else if (mode === 'ooxml_audit') root.appendChild(renderAudit(lastPayload, false));
-  else if (mode === 'pdf_audit') root.appendChild(renderAudit(lastPayload, true));
-  else if (mode === 'unicode') root.appendChild(renderUnicode(lastPayload));
+  let view = null;
+  if (mode === 'welcome') view = renderWelcome(lastPayload);
+  else if (mode === 'sanitize') view = renderSanitize(lastPayload);
+  else if (mode === 'redline') view = renderRedline(lastPayload);
+  else if (mode === 'prepare') view = renderPrepare(lastPayload);
+  else if (mode === 'injection') view = renderInjectionScan(lastPayload);
+  else if (mode === 'pii') view = renderPiiScan(lastPayload);
+  else if (mode === 'reconcile') view = renderReconcile(lastPayload);
+  else if (mode === 'quality') view = renderQuality(lastPayload);
+  else if (mode === 'trace') view = renderTrace(lastPayload);
+  else if (mode === 'diff') view = renderDiff(lastPayload);
+  else if (mode === 'context') view = renderContext(lastPayload);
+  else if (mode === 'ooxml_audit') view = renderAudit(lastPayload, false);
+  else if (mode === 'pdf_audit') view = renderAudit(lastPayload, true);
+  else if (mode === 'unicode') view = renderUnicode(lastPayload);
   else if (lastPayload) {
     const wrap = el('div', 'stack');
     wrap.appendChild(buildHeader('Cue Office Inspector', 'Tool Output', 'DATA', 'info'));
     wrap.appendChild(el('pre', 'json-box', JSON.stringify(lastPayload, null, 2)));
     wrap.appendChild(buildFooter());
-    root.appendChild(wrap);
+    view = wrap;
   } else {
-    root.appendChild(renderWelcome({ version: APP_VERSION }));
+    view = renderWelcome({ version: APP_VERSION });
   }
+  if (view && SARIF_UI_MODE_SET.has(mode)) {
+    const sarifBar = buildSarifExportBar(mode, lastPayload);
+    if (sarifBar) {
+      const lastChild = view.lastElementChild;
+      if (lastChild && lastChild.tagName === 'FOOTER') {
+        view.insertBefore(sarifBar, lastChild);
+      } else {
+        view.appendChild(sarifBar);
+      }
+    }
+  }
+  root.appendChild(view);
 }
 
 function applyHost(ctx) {
@@ -3104,6 +3292,7 @@ app.ontoolinput = (params) => {
   lastInputArgs = (params && params.arguments) || null;
   activeSource = 'host';
   statusError = '';
+  sarifStatusNote = '';
   busy = true;
   busyLabel = 'Inspecting document locally...';
   render();
@@ -3127,6 +3316,7 @@ app.ontoolresult = (result) => {
     redlineCopied = false;
     prepareCopied = false;
     sanitizeDownloaded = false;
+    sarifStatusNote = '';
     lastPayload = parsed;
   }
   render();
@@ -3134,6 +3324,7 @@ app.ontoolresult = (result) => {
 
 app.ontoolcancelled = () => {
   busy = false;
+  sarifStatusNote = '';
   render();
 };
 
@@ -3146,6 +3337,8 @@ function hydrateFromOpenAiGlobals(globals) {
   if (globals.theme) applyDocumentTheme(globals.theme);
   if (globals.toolInput && typeof globals.toolInput === 'object') {
     lastInputArgs = globals.toolInput;
+  } else if (globals.toolOutput) {
+    lastInputArgs = null;
   }
   if (globals.toolOutput) {
     activeSource = 'host';
@@ -3162,6 +3355,7 @@ function hydrateFromOpenAiGlobals(globals) {
         redlineCopied = false;
         prepareCopied = false;
         sanitizeDownloaded = false;
+        sarifStatusNote = '';
         lastPayload = parsed;
       }
     }

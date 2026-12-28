@@ -76,6 +76,10 @@ try {
   if (!js.includes(PKG_JSON.version)) {
     throw new Error(`UI bundle static check FAILED: expected APP_VERSION ${PKG_JSON.version} in bundle.`);
   }
+  const sarifSrc = fs.readFileSync(path.join(ROOT, 'src/ui/sarif-export.mjs'), 'utf8');
+  if (!sarifSrc.includes(`SARIF_UI_VERSION = '${PKG_JSON.version}'`)) {
+    throw new Error(`UI bundle static check FAILED: SARIF_UI_VERSION in src/ui/sarif-export.mjs must equal ${PKG_JSON.version}.`);
+  }
   new vm.Script(js, { filename: 'inspector-app.bundle.js' });
 
   const fullHtml = `${htmlPrefix}${js}${htmlSuffix}`;
