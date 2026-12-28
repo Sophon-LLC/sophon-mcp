@@ -83,8 +83,10 @@ node src/index.mjs --http --port 3333 [--toolset full|core|security]
 
 ## Related Open-Source Resources & Interactive Tools
 
+- **Security Architecture & Real-World Benchmark Evidence**: https://cueoffice.ai/docs/security (Markdown: https://cueoffice.ai/docs/security.md)
+- **15-Locale Zero-Upload Browser Tools Hub**: https://cueoffice.ai/tools ([PDF Redaction Checker](https://cueoffice.ai/tools/pdf-redaction-checker) · [OOXML Security Checker](https://cueoffice.ai/tools/ooxml-security-checker))
 - **Multi-Harness MIT Agent Skills & Plugin Marketplace (16 Skills)**: https://github.com/Sophon-LLC/agent-plugins (`claude plugin marketplace add Sophon-LLC/agent-plugins` · Claude Code, Codex, Cursor, Antigravity, Gemini CLI, Windsurf, Copilot, OpenCode, OpenClaw)
-- **Cue Office Agent & Developer Docs (CLI / MCP / Skills)**: https://cueoffice.ai/docs ([MCP](https://cueoffice.ai/docs/mcp) · [CLI](https://cueoffice.ai/docs/cli) · [Skills](https://cueoffice.ai/docs/skills))
+- **Cue Office Agent & Developer Docs (CLI / MCP / Skills / Security)**: https://cueoffice.ai/docs ([MCP](https://cueoffice.ai/docs/mcp) · [CLI](https://cueoffice.ai/docs/cli) · [Skills](https://cueoffice.ai/docs/skills) · [Security](https://cueoffice.ai/docs/security))
 - **Official Documentation (Read the Docs)**: https://sophon-mcp.readthedocs.io/en/latest/ · **Official MCP Registry**: https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Sophon-LLC%2Fsophon-mcp/versions/latest
 - **Zero-Upload Browser PDF Redaction Checker (Live, 15 locales)**: https://cueoffice.ai/tools/pdf-redaction-checker ([GitHub Pages Mirror](https://sophon-llc.github.io/office-pdf-local-fidelity-benchmark/) · [Hugging Face Space](https://huggingface.co/spaces/Sophon-LLC/pdf-redaction-leak-checker) · [Read the Docs](https://office-pdf-local-fidelity-benchmark.readthedocs.io/en/latest/))
 - **Zero-Upload Browser OOXML Security Checker (Live, 15 locales)**: https://cueoffice.ai/tools/ooxml-security-checker ([GitHub Pages Mirror](https://sophon-llc.github.io/office-pdf-local-fidelity-benchmark/ooxml-checker.html))

@@ -35,11 +35,11 @@ Call `sanitize_ooxml_for_sharing` (pure read-only in-memory copy transform; neve
 ### Via Zero-Install CLI (Node.js or Python stdlib)
 ```bash
 # Preview exact sanitization delta without writing a file
-npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.14.2 sophon-ooxml-sanitize \
+npx --yes --package=https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.14.2.tar.gz sophon-ooxml-sanitize \
   ./leaky-contract.docx --dry-run
 
 # Write sanitized copy to a new file (with ETag lock & fail-on-remaining gate)
-npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.14.2 sophon-ooxml-sanitize \
+npx --yes --package=https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.14.2.tar.gz sophon-ooxml-sanitize \
   ./leaky-contract.docx --out ./contract.sanitized.docx --preset external_share --fail-on-remaining
 
 # Pure Python 3.9+ stdlib CLI

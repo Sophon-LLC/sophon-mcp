@@ -37,13 +37,13 @@ Always read Office documents progressively instead of writing ad-hoc unzip/regex
 2. **Via CLI (Node.js >=20, zero dependencies)**:
    ```bash
    # L0 Manifest + security preflight
-   npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.14.2 sophon-ooxml-context report.xlsx --level L0
+   npx --yes --package=https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.14.2.tar.gz sophon-ooxml-context report.xlsx --level L0
 
    # L1 Schema & outline
-   npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.14.2 sophon-ooxml-context report.xlsx --level L1 --max-tokens 1200
+   npx --yes --package=https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.14.2.tar.gz sophon-ooxml-context report.xlsx --level L1 --max-tokens 1200
 
    # L2 Targeted slice
-   npx --yes --package=github:Sophon-LLC/sophon-mcp#v1.14.2 sophon-ooxml-context report.xlsx --level L2 --anchor "sheet:Summary!A1:F25" --max-tokens 1500
+   npx --yes --package=https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.14.2.tar.gz sophon-ooxml-context report.xlsx --level L2 --anchor "sheet:Summary!A1:F25" --max-tokens 1500
    ```
 3. **Via Python 3.9+ stdlib**:
    ```bash

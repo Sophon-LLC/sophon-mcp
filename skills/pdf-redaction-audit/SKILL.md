@@ -29,9 +29,9 @@ Use this skill whenever the user asks to verify whether a redacted PDF is safe t
 ## References
 
 - MCP Server & CLI (MIT): https://github.com/Sophon-LLC/sophon-mcp (Official MCP Registry: `io.github.Sophon-LLC/sophon-mcp`)
-- Multi-Harness MIT Agent Skills & Plugin Marketplace (10 Skills): https://github.com/Sophon-LLC/agent-plugins
-- Cue Office Agent & Developer Docs: https://cueoffice.ai/docs
-- Interactive Zero-Upload Browser Checker (Live, 15 locales): https://cueoffice.ai/tools/pdf-redaction-checker (25-Fixture Benchmark Mirror: https://sophon-llc.github.io/office-pdf-local-fidelity-benchmark/)
+- Multi-Harness MIT Agent Skills & Plugin Marketplace (16 Skills): https://github.com/Sophon-LLC/agent-plugins
+- Cue Office Agent & Developer Docs: https://cueoffice.ai/docs (Security Architecture: https://cueoffice.ai/docs/security)
+- Interactive Zero-Upload Browser Tools Hub (Live, 15 locales): https://cueoffice.ai/tools (PDF Checker: https://cueoffice.ai/tools/pdf-redaction-checker · 25-Fixture Benchmark Mirror: https://sophon-llc.github.io/office-pdf-local-fidelity-benchmark/)
 - Documentation: https://sophon-mcp.readthedocs.io/en/latest/
 
 Independence Notice: Published by Sophon LLC (Sheridan, WY) under the MIT License; not affiliated with or endorsed by Anthropic, OpenAI, Cursor, GitHub, Google, or any other third-party vendor.
