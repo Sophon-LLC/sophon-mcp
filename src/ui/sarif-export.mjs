@@ -222,9 +222,11 @@ function redactSingleTarget(raw) {
   const s = stripSarifInvisible(raw, 512);
   if (!s) return '[redacted]';
   if (s.startsWith('\\\\') || s.startsWith('//')) return 'UNC://[redacted]';
-  const norm = /^(?:(?:https?|wss?|ftp|file):[\\/]+|[A-Za-z][A-Za-z0-9+.-]{1,24}:[\\/]{2,})/i.test(s)
-    ? s.replace(/\\/g, '/').replace(/^([A-Za-z][A-Za-z0-9+.-]{1,24}):\/+/, '$1://')
-    : s;
+  const norm = /^(?:https?|wss?|ftp|file):/i.test(s)
+    ? s.replace(/\\/g, '/').replace(/^([A-Za-z][A-Za-z0-9+.-]{1,24}):\/*/, '$1://')
+    : /^[A-Za-z][A-Za-z0-9+.-]{1,24}:[\\/]{2,}/i.test(s)
+      ? s.replace(/\\/g, '/').replace(/^([A-Za-z][A-Za-z0-9+.-]{1,24}):\/+/, '$1://')
+      : s;
   if (/^file:/i.test(norm)) return 'file://[redacted]';
   if (/^data:/i.test(norm)) return 'data:[redacted]';
   try {
@@ -235,36 +237,130 @@ function redactSingleTarget(raw) {
   return '[redacted-target]';
 }
 
+const scrubFrag = (v) =>
+  stripSarifInvisible(v, 240).replace(/</g, '(').replace(/>/g, ')').replace(/SOPHON_UNTRUSTED_DOCUMENT/gi, '_FENCE_');
+
 export function redactBeaconUri(raw) {
   const s = stripSarifInvisible(raw, 512);
   const idx = s.indexOf(' -> ');
-  if (idx !== -1) return `${defangSarifText(s.slice(0, idx), 120)} -> ${redactSingleTarget(s.slice(idx + 4))}`;
+  if (idx !== -1) return `${scrubFrag(defangSarifText(s.slice(0, idx), 120))} -> ${scrubFrag(redactSingleTarget(s.slice(idx + 4)))}`;
   const m = /^([A-Za-z0-9_.-]{1,64}):\s+(.+)$/.exec(s);
   if (m && !/^(?:https?|ftp|file|data|smb|dav|webdav|mailto|tel)$/i.test(m[1])) {
-    return `${m[1]}: ${redactSingleTarget(m[2])}`;
+    return `${scrubFrag(m[1])}: ${scrubFrag(redactSingleTarget(m[2]))}`;
   }
-  return redactSingleTarget(s);
+  return scrubFrag(redactSingleTarget(s));
 }
 
+const STOP_RE = /[\s"'<>|]/g;
+function splitBalancedEnd(s, start, stop) {
+  let b = 0, p = 0, c = 0;
+  for (let i = start; i < stop; i++) {
+    const ch = s[i];
+    if (ch === '[') b++;
+    else if (ch === ']') { if (!b) return i; b--; }
+    else if (ch === '(') p++;
+    else if (ch === ')') { if (!p) return i; p--; }
+    else if (ch === '{') c++;
+    else if (ch === '}') { if (!c) return i; c--; }
+  }
+  return stop;
+}
+
+function replaceBalanced(s, prefixRe, fn) {
+  prefixRe.lastIndex = 0;
+  let out = '', cur = 0, runEnd = -1, runLastAt = -1, m;
+  while ((m = prefixRe.exec(s)) !== null) {
+    if (m.index >= runEnd) {
+      STOP_RE.lastIndex = m.index;
+      const sm = STOP_RE.exec(s);
+      runEnd = sm ? sm.index : s.length;
+      runLastAt = s.lastIndexOf('@', runEnd - 1);
+    }
+    const afterIdx = m.index + m[0].length;
+    const rep = fn(s, m, afterIdx, runEnd, runLastAt);
+    if (rep !== null) {
+      out += s.slice(cur, m.index) + rep[0];
+      cur = prefixRe.lastIndex = rep[1];
+    } else {
+      prefixRe.lastIndex = afterIdx;
+    }
+  }
+  return cur ? out + s.slice(cur) : s;
+}
+
+const ZERO_SLASH_PREFIX_RE =
+  /^(?:(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}(?:[:/?#\\,;)\]}]|$|\.(?:[,;)\]}]|$))|(?:\d{1,3}\.){3}\d{1,3}(?:[:/?#\\,;)\]}]|$|\.(?:[,;)\]}]|$))|localhost(?:[:/?#\\,;)\]}]|$|\.(?:[,;)\]}]|$))|\[[0-9A-Fa-f:.]{2,45}(?:%[A-Za-z0-9_.-]{1,16})?\])/i;
+const INNER_SCHEME_RE = /^(?:(?:https?|wss?|ftp|file):|[A-Za-z][A-Za-z0-9+.-]{1,24}:[\\/]{2,})/i;
+
 export function defangSarifText(value, maxCp = 0) {
-  let s = stripSarifInvisible(value, 0)
-    .replace(/\s+/g, ' ')
-    .replace(
-      /(?<![A-Za-z0-9])(?:(https?|wss?|ftp|file):[\\/]+|([A-Za-z][A-Za-z0-9+.-]{1,24}):[\\/]{2,})[^\s"'<>|)}\]]+/gi,
-      (u, sp, gen) => {
-        const sch = sp || gen;
-        const red = redactSingleTarget(u);
-        const def = defangSchemeName(sch);
-        if (/^file:\/\//i.test(red)) return `fxle://${red.slice(7)}`;
-        const re = new RegExp(`^${sch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:(\\/\\/)?`, 'i');
-        return re.test(red) ? red.replace(re, (_, sl) => `${def}:${sl || ''}`) : red;
+  let s = stripSarifInvisible(value, 0).replace(/\s+/g, ' ');
+  let noAtUntil = -1;
+  s = replaceBalanced(
+    s,
+    /(?<![A-Za-z0-9])(?:(https?|wss?|ftp|file):[\\/]+|(file):(?=[A-Za-z]:[\\/])|(https?|wss?|ftp):|([A-Za-z][A-Za-z0-9+.-]{1,24}):[\\/]{2,})/gi,
+    (str, m, afterIdx, runEnd, runLastAt) => {
+      const sch = m[1] || m[2] || m[3] || m[4];
+      if (m[3]) {
+        const peek = str.slice(afterIdx, Math.min(runEnd, afterIdx + 260));
+        if (INNER_SCHEME_RE.test(peek)) return null;
+        if ((runLastAt < afterIdx || m.index < noAtUntil) && !ZERO_SLASH_PREFIX_RE.test(peek)) return null;
       }
-    )
-    .replace(/(?<![A-Za-z0-9:/\\])\/\/[^\s"'<>|)}\]]+/g, '[redacted-url]')
-    .replace(/(?<![A-Za-z0-9])(javascript|vbscript|data|blob):[^\s"'<>|)}\]]*/gi, (_, sch) => `[defanged-uri:${sch.toLowerCase()}]`)
-    .replace(/(?<![A-Za-z0-9:/\\])\\\\(?:[^\s\\/"'<>|)}\]]*@[^\s"'<>|)}\]]+|[^\s\\/"'<>|)}\]]+\\[^\s"'<>|)}\]]*)/g, 'UNC://[redacted]')
-    .replace(/(?<![A-Za-z0-9])[A-Za-z]:[\\/](?![\\/])(?:[^\\/\s"'<>|)}\]]+[\\/])+([^\\/\s"'<>|)}\]]+)/g, '[local-path]/$1')
-    .replace(/(?<![A-Za-z0-9._-])\/(?:Users|home|root|private\/var|var\/folders|etc)\/[^\s"'<>|)}\]]+/gi, (m) => `[local-path]/${(m.split('/').filter(Boolean).pop() || 'redacted').slice(0, 64)}`)
+      const end = splitBalancedEnd(str, m.index, runEnd);
+      if (end <= afterIdx) return null;
+      const core = str.slice(m.index, end);
+      if (m[3]) {
+        const rest = core.slice(sch.length + 1);
+        const atIdx = rest.indexOf('@');
+        const hasAt = atIdx >= 0 && rest.length > 1;
+        if (atIdx < 0 && end > noAtUntil) noAtUntil = end;
+        if (INNER_SCHEME_RE.test(rest) || (!hasAt && !ZERO_SLASH_PREFIX_RE.test(rest))) return null;
+      }
+      const red = redactSingleTarget(core);
+      const def = defangSchemeName(sch);
+      if (/^file:\/\//i.test(red)) return [`fxle://${red.slice(7)}`, end];
+      const re = new RegExp(`^${sch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:(\\/\\/)?`, 'i');
+      return [re.test(red) ? red.replace(re, (_, sl) => `${def}:${sl || ''}`) : red, end];
+    }
+  );
+  s = replaceBalanced(s, /(?<![A-Za-z0-9:/\\])\/\//g, (str, m, afterIdx, runEnd) => {
+    const end = splitBalancedEnd(str, m.index, runEnd);
+    return end > afterIdx ? ['[redacted-url]', end] : null;
+  });
+  s = replaceBalanced(s, /(?<![A-Za-z0-9])(javascript|vbscript|data|blob)\s*:/gi, (str, m, _a, runEnd) => {
+    const end = splitBalancedEnd(str, m.index, runEnd);
+    return [`[defanged-uri:${m[1].toLowerCase()}]`, end];
+  });
+  s = replaceBalanced(s, /(?<![A-Za-z0-9:/\\])\\\\/g, (str, m, afterIdx, runEnd) => {
+    let b = 0, p = 0, c = 0, ok = false, atPos = -1, end = runEnd;
+    for (let i = afterIdx; i < runEnd; i++) {
+      const ch = str[i];
+      if (ch === '[') b++;
+      else if (ch === ']') { if (!b) { end = i; break; } b--; }
+      else if (ch === '(') p++;
+      else if (ch === ')') { if (!p) { end = i; break; } p--; }
+      else if (ch === '{') c++;
+      else if (ch === '}') { if (!c) { end = i; break; } c--; }
+      if (!ok) {
+        if (ch === '/') return null;
+        if (ch === '\\') { if (i === afterIdx) return null; ok = true; }
+        else if (ch === '@' && i > afterIdx) { ok = true; atPos = i; }
+      }
+    }
+    return ok && (atPos < 0 || atPos + 1 < end) ? ['UNC://[redacted]', end] : null;
+  });
+  s = replaceBalanced(s, /(?<![A-Za-z0-9])[A-Za-z]:[\\/](?![\\/])/g, (str, m, afterIdx, runEnd) => {
+    const end = splitBalancedEnd(str, m.index, runEnd);
+    if (end <= afterIdx) return null;
+    const segs = str.slice(m.index, end).split(/[\\/]+/).filter(Boolean);
+    return segs.length >= 3 ? [`[local-path]/${segs[segs.length - 1]}`, end] : null;
+  });
+  s = replaceBalanced(s, /(?<![A-Za-z0-9._-])\/(?:Users|home|root|private\/var|var\/folders|etc)\//gi, (str, m, afterIdx, runEnd) => {
+    const end = splitBalancedEnd(str, m.index, runEnd);
+    if (end <= afterIdx) return null;
+    const base = str.slice(m.index, end).split('/').filter(Boolean).pop() || 'redacted';
+    return [`[local-path]/${base.slice(0, 64)}`, end];
+  });
+  s = s
     .replace(/!\[/g, '[img:')
     .replace(/<\|/g, '(|')
     .replace(/\|>/g, '|)')
@@ -312,17 +408,33 @@ export function sarifDownloadFilename(baseName, suffix = 'audit') {
 
 export function isSarifPayloadTruncated(uiMode, payload) {
   const rep = payload && typeof payload === 'object' ? payload : {};
-  if ((rep.budget && rep.budget.truncated) || (rep.summary && rep.summary.truncated)) return true;
+  if (
+    (rep.budget && rep.budget.truncated) ||
+    (rep.summary && rep.summary.truncated) ||
+    (rep.inspection_coverage && rep.inspection_coverage.truncated) ||
+    (rep.preview_budget && rep.preview_budget.truncated)
+  ) return true;
   const s = rep.summary || {};
   if (uiMode === 'quality') {
-    const tot = Number(s.total_issues != null ? s.total_issues : Number(s.errors || 0) + Number(s.warnings || 0) + Number(s.notes || 0));
+    const tot = Number(
+      s.total_issues != null ? s.total_issues : s.total_checks != null ? s.total_checks
+        : Number(s.errors || s.error_count || 0) + Number(s.warnings || s.warning_count || 0) + Number(s.notes || s.info_count || 0)
+    );
     return tot > (Array.isArray(rep.checks) ? rep.checks.length : 0);
   }
   if (uiMode === 'reconcile') {
-    return Number(s.mismatches || 0) + Number(s.ungrounded || 0) + Number(s.stale_source_errors || 0) > (Array.isArray(rep.reconciliations) ? rep.reconciliations.length : 0);
+    const tot = Number(
+      s.total_reconciliations != null ? s.total_reconciliations
+        : Number(s.mismatches || s.mismatch_count || 0) + Number(s.ungrounded || s.ungrounded_count || 0) + Number(s.stale_source_errors || s.stale_source_error_count || 0)
+    );
+    return tot > (Array.isArray(rep.reconciliations) ? rep.reconciliations.length : 0);
   }
   if (uiMode === 'pii' || uiMode === 'injection' || uiMode === 'redline') {
-    return Number(s.total_findings || 0) > (Array.isArray(rep.findings) ? rep.findings.length : 0);
+    let byRule = 0;
+    if (s.findings_by_rule && typeof s.findings_by_rule === 'object') {
+      for (const v of Object.values(s.findings_by_rule)) byRule += Number(v || 0);
+    }
+    return Number(s.total_findings != null ? s.total_findings : byRule) > (Array.isArray(rep.findings) ? rep.findings.length : 0);
   }
   return false;
 }

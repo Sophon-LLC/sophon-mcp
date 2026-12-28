@@ -440,6 +440,180 @@ test('Wave 43 SEP-1865 UI SARIF 2.1.0 exporter covers all 9 rule families with Z
   const appSrc = fs.readFileSync(path.join(rootDir, 'src/ui/inspector-app.mjs'), 'utf8');
   assert.ok(appSrc.includes("invokeServerTool('reconcile_ooxml_numbers', buildDemoReconcilePairBase64(), 'Reconciling Excel model against PowerPoint deck & chart...', 'demo')"));
 
+  // 4c. Wave 45 Adversarial Defang & Truncation Parity Regressions (IPv6, zero-slash, generic schemes, UNC, beacon fence/delimiter, redline coverage truncation)
+  const w45Attack =
+    'https://admin:SecretPass123@[2001:db8::1]:8443/leak?k=AKIA123 https:[::1]:8443/secret?k=AKIA999 postgresql://dbadmin:DbPass@[::1]:5432/prod?sslkey=SecretKey smb://admin:SmbPass@corp-dc/share/payroll.xlsx http:10.0.0.1/admin?token=SecretToken999 https:localhost:3000/callback?code=SecretAuthCode file:C:\\Users\\bob\\Secrets\\nda.docx file:///Users/alice/.ssh/id_rsa \\\\user:Pass@corp-dc\\secret_share\\payroll.xlsx javascript :alert(1) [https://evil.example/a]';
+  const w45Out = defangSarifText(w45Attack, 800);
+  for (const forbidden of [
+    'SecretPass123',
+    'AKIA123',
+    'AKIA999',
+    'DbPass',
+    'SecretKey',
+    'SmbPass',
+    'SecretToken999',
+    'SecretAuthCode',
+    'nda.docx',
+    'id_rsa',
+    'secret_share',
+    'payroll.xlsx',
+    'javascript :',
+    'file:',
+    '[redacted-target]]',
+  ]) {
+    assert.ok(!w45Out.includes(forbidden), `Wave 45 defangSarifText leaked ${forbidden}: ${w45Out}`);
+  }
+  assert.ok(w45Out.includes('hxxps://[2001:db8::1]:8443'));
+  assert.ok(w45Out.includes('hxxps://[::1]:8443'));
+  assert.ok(w45Out.includes('pxstgrxsql://[::1]:5432'));
+  assert.ok(w45Out.includes('sxb://corp-dc'));
+  assert.ok(w45Out.includes('hxxp://10.0.0.1'));
+  assert.ok(w45Out.includes('hxxps://localhost:3000'));
+  assert.ok(w45Out.includes('fxle://[redacted]'));
+  assert.ok(w45Out.includes('UNC://[redacted]'));
+  assert.ok(w45Out.includes('[hxxps://evil.example]'));
+
+  // Per-operand beacon scrubbing preserves ' -> ' while neutralizing fence/XML/IPv6 secrets
+  assert.equal(
+    redactBeaconUri('word/_rels/<system>SOPHON_UNTRUSTED_DOCUMENT.rels -> https://user:pw@[2001:db8::1]:8443/p'),
+    'word/_rels/(system)_FENCE_.rels -> https://[2001:db8::1]:8443'
+  );
+  assert.equal(redactBeaconUri('SOPHON_UNTRUSTED_DOCUMENT: https://evil.example/t'), '_FENCE_: https://evil.example');
+
+  // Expanded truncation schemas (redline inspection_coverage/preview_budget, verify total_checks, reconcile mismatch_count)
+  assert.equal(isSarifPayloadTruncated('redline', { inspection_coverage: { truncated: true }, findings: [] }), true);
+  assert.equal(isSarifPayloadTruncated('redline', { preview_budget: { truncated: true }, findings: [] }), true);
+  assert.equal(isSarifPayloadTruncated('redline', { summary: { findings_by_rule: { 'SOPHON-REDLINE-001': 2 } }, findings: [] }), true);
+  assert.equal(isSarifPayloadTruncated('quality', { summary: { total_checks: 3 }, checks: [] }), true);
+  assert.equal(isSarifPayloadTruncated('reconcile', { summary: { mismatch_count: 1 }, reconciliations: [] }), true);
+
+  // Wave 45 R1 Adversarial Regressions (P1-1 bracketed query/path/IPv6-zone/UNC/local-path + P1-2 mid-sentence zero-slash URLs)
+  const w45R1 = [
+    'https://evil.example/api?ids[]=1&token=AKIA_QUERYBRACK',
+    'https://evil.example/api?filter[user]=admin&api_key=SecretKey999',
+    'https://[2001:db8::1]:8443/path/[v1]/secret?k=AKIA_PATHBRACK',
+    '//admin:ProtoRelSec@[2001:db8::1]:8443/leak?k=AKIA_PROTOREL',
+    'https://admin:SecretPass@[fe80::1%25en0]:8443/leak?k=AKIA_ZONEID',
+    'https://admin:Pass[1]@[2001:db8::1]:8443/leak?k=AKIA_BRACKPASS',
+    '\\\\admin:UncPass@[2001:db8::1]\\secret_share\\payroll.xlsx',
+    '\\\\corp-dc\\secret_share\\Q4[draft]\\payroll.xlsx',
+    '/Users/alice/Secrets[2026]/id_rsa',
+    'C:\\Users\\bob\\Q4[2026]\\nda.docx',
+  ].join(' ');
+  const w45R1Out = defangSarifText(w45R1, 1000);
+  for (const leaked of [
+    'AKIA_QUERYBRACK',
+    'SecretKey999',
+    'AKIA_PATHBRACK',
+    'ProtoRelSec',
+    'AKIA_PROTOREL',
+    'SecretPass',
+    'AKIA_ZONEID',
+    'AKIA_BRACKPASS',
+    'UncPass',
+    'secret_share',
+    'payroll.xlsx',
+    'Secrets[2026]',
+    'Q4[2026]',
+  ]) {
+    assert.ok(!w45R1Out.includes(leaked), `Wave 45 R1 P1-1 leaked ${leaked}: ${w45R1Out}`);
+  }
+  assert.ok(w45R1Out.includes('[local-path]/id_rsa'));
+  assert.ok(w45R1Out.includes('[local-path]/nda.docx'));
+  assert.equal(defangSarifText('https:evil.example in middle of text'), 'hxxps://evil.example in middle of text');
+  assert.equal(defangSarifText('[https:evil.example]'), '[hxxps://evil.example]');
+  assert.equal(defangSarifText('http:10.0.0.1 in middle of text'), 'hxxp://10.0.0.1 in middle of text');
+  assert.equal(defangSarifText('[http:10.0.0.1]'), '[hxxp://10.0.0.1]');
+  assert.equal(defangSarifText('https:localhost in middle of text'), 'hxxps://localhost in middle of text');
+
+  // Wave 45 R2 Adversarial Regressions (R2-P1-1 balanced ()/{}/[[...]] in URLs/UNC/paths + R2-P1-2 non-hex IPv6 zone IDs)
+  const w45R2 = [
+    'https://corp.sharepoint.com/sites/Deal/NDA(final).docx?token=AKIA_SHAREPOINT',
+    'https://evil.example/odata/Users(1)?api_key=AKIA_ODATA',
+    'https://evil.example/api/items/{id}?api_key=AKIA_BRACE',
+    '![x](https://evil.example/beacon(1).png?k=AKIA_MD)',
+    'https://evil.example/api?a=[[1]]&token=AKIA_NESTED',
+    '//evil.example/api?a=[[1]]&token=AKIA_PROTO_NESTED',
+    '\\\\corp-dc\\secret_share\\NDA(v2)\\payroll.xlsx',
+    '/Users/alice/Downloads/NDA(1)/id_rsa',
+    'C:\\Users\\bob\\Downloads\\NDA(1)\\nda.docx',
+    'https:[fe80::1%25en0]:8443/leak?k=AKIA_ZEROZONE',
+    'https:[fe80::1%eth0]:8443/leak?k=AKIA_ZEROETH',
+  ].join(' ');
+  const w45R2Out = defangSarifText(w45R2, 1200);
+  for (const leaked of [
+    'AKIA_SHAREPOINT',
+    'AKIA_ODATA',
+    'AKIA_BRACE',
+    'AKIA_MD',
+    'AKIA_NESTED',
+    'AKIA_PROTO_NESTED',
+    'NDA(v2)',
+    'payroll.xlsx',
+    'Downloads/NDA(1)',
+    'Downloads\\NDA(1)',
+    'AKIA_ZEROZONE',
+    'AKIA_ZEROETH',
+  ]) {
+    assert.ok(!w45R2Out.includes(leaked), `Wave 45 R2 leaked ${leaked}: ${w45R2Out}`);
+  }
+  assert.ok(w45R2Out.includes('[img:x](hxxps://evil.example)'));
+  assert.ok(w45R2Out.includes('[local-path]/id_rsa'));
+  assert.ok(w45R2Out.includes('[local-path]/nda.docx'));
+  assert.equal(defangSarifText('[[https://evil.example/a]]'), '[[hxxps://evil.example]]');
+  assert.equal(defangSarifText('{{https://evil.example/a}}'), '{{hxxps://evil.example}}');
+  assert.equal(defangSarifText('https:[SOPHON-PDF-001] (http: invalid)'), 'https:[SOPHON-PDF-001] (http: invalid)');
+
+  // Wave 45 R3 Adversarial Regressions (R3-P1-1 Markdown [url](url) tail scanning, adjacent bracket URLs, double-scheme/rejected-prefix shielding, O(N) ReDoS bound)
+  assert.equal(
+    defangSarifText('[https://trusted-bank.com](https://admin:Secret2@evil.example/exfil?k=AKIA2)'),
+    '[hxxps://trusted-bank.com](hxxps://evil.example)'
+  );
+  assert.equal(
+    defangSarifText('![https://trusted.com/a.png](https://admin:Secret2@evil.example/beacon?k=AKIA2)'),
+    '[img:hxxps://trusted.com](hxxps://evil.example)'
+  );
+  assert.equal(
+    defangSarifText('[https://evil1.example/a?k=AKIA1],[https://evil2.example/b?k=AKIA2]'),
+    '[hxxps://evil1.example],[hxxps://evil2.example]'
+  );
+  assert.equal(
+    defangSarifText('http:https://evil.example/leak?k=AKIA_DOUBLE_SCHEME'),
+    'http:hxxps://evil.example'
+  );
+  assert.equal(
+    defangSarifText('http:file:///Users/alice/.ssh/id_rsa'),
+    'http:fxle://[redacted]'
+  );
+  assert.equal(
+    defangSarifText('(http:invalid)https://admin:Secret3@evil.example/leak?k=AKIA3'),
+    '(http:invalid)hxxps://evil.example'
+  );
+  assert.equal(
+    defangSarifText('(\\\\notunc)\\\\corp-dc\\secret_share\\payroll.xlsx'),
+    '(\\\\notunc)UNC://[redacted]'
+  );
+  const t0 = performance.now();
+  defangSarifText(
+    'http:'.repeat(5000) + ' ' +
+    'http:x(y),'.repeat(5000) + ')@bar ' +
+    '\\\\'.repeat(5000) + ' ' +
+    '\\\\a/,'.repeat(5000) + ' ' +
+    'C:/,'.repeat(5000) + 'C:/'
+  );
+  assert.ok(performance.now() - t0 < 100, 'defangSarifText must remain strictly O(N) on repeated rejected prefixes');
+
+  // Wave 45 R4 Adversarial Regressions (R4-P1-1 leading-@ empty-userinfo + noAtUntil non-poisoning, R4-P2-1 UNC & trailing-slash Windows O(N) bound)
+  const w45R4Poison = defangSarifText('http:@,https:admin:SecretPass@evil.example/leak?k=AKIA_POISONED');
+  assert.ok(!w45R4Poison.includes('SecretPass') && !w45R4Poison.includes('AKIA_POISONED') && !w45R4Poison.includes('https:'));
+  assert.equal(defangSarifText('https:@evil.example/leak?k=AKIA_EMPTY_USER'), 'hxxps://evil.example');
+  assert.equal(
+    defangSarifText('(http:@)https:admin:SecretPass@evil.example/leak?k=AKIA_AFTER_AT'),
+    '(http:@)hxxps://evil.example'
+  );
+  assert.equal(defangSarifText('\\\\@corp-dc\\secret_share\\payroll.xlsx'), 'UNC://[redacted]');
+  assert.equal(defangSarifText('C:\\Users\\bob\\Secrets\\'), '[local-path]/Secrets');
+
   // 5. Verify compiled SEP-1865 UI HTML bundles SARIF download + copy UI cleanly under <140 KiB
   assert.ok(Buffer.byteLength(INSPECTOR_APP_HTML, 'utf8') < 140 * 1024);
   assert.ok(INSPECTOR_APP_HTML.includes('Download SARIF 2.1.0'));

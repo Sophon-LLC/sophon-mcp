@@ -111,14 +111,14 @@ Lists and filters the 25 deterministic MIT/CC0 benchmark fixtures covering PDF r
 
 ## 17. `open_cue_office_inspector`
 
-Zero-argument interactive entrypoint opening the self-contained, zero-egress **Cue Office Inspector** workbench (`ui://cue-office/inspector.html`, MIME `text/html;profile=mcp-app`, `114 KB` zero-dependency bundle) in Google Antigravity (`aux_pane` + `global`), Claude, and ChatGPT. Supports **11 one-click live demos** (Copy-Only OOXML Safe Sanitizer with 1-click clean Blob download, Contract Redline & Comment Audit, Safe LLM Document Prep & Gate, Excel circular cycle & R1C1 plug, Excel EBITDA lineage & TaxRate trace, L3 formula override diff, Cross-Doc Numeric/Chart Reconcile, Layer-Aware PII & Secret Leak Audit, Prompt-Injection & Steganographic Concealment Firewall, fake black-box PDF redaction, Trojan Source Unicode scan), interactive click-to-trace lineage navigation, local `.docx`/`.xlsx`/`.pptx`/`.pdf` dropzone + dual-file L3 diff & reconcile pickers, L0-L2 anchor drill-down, and live Unicode text scanning via `callServerTool()`.
+Zero-argument interactive entrypoint opening the self-contained, zero-egress **Cue Office Inspector** workbench (`ui://cue-office/inspector.html`, MIME `text/html;profile=mcp-app`, `<140 KiB` zero-dependency bundle with client-side 9/9 OASIS SARIF 2.1.0 export) in Google Antigravity (`aux_pane` + `global`), Claude, and ChatGPT. Supports **11 one-click live demos** (Copy-Only OOXML Safe Sanitizer with 1-click clean Blob download, Contract Redline & Comment Audit, Safe LLM Document Prep & Gate, Excel circular cycle & R1C1 plug, Excel EBITDA lineage & TaxRate trace, L3 formula override diff, Cross-Doc Numeric/Chart Reconcile, Layer-Aware PII & Secret Leak Audit, Prompt-Injection & Steganographic Concealment Firewall, fake black-box PDF redaction, Trojan Source Unicode scan), interactive click-to-trace lineage navigation, local `.docx`/`.xlsx`/`.pptx`/`.pdf` dropzone + dual-file L3 diff & reconcile pickers, L0-L2 anchor drill-down, and live Unicode text scanning via `callServerTool()`.
 
 ## MCP Resources (`resources/list`, `resources/read`)
 
 - `sophon://catalog/voice-agent-benchmarks` (`application/json`) — Full 17-benchmark voice-agent dataset.
 - `sophon://catalog/pdf-ooxml-fixtures` (`application/json`) — Full 25-fixture PDF & OOXML catalog.
 - `sophon://guides/outbound-document-audit` (`text/markdown`) — Concise agent playbook for pre-share / pre-RAG auditing & verification.
-- `ui://cue-office/inspector.html` (`text/html;profile=mcp-app`) — Self-contained `114 KB` zero-dependency interactive SEP-1865 + OpenAI Apps SDK HTML workbench (`0` external network requests, `0` `.innerHTML`, `0` `eval`/`new Function`, explicit empty zero-egress CSP).
+- `ui://cue-office/inspector.html` (`text/html;profile=mcp-app`) — Self-contained `<140 KiB` zero-dependency interactive SEP-1865 + OpenAI Apps SDK HTML workbench with client-side 9/9 OASIS SARIF 2.1.0 export (`0` external network requests, `0` `.innerHTML`, `0` `eval`/`new Function`, explicit empty zero-egress CSP).
 
 ## MCP Prompts (`prompts/list`, `prompts/get` — 12 Prompts)
 

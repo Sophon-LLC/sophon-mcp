@@ -32,7 +32,7 @@
       "interface": {
         "displayName": "Sophon MCP",
         "shortDescription": "Offline read-only OOXML & PDF sanitizer, redline auditor, RAG prompt-injection firewall, PII scanner & formula-graph gate",
-        "longDescription": "Sophon MCP provides 17 zero-dependency read-only tools (MCP 2025-06-18 + SEP-1865 + OpenAI Apps SDK, 114 KB interactive Inspector UI, 12 Node+Python CLIs with 100% 9/9 OASIS SARIF 2.1.0 parity) for copy-only deterministic OOXML sanitization, contract redline & legal polarity-flip auditing, unified pre-RAG safe LLM document ingestion, layer-aware prompt-injection & PII/secret scanning, Excel formula-graph verification, cross-document numeric/chart reconciliation, L0-L3 progressive context & diff, ISO 32000-1 CMap PDF redaction auditing, and 17 open voice-agent benchmarks.",
+        "longDescription": "Sophon MCP provides 17 zero-dependency read-only tools (MCP 2025-06-18 + SEP-1865 + OpenAI Apps SDK, <140 KiB interactive Inspector UI with client-side 9/9 SARIF 2.1.0 export, 12 Node+Python CLIs with 100% 4-surface OASIS SARIF 2.1.0 parity) for copy-only deterministic OOXML sanitization, contract redline & legal polarity-flip auditing, unified pre-RAG safe LLM document ingestion, layer-aware prompt-injection & PII/secret scanning, Excel formula-graph verification, cross-document numeric/chart reconciliation, L0-L3 progressive context & diff, ISO 32000-1 CMap PDF redaction auditing, and 17 open voice-agent benchmarks.",
         "developerName": "Sophon LLC",
         "category": "Security",
         "capabilities": [
