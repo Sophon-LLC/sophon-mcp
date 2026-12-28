@@ -453,6 +453,83 @@ class TestSophonPdfAuditPython(unittest.TestCase):
         self.assertEqual(rep_pf["risk_level"], "low")
         self.assertGreaterEqual(rep_pf["signals"]["uninspected_streams"], 1)
 
+    def test_wave37_python_pdf_sarif_210_summary_and_node_parity(self):
+        import json as _json
+        import subprocess as _sp
+        import tempfile as _tf
+        from sophon_pdf_audit import cli as _cli
+
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        with _tf.TemporaryDirectory() as tmp:
+            td = pathlib.Path(tmp)
+            leaky = td / "leaky contract.pdf"
+            leaky.write_bytes(
+                b"%PDF-1.5\n"
+                b"1 0 obj << /Author (Internal Reviewer) >> endobj\n"
+                b"2 0 obj << /Length 96 >>\nstream\n"
+                b"BT /F1 12 Tf 100 700 Td (CANARY-SARIF-42) Tj ET\n"
+                b"0 0 0 rg 70 690 230 30 re f\n"
+                b"endstream\nendobj\n%%EOF\n%%EOF\n"
+            )
+            bad = td / "broken.pdf"
+            bad.write_bytes(b"NOT A PDF")
+            empty_dir = td / "empty"
+            empty_dir.mkdir()
+
+            py_sarif = td / "py.sarif"
+            py_summary = td / "summary.md"
+            rc = _cli.main([
+                "--canary", "CANARY-SARIF-42",
+                "--sarif", str(py_sarif),
+                "--summary-file", str(py_summary),
+                str(leaky),
+            ])
+            self.assertEqual(rc, 1)
+            sarif = _json.loads(py_sarif.read_text(encoding="utf-8"))
+            self.assertEqual(sarif["version"], "2.1.0")
+            self.assertEqual(sarif["$schema"], "https://json.schemastore.org/sarif-2.1.0.json")
+            driver = sarif["runs"][0]["tool"]["driver"]
+            self.assertEqual(driver["name"], "sophon-pdf-audit")
+            self.assertEqual([r["id"] for r in driver["rules"]], [f"SOPHON-PDF-00{i}" for i in range(1, 7)])
+            py_rule_ids = sorted(res["ruleId"] for res in sarif["runs"][0]["results"])
+            self.assertEqual(py_rule_ids, ["SOPHON-PDF-001", "SOPHON-PDF-002", "SOPHON-PDF-003", "SOPHON-PDF-004"])
+            self.assertIn("leaky%20contract.pdf", sarif["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"])
+            self.assertIn("### Sophon PDF Redaction & Metadata Audit", py_summary.read_text(encoding="utf-8"))
+
+            # Cross-engine parity with Node CLI on identical PDF bytes
+            node_sarif = td / "node.sarif"
+            nres = _sp.run(
+                ["node", str(repo_root / "bin" / "audit-pdfs.mjs"), "--canary", "CANARY-SARIF-42", "--sarif", str(node_sarif), str(leaky)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(nres.returncode, 1)
+            node_doc = _json.loads(node_sarif.read_text(encoding="utf-8"))
+            node_rule_ids = sorted(res["ruleId"] for res in node_doc["runs"][0]["results"])
+            self.assertEqual(py_rule_ids, node_rule_ids)
+
+            # Invalid PDF emits SOPHON-PDF-006 (error) and exits 2
+            bad_sarif = td / "bad.sarif"
+            self.assertEqual(_cli.main(["--sarif", str(bad_sarif), str(bad)]), 2)
+            bad_doc = _json.loads(bad_sarif.read_text(encoding="utf-8"))
+            self.assertEqual([(r["ruleId"], r["level"]) for r in bad_doc["runs"][0]["results"]], [("SOPHON-PDF-006", "error")])
+
+            # --allow-empty writes valid empty SARIF 2.1.0 and exits 0
+            empty_sarif = td / "empty.sarif"
+            self.assertEqual(_cli.main(["--allow-empty", "--sarif", str(empty_sarif), str(empty_dir)]), 0)
+            self.assertEqual(_json.loads(empty_sarif.read_text(encoding="utf-8"))["runs"][0]["results"], [])
+
+            # Fail closed on CR/LF, NUL bytes, empty paths, and abbreviated flags; accept case-insensitive --fail-on
+            self.assertEqual(_cli.main(["--sarif", "bad\npath.sarif", str(leaky)]), 2)
+            self.assertEqual(_cli.main(["--summary-file", "bad\rpath.md", str(leaky)]), 2)
+            self.assertEqual(_cli.main(["--sarif", "bad\x00path.sarif", str(leaky)]), 2)
+            self.assertEqual(_cli.main(["--summary-file", "bad\x00path.md", str(leaky)]), 2)
+            self.assertEqual(_cli.main(["bad\x00target.pdf"]), 2)
+            self.assertEqual(_cli.main(["--sarif", "", str(leaky)]), 2)
+            self.assertEqual(_cli.main(["--sar", str(py_sarif), str(leaky)]), 2)
+            self.assertEqual(_cli.main(["--fail-on", "HIGH", str(leaky)]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

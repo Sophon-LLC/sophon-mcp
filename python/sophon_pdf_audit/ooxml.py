@@ -1135,16 +1135,193 @@ def _walk_ooxml_dir_no_symlinks(dir_path: str, found: list[str]) -> None:
             found.append(entry.path)
 
 
+SARIF_RULES = [
+    {
+        "id": "SOPHON-OOXML-001",
+        "name": "ActiveContentOrDdeVector",
+        "shortDescription": {"text": "Active macros, ActiveX, DDE field codes, or external web formula detected"},
+        "defaultConfiguration": {"level": "error"},
+    },
+    {
+        "id": "SOPHON-OOXML-002",
+        "name": "ExternalRelationshipBeacon",
+        "shortDescription": {"text": "External relationship beacon, remote template, or UNC/file target detected"},
+        "defaultConfiguration": {"level": "error"},
+    },
+    {
+        "id": "SOPHON-OOXML-003",
+        "name": "ArchiveOrXmlSecurityAnomaly",
+        "shortDescription": {"text": "Zip-Slip path traversal, duplicate ZIP shadowing, or XML DTD/XXE declaration detected"},
+        "defaultConfiguration": {"level": "error"},
+    },
+    {
+        "id": "SOPHON-OOXML-004",
+        "name": "HiddenOrDeletedContentLeak",
+        "shortDescription": {
+            "text": "Canary string, unaccepted tracked deletions, vanished text, veryHidden sheet, or invisible Unicode injection detected"
+        },
+        "defaultConfiguration": {"level": "error"},
+    },
+    {
+        "id": "SOPHON-OOXML-005",
+        "name": "ReviewNotesOrHiddenStructures",
+        "shortDescription": {"text": "Comments, speaker notes, hidden sheets/slides, embedded objects, or tracked insertions retained"},
+        "defaultConfiguration": {"level": "warning"},
+    },
+    {
+        "id": "SOPHON-OOXML-006",
+        "name": "MetadataCustomXmlOrIntegrityIssue",
+        "shortDescription": {
+            "text": "Residual document properties, customXml, broken internal rels, Excel formula errors, or uninspected entries"
+        },
+        "defaultConfiguration": {"level": "note"},
+    },
+]
+
+
+def _display_rel_path(file_path: str) -> str:
+    try:
+        rel = os.path.relpath(os.path.abspath(file_path), os.getcwd())
+    except ValueError:
+        return os.path.basename(file_path)
+    if not rel or rel.startswith("..") or os.path.isabs(rel):
+        return os.path.basename(file_path)
+    return rel.replace(os.sep, "/")
+
+
+def _safe_sarif_uri(file_path: str) -> str:
+    return "/".join(urllib.parse.quote(seg, safe="") for seg in _display_rel_path(file_path).split("/"))
+
+
+def _escape_markdown_cell(raw: Any) -> str:
+    s = re.sub(r"\s+", " ", strip_invisible_for_display(raw)).strip()
+    return (
+        s.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("[", "\\[")
+        .replace("]", "\\]")
+        .replace("`", "\\`")
+        .replace("|", "\\|")
+    )
+
+
+def _escape_markdown_code(raw: Any) -> str:
+    return re.sub(r"[`|<>\[\]&]", "_", strip_invisible_for_display(raw))
+
+
+def build_sarif_log(results: list[dict[str, Any]]) -> dict[str, Any]:
+    sarif_results: list[dict[str, Any]] = []
+    for r in results:
+        uri = _safe_sarif_uri(str(r.get("file", "")))
+        sig = r.get("signals") or {}
+
+        def _emit(rule_id: str, level: str, text: str) -> None:
+            sarif_results.append(
+                {
+                    "ruleId": rule_id,
+                    "level": level,
+                    "message": {"text": strip_invisible_for_display(text)},
+                    "locations": [{"physicalLocation": {"artifactLocation": {"uri": uri}}}],
+                }
+            )
+
+        if sig.get("has_macros") or sig.get("has_activex") or sig.get("has_xlm_macros") or sig.get("has_dde_or_external_fields"):
+            _emit("SOPHON-OOXML-001", "error", f"Active macros, ActiveX, DDE field, or external web formula detected in {uri}.")
+        beacons = sig.get("external_beacon_targets") or []
+        if len(beacons) > 0:
+            _emit(
+                "SOPHON-OOXML-002",
+                "error",
+                f"External relationship beacon/remote-template target ({redact_beacon_target(str(beacons[0]))}) in {uri}.",
+            )
+        if sig.get("has_zip_slip") or (sig.get("duplicate_zip_entries_count") or 0) > 0 or sig.get("has_xml_dtd_or_xxe"):
+            _emit("SOPHON-OOXML-003", "error", f"Archive/XML security anomaly (Zip-Slip, duplicate ZIP entry, or DTD/XXE) in {uri}.")
+        u = sig.get("invisible_unicode_counts") or {}
+        if (
+            sig.get("canary_found_in_ooxml")
+            or (sig.get("tracked_deletions_count") or 0) > 0
+            or sig.get("has_hidden_text")
+            or (sig.get("very_hidden_sheets_count") or 0) > 0
+            or (u.get("unicode_tag") or 0) > 0
+            or (u.get("bidi_control") or 0) > 0
+        ):
+            _emit("SOPHON-OOXML-004", "error", f"High-risk hidden or deleted content leak / invisible Unicode injection detected in {uri}.")
+        if (
+            (sig.get("tracked_insertions_count") or 0) > 0
+            or (sig.get("comments_count") or 0) > 0
+            or (sig.get("hidden_sheets_count") or 0) > 0
+            or (sig.get("hidden_slides_count") or 0) > 0
+            or (sig.get("speaker_notes_slides_count") or 0) > 0
+            or len(sig.get("embedded_files") or []) > 0
+        ):
+            _emit(
+                "SOPHON-OOXML-005",
+                "warning",
+                f"Internal review notes, speaker notes, hidden sheets/slides, tracked insertions, or embedded files retained in {uri}.",
+            )
+        if (
+            len(sig.get("metadata_fields") or {}) > 0
+            or sig.get("has_custom_properties")
+            or (sig.get("custom_xml_parts_count") or 0) > 0
+            or len(sig.get("broken_internal_rels") or []) > 0
+            or (sig.get("formula_error_count") or 0) > 0
+            or sig.get("is_encrypted")
+            or (sig.get("uninspected_entries") or 0) > 0
+            or sig.get("is_invalid_or_unreadable")
+        ):
+            level = (
+                "error"
+                if sig.get("is_invalid_or_unreadable")
+                else (
+                    "warning"
+                    if (
+                        sig.get("is_encrypted")
+                        or len(sig.get("broken_internal_rels") or []) > 0
+                        or (sig.get("formula_error_count") or 0) > 0
+                    )
+                    else "note"
+                )
+            )
+            _emit("SOPHON-OOXML-006", level, f"Metadata, customXml, structural integrity, encryption, or coverage issue in {uri}.")
+
+    return {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "sophon-ooxml-audit",
+                        "informationUri": "https://github.com/Sophon-LLC/sophon-mcp",
+                        "rules": SARIF_RULES,
+                    }
+                },
+                "results": sarif_results,
+            }
+        ],
+    }
+
+
 def _collect_ooxml(targets: list[str]) -> list[str]:
     found: list[str] = []
     for t in targets:
-        if os.path.isfile(t):
+        if "\x00" in t:
+            print("Cannot access target: embedded NUL character in path", file=sys.stderr)
+            sys.exit(2)
+        try:
+            is_file = os.path.isfile(t)
+            is_dir = os.path.isdir(t)
+        except (OSError, ValueError) as exc:
+            print(f"Cannot access target '{t}': {getattr(exc, 'strerror', None) or exc}", file=sys.stderr)
+            sys.exit(2)
+        if is_file:
             if OOXML_EXT_RE.search(t):
                 found.append(t)
             else:
                 print(f"Explicit target is not an OOXML file: {t}", file=sys.stderr)
                 sys.exit(2)
-        elif os.path.isdir(t):
+        elif is_dir:
             _walk_ooxml_dir_no_symlinks(t, found)
         else:
             print(f"Cannot access target '{t}'", file=sys.stderr)
@@ -1153,25 +1330,58 @@ def _collect_ooxml(targets: list[str]) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Offline zero-dependency OOXML (.docx/.xlsx/.pptx) security & leak auditor.")
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    parser = argparse.ArgumentParser(
+        prog="sophon-ooxml-audit",
+        add_help=False,
+        allow_abbrev=False,
+        description="Offline zero-dependency OOXML (.docx/.xlsx/.pptx) security & leak auditor.",
+    )
     parser.add_argument("targets", nargs="+", help="OOXML files or directories to audit")
-    parser.add_argument("--fail-on", choices=["high", "medium", "low", "none"], default="high")
+    parser.add_argument("--fail-on", type=str.lower, choices=["high", "medium", "low", "none"], default="high")
     parser.add_argument("--canary", default="", help="Optional redacted string to verify does not remain in XML")
+    parser.add_argument("--sarif", dest="sarif_file", default=None, help="Write OASIS SARIF 2.1.0 report to PATH")
+    parser.add_argument("--summary-file", dest="summary_file", default=None, help="Append Markdown summary to PATH")
     parser.add_argument("--json", action="store_true", help="Emit JSON summary to stdout")
     parser.add_argument("--allow-empty", action="store_true", help="Exit 0 when 0 OOXML files match")
-    args = parser.parse_args(argv)
 
-    files = _collect_ooxml(args.targets)
-    if not files:
-        if args.allow_empty:
-            if args.json:
-                print(json.dumps({"checked_count": 0, "failed_count": 0, "highest_risk": "clean", "results": []}, indent=2))
-            return 0
+    if raw_argv in (["-h"], ["--help"]):
+        print(parser.format_help(), end="")
+        return 0
+    for tok in raw_argv:
+        if tok == "--":
+            break
+        if tok in ("-h", "--help"):
+            print("sophon-ooxml-audit: -h/--help cannot be combined with targets or other options.", file=sys.stderr)
+            return 2
+
+    try:
+        args = parser.parse_args(raw_argv)
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else 2
+
+    if args.sarif_file is not None and (
+        not args.sarif_file or "\r" in args.sarif_file or "\n" in args.sarif_file or "\x00" in args.sarif_file
+    ):
+        print("Invalid --sarif path: must be non-empty and must not contain CR/LF or NUL characters.", file=sys.stderr)
+        return 2
+    if args.summary_file is not None and (
+        not args.summary_file or "\r" in args.summary_file or "\n" in args.summary_file or "\x00" in args.summary_file
+    ):
+        print("Invalid --summary-file path: must be non-empty and must not contain CR/LF or NUL characters.", file=sys.stderr)
+        return 2
+
+    try:
+        files = _collect_ooxml(args.targets)
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else 2
+
+    if not files and not args.allow_empty:
         print("sophon-ooxml-audit: 0 OOXML files found.", file=sys.stderr)
         return 2
 
     threshold = 99 if args.fail_on == "none" else SEVERITY_RANK[args.fail_on]
-    results = []
+    results: list[dict[str, Any]] = []
     highest_rank = 0
     failed_count = 0
     had_err = False
@@ -1220,8 +1430,62 @@ def main(argv: list[str] | None = None) -> int:
         "highest_risk": highest_risk,
         "results": results,
     }
+
+    if args.summary_file:
+        lines = [
+            "### Sophon OOXML Security & Outbound Leak Audit",
+            "",
+            f"- **OOXML files audited:** {len(results)}",
+            f"- **Highest risk level:** `{highest_risk}` (gate: `{args.fail_on}`)",
+            f"- **Files exceeding gate:** {failed_count}",
+            "",
+        ]
+        if results:
+            lines.append("| File | Format | Risk | Findings |")
+            lines.append("| :--- | :---: | :---: | :--- |")
+            for r in results:
+                safe_file = _escape_markdown_code(_display_rel_path(str(r["file"])))
+                findings_list = r.get("findings") or []
+                summary = _escape_markdown_cell(findings_list[0]) if findings_list else "No static issues detected"
+                lines.append(
+                    f"| `{safe_file}` | `{_escape_markdown_code(r.get('format') or 'unknown')}` | `{_escape_markdown_code(r['risk_level'])}` | {summary} |"
+                )
+            lines.append("")
+        try:
+            with open(args.summary_file, "a", encoding="utf-8") as sf:
+                sf.write("\n".join(lines) + "\n")
+        except (OSError, ValueError) as exc:
+            print(f"Failed to write --summary-file '{args.summary_file}': {getattr(exc, 'strerror', None) or exc}", file=sys.stderr)
+            return 2
+
+    if args.sarif_file:
+        try:
+            with open(args.sarif_file, "w", encoding="utf-8") as fp:
+                fp.write(json.dumps(build_sarif_log(results), indent=2) + "\n")
+        except (OSError, ValueError) as exc:
+            print(f"Failed to write --sarif '{args.sarif_file}': {getattr(exc, 'strerror', None) or exc}", file=sys.stderr)
+            return 2
+
+    gh_out = os.environ.get("GITHUB_OUTPUT")
+    if gh_out:
+        out_lines = [
+            f"checked-count={len(results)}",
+            f"failed-count={failed_count}",
+            f"highest-risk={highest_risk}",
+        ]
+        if args.sarif_file:
+            out_lines.append(f"sarif-file={args.sarif_file}")
+        try:
+            with open(gh_out, "a", encoding="utf-8") as go:
+                go.write("\n".join(out_lines) + "\n")
+        except (OSError, ValueError) as exc:
+            print(f"Failed to write GITHUB_OUTPUT '{gh_out}': {getattr(exc, 'strerror', None) or exc}", file=sys.stderr)
+            return 2
+
     if args.json:
         print(json.dumps(payload, indent=2))
+    elif not results:
+        print("sophon-ooxml-audit: 0 OOXML files found (--allow-empty).")
     else:
         for r in results:
             icon = "ERR " if r["risk_level"] == "invalid" else ("FAIL" if r["failed"] else "OK  ")

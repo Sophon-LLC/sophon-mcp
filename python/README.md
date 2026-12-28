@@ -1,9 +1,20 @@
-# sophon-pdf-audit
+# sophon-pdf-audit (Pure Python Stdlib Office & PDF Security Suite — v1.14.2)
 
-Zero-dependency pure-Python offline auditor for PDF fake black-box overlay redactions, residual `/Info`/XMP metadata, incremental `%%EOF` save history, unflattened `/AcroForm` fields, and redacted canary strings — designed as a CLI and RAG pre-ingestion guard before documents reach LLMs or external recipients.
+Zero-dependency pure-Python stdlib offline suite of **12 deterministic document security, redline, RAG-firewall & OOXML engineering CLIs** (with **100% OASIS SARIF 2.1.0 parity** across all 8 audit/gate CLIs matching Node.js):
 
-- **Zero runtime dependencies** (Python stdlib `re` + `zlib` only; zero file uploads)
-- **CLI**: `sophon-pdf-audit --fail-on high docs/`
-- **Python RAG guard**: `from sophon_pdf_audit import assert_pdf_safe_for_rag, filter_safe_pdfs`
-- **Full MCP Server, GitHub Action (OASIS SARIF 2.1.0), pre-commit & Agent Skill**: https://github.com/Sophon-LLC/sophon-mcp
-- **Docs**: https://sophon-mcp.readthedocs.io/en/latest/
+- **Zero runtime dependencies** (Python stdlib only; zero uploads, fail-closed exit codes `0`/`1`/`2`)
+- **8 OASIS SARIF 2.1.0 Audit & Gate CLIs (`--sarif PATH`, `--summary-file PATH`, `--json`):**
+  - `sophon-pdf-audit` (`SOPHON-PDF-001..006`) — PDF fake black-box overlays (ISO 32000-1 `/ToUnicode` CMap), `/ObjStm`, `/Info`+XMP metadata & incremental `%%EOF`
+  - `sophon-ooxml-audit` (`SOPHON-OOXML-001..006`) — OOXML macros, DDE/web formulas, external beacons, XXE, Zip-Slip, hidden sheets/slides & invisible Unicode
+  - `sophon-ooxml-verify` (`SOPHON-VERIFY-001..014`) — 14-rule Excel formula-graph & deliverable quality gate
+  - `sophon-ooxml-reconcile` (`SOPHON-RECONCILE-001..003`) — Cross-document Excel → PPTX/DOCX KPI & embedded `<c:chart>` reconciler
+  - `sophon-doc-pii-scan` (`SOPHON-PII-001..008`) — Layer-aware OOXML & PDF PII/secret scanner (Zero-Echo masked)
+  - `sophon-doc-injection-scan` (`SOPHON-INJ-001..006`) — Layer-aware prompt-injection & visual-concealment firewall (Zero-Reinjection defanged)
+  - `sophon-doc-prepare` (`SOPHON-GATE-001`) — Unified pre-RAG safe document ingestion gate (`rag_ingest`, `strict_zero_trust`, `external_share_gate`)
+  - `sophon-doc-redline` (`SOPHON-REDLINE-001..006`) — Contract redline, track-changes & EN/ZH polarity-flip sign-off gate
+- **4 Structural Context, Diff, Lineage & Copy-Only Sanitizer CLIs:** `sophon-ooxml-context`, `sophon-ooxml-diff`, `sophon-ooxml-trace`, `sophon-ooxml-sanitize`
+- **Python RAG guard API:** `from sophon_pdf_audit import assert_pdf_safe_for_rag, filter_safe_pdfs`
+- **Install directly from pinned GitHub release (no PyPI wait):**
+  `pip install "https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.14.2.tar.gz#subdirectory=python"`
+- **Full MCP Server, GitHub Action, Pre-Commit & Agent Skills:** https://github.com/Sophon-LLC/sophon-mcp
+- **Developer & Security Docs:** https://cueoffice.ai/docs/cli · https://cueoffice.ai/docs/security · https://cueoffice.ai/tools
