@@ -61,17 +61,29 @@ DANGEROUS_EXCEL_FUNC_RE = re.compile(
 )
 
 
+_BEACON_SCHEME_LABEL_RE = re.compile(
+    r"^(?:https?|wss?|ftp|sftp|ssh|file|data|blob|javascript|vbscript|smb|dav|webdav|mailto|tel|ldaps?|postgresql|mysql|mongodb|redis)$",
+    re.I,
+)
+_OPAQUE_SAFE_SCHEME_RE = re.compile(
+    r"^(?:javascript|vbscript|data|blob|mailto|tel|urn|about|jar|mhtml|ms-[a-z0-9-]{1,20})$",
+    re.I,
+)
+_SAFE_URI_SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.-]{0,24}$", re.I)
+
+
 def _redact_single_target(raw: str) -> str:
     s = re.sub(r"[\x00-\x1f\x7f]", "", str(raw or "")).strip()
     if not s:
         return "[redacted]"
     if s.startswith("\\\\") or s.startswith("//"):
         return "UNC://[redacted]"
-    norm = (
-        re.sub(r"^([A-Za-z][A-Za-z0-9+.-]{1,24}):/+", r"\1://", s.replace("\\", "/"))
-        if re.match(r"^(?:(?:https?|wss?|ftp|file):[\\/]+|[A-Za-z][A-Za-z0-9+.-]{1,24}:[\\/]{2,})", s, re.I)
-        else s
-    )
+    if re.match(r"^(?:https?|wss?|ftp|file):", s, re.I):
+        norm = re.sub(r"^([A-Za-z][A-Za-z0-9+.-]{1,24}):/*", r"\1://", s.replace("\\", "/"))
+    elif re.match(r"^[A-Za-z][A-Za-z0-9+.-]{1,24}:[\\/]{2,}", s, re.I):
+        norm = re.sub(r"^([A-Za-z][A-Za-z0-9+.-]{1,24}):/+", r"\1://", s.replace("\\", "/"))
+    else:
+        norm = s
     if re.match(r"^file:", norm, re.I):
         return "file://[redacted]"
     if re.match(r"^data:", norm, re.I):
@@ -81,6 +93,8 @@ def _redact_single_target(raw: str) -> str:
         scheme = (u.scheme or "").lower()
         host = u.hostname or ""
         if scheme and host:
+            if not _SAFE_URI_SCHEME_RE.fullmatch(scheme):
+                return "[redacted-target]"
             if ":" in host:
                 bare = host[1:-1] if host.startswith("[") and host.endswith("]") else host
                 try:
@@ -89,14 +103,16 @@ def _redact_single_target(raw: str) -> str:
                     return "[redacted-target]"
                 fmt_host = f"[{bare}]"
             else:
-                if scheme in ("http", "https", "ws", "wss", "ftp") and not re.fullmatch(r"[A-Za-z0-9._-]+", host):
+                if not re.fullmatch(r"[A-Za-z0-9._-]+", host):
                     return "[redacted-target]"
+                if len(host) > 253 or any(len(lbl) > 63 for lbl in host.split(".")):
+                    return f"{scheme}://[redacted]"
                 fmt_host = host
             default_ports = {"http": 80, "https": 443, "ftp": 21, "ws": 80, "wss": 443}
             port_num = u.port
             port = f":{port_num}" if (port_num is not None and default_ports.get(scheme) != port_num) else ""
             return f"{scheme}://{fmt_host}{port}"
-        if scheme:
+        if scheme and _OPAQUE_SAFE_SCHEME_RE.fullmatch(scheme):
             return f"{scheme}:[redacted]"
     except Exception:
         pass
@@ -105,14 +121,17 @@ def _redact_single_target(raw: str) -> str:
 
 def redact_beacon_target(raw: str) -> str:
     s = re.sub(r"[\x00-\x1f\x7f]", "", str(raw or "")).strip()
+    m = re.match(r"^([A-Za-z0-9_.-]{1,64}):\s+(.+)$", s)
+    if m and not _BEACON_SCHEME_LABEL_RE.match(m.group(1)):
+        safe_label = re.sub(r"SOPHON_UNTRUSTED_DOCUMENT", "_FENCE_", m.group(1), flags=re.I)
+        return f"{safe_label}: {_redact_single_target(m.group(2))}"
     arrow_idx = s.find(" -> ")
     if arrow_idx != -1:
-        part = s[:arrow_idx].strip()[:120]
-        target = s[arrow_idx + 4 :].strip()
-        return f"{part} -> {_redact_single_target(target)}"
-    m = re.match(r"^([A-Za-z0-9_.-]{1,64}):\s+(.+)$", s)
-    if m and not re.match(r"^(?:https?|ftp|file|data|smb|dav|webdav|mailto|tel)$", m.group(1), re.I):
-        return f"{m.group(1)}: {_redact_single_target(m.group(2))}"
+        lhs = s[:arrow_idx].strip()
+        if lhs and ":" not in lhs and not lhs.startswith("//") and not lhs.startswith("\\\\"):
+            part = re.sub(r"SOPHON_UNTRUSTED_DOCUMENT", "_FENCE_", lhs[:120].replace("<", "(").replace(">", ")"), flags=re.I)
+            target = s[arrow_idx + 4 :].strip()
+            return f"{part} -> {_redact_single_target(target)}"
     return _redact_single_target(s)
 
 
@@ -867,7 +886,13 @@ def audit_ooxml_bytes(data: bytes, canary: str | None = None) -> dict[str, Any]:
                     ) and not DANGEROUS_URI_SCHEME_RE.search(norm_uri_target):
                         external_hyperlinks += 1
                     elif len(external_beacons) < 50:
-                        external_beacons.append(redact_beacon_target(f"{rtype or 'external'}: {norm_uri_target[:200]}"))
+                        raw_safe_type = re.sub(r"[^A-Za-z0-9_.-]", "_", rtype or "external")[:64]
+                        safe_rtype = (
+                            raw_safe_type
+                            if raw_safe_type and not _BEACON_SCHEME_LABEL_RE.match(raw_safe_type)
+                            else "external"
+                        )
+                        external_beacons.append(f"{safe_rtype}: {_redact_single_target(norm_uri_target)}")
                 elif target:
                     resolved, escapes = _resolve_internal_rel(part_name, target)
                     if escapes:

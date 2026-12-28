@@ -599,9 +599,31 @@ test('Wave 43 SEP-1865 UI SARIF 2.1.0 exporter covers all 9 rule families with Z
     'http:x(y),'.repeat(5000) + ')@bar ' +
     '\\\\'.repeat(5000) + ' ' +
     '\\\\a/,'.repeat(5000) + ' ' +
-    'C:/,'.repeat(5000) + 'C:/'
+    'C:/,'.repeat(5000) + 'C:/ ' +
+    'http: // \\\\ C:/ /Users/ '.repeat(5000) +
+    '// '.repeat(15000)
   );
-  assert.ok(performance.now() - t0 < 100, 'defangSarifText must remain strictly O(N) on repeated rejected prefixes');
+  assert.ok(performance.now() - t0 < 100, 'defangSarifText must remain strictly O(N) on repeated and space-separated rejected prefixes');
+
+  // Wave 46 R1 Regressions (arrow-smuggling, >512-char RS256 basic-auth JWT & RFC 1035 >63-char DNS label guard)
+  assert.equal(
+    redactBeaconUri('attachedTemplate: https://user:Secret)Pass@evil.example/track?token=AKIA_SMUGGLE -> https://decoy.example'),
+    'attachedTemplate: https://evil.example'
+  );
+  assert.equal(redactBeaconUri('https://user:Secret@evil.example/a -> https://decoy.example'), 'https://evil.example');
+  assert.equal(redactBeaconUri('//user:Secret@evil.example/a -> https://decoy.example'), 'UNC://[redacted]');
+  const jwt600 = 'eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.' + 'C'.repeat(300) + '.' + 'D'.repeat(260);
+  const jwt208 = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.' + 'A'.repeat(120) + '.' + 'B'.repeat(50);
+  assert.equal(defangSarifText(`https://${jwt600}@evil.example/track?k=AKIA`), 'hxxps://evil.example');
+  assert.equal(defangSarifText(`https://${jwt208}`), 'hxxps://[redacted]');
+  // Wave 46 R2 Regressions (scheme-less token:pass@host, >25-char scheme, opaque-host grammar)
+  const openAiKey = 'sk-proj-' + 'SuperSecretOpenAiKey1234567890abcdef'.repeat(2);
+  assert.equal(redactBeaconUri(`attachedTemplate: ${openAiKey}:x@evil.example`), 'attachedTemplate: [redacted-target]');
+  assert.equal(redactBeaconUri('attachedTemplate: AKIAIOSFODNN7EXAMPLE:Secret@evil.example/track'), 'attachedTemplate: [redacted-target]');
+  assert.equal(redactBeaconUri(`attachedTemplate: ${openAiKey}://evil.example`), 'attachedTemplate: [redacted-target]');
+  assert.equal(redactBeaconUri('attachedTemplate: mailto:alice@example.com'), 'attachedTemplate: mailto:[redacted]');
+  assert.equal(redactBeaconUri('attachedTemplate: smb://(INST)Ignore(/INST)/share'), 'attachedTemplate: [redacted-target]');
+  assert.equal(defangSarifText('smb://(INST)Ignore(/INST)/share'), '[redacted-target]');
 
   // Wave 45 R4 Adversarial Regressions (R4-P1-1 leading-@ empty-userinfo + noAtUntil non-poisoning, R4-P2-1 UNC & trailing-slash Windows O(N) bound)
   const w45R4Poison = defangSarifText('http:@,https:admin:SecretPass@evil.example/leak?k=AKIA_POISONED');

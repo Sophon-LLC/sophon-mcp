@@ -218,8 +218,24 @@ function defangSchemeName(scheme) {
   return sw !== low ? sw : low.length >= 2 ? `${low[0]}x${low.slice(2)}` : 'x';
 }
 
+const BEACON_SCHEME_LABEL_RE =
+  /^(?:https?|wss?|ftp|sftp|ssh|file|data|blob|javascript|vbscript|smb|dav|webdav|mailto|tel|ldaps?|postgresql|mysql|mongodb|redis)$/i;
+const OPAQUE_SAFE_SCHEME_RE = /^(?:javascript|vbscript|data|blob|mailto|tel|urn|about|jar|mhtml|ms-[a-z0-9-]{1,20}):$/i;
+const SAFE_URI_PROTOCOL_RE = /^[a-z][a-z0-9+.-]{0,24}:$/i;
+const SAFE_IPV6_HOST_RE = /^\[[0-9A-Fa-f:.]{2,45}\]$/;
+const SAFE_DNS_HOST_CHARS_RE = /^[A-Za-z0-9._-]+$/;
+
+function classifyHost(host) {
+  if (!host) return 'invalid';
+  if (host.startsWith('[')) return SAFE_IPV6_HOST_RE.test(host) ? 'ok' : 'invalid';
+  if (!SAFE_DNS_HOST_CHARS_RE.test(host)) return 'invalid';
+  if (host.length > 253) return 'oversized';
+  for (const lbl of host.split('.')) if (lbl.length > 63) return 'oversized';
+  return 'ok';
+}
+
 function redactSingleTarget(raw) {
-  const s = stripSarifInvisible(raw, 512);
+  const s = stripSarifInvisible(raw, 0);
   if (!s) return '[redacted]';
   if (s.startsWith('\\\\') || s.startsWith('//')) return 'UNC://[redacted]';
   const norm = /^(?:https?|wss?|ftp|file):/i.test(s)
@@ -231,8 +247,14 @@ function redactSingleTarget(raw) {
   if (/^data:/i.test(norm)) return 'data:[redacted]';
   try {
     const u = new URL(norm);
-    if (u.protocol && u.hostname) return `${u.protocol}//${u.hostname}${u.port ? ':' + u.port : ''}`;
-    if (u.protocol) return `${u.protocol}[redacted]`;
+    if (u.protocol && u.hostname) {
+      if (!SAFE_URI_PROTOCOL_RE.test(u.protocol)) return '[redacted-target]';
+      const hc = classifyHost(u.hostname);
+      if (hc === 'invalid') return '[redacted-target]';
+      if (hc === 'oversized') return `${u.protocol}//[redacted]`;
+      return `${u.protocol}//${u.hostname}${u.port ? ':' + u.port : ''}`;
+    }
+    if (u.protocol && OPAQUE_SAFE_SCHEME_RE.test(u.protocol)) return `${u.protocol}[redacted]`;
   } catch {}
   return '[redacted-target]';
 }
@@ -241,12 +263,17 @@ const scrubFrag = (v) =>
   stripSarifInvisible(v, 240).replace(/</g, '(').replace(/>/g, ')').replace(/SOPHON_UNTRUSTED_DOCUMENT/gi, '_FENCE_');
 
 export function redactBeaconUri(raw) {
-  const s = stripSarifInvisible(raw, 512);
-  const idx = s.indexOf(' -> ');
-  if (idx !== -1) return `${scrubFrag(defangSarifText(s.slice(0, idx), 120))} -> ${scrubFrag(redactSingleTarget(s.slice(idx + 4)))}`;
+  const s = stripSarifInvisible(raw, 0);
   const m = /^([A-Za-z0-9_.-]{1,64}):\s+(.+)$/.exec(s);
-  if (m && !/^(?:https?|ftp|file|data|smb|dav|webdav|mailto|tel)$/i.test(m[1])) {
+  if (m && !BEACON_SCHEME_LABEL_RE.test(m[1])) {
     return `${scrubFrag(m[1])}: ${scrubFrag(redactSingleTarget(m[2]))}`;
+  }
+  const idx = s.indexOf(' -> ');
+  if (idx !== -1) {
+    const lhs = s.slice(0, idx).trim();
+    if (lhs && !lhs.includes(':') && !lhs.startsWith('//') && !lhs.startsWith('\\\\')) {
+      return `${scrubFrag(defangSarifText(lhs, 120))} -> ${scrubFrag(redactSingleTarget(s.slice(idx + 4)))}`;
+    }
   }
   return scrubFrag(redactSingleTarget(s));
 }
@@ -266,7 +293,7 @@ function splitBalancedEnd(s, start, stop) {
   return stop;
 }
 
-function replaceBalanced(s, prefixRe, fn) {
+function replaceBalanced(s, prefixRe, fn, needAt = false) {
   prefixRe.lastIndex = 0;
   let out = '', cur = 0, runEnd = -1, runLastAt = -1, m;
   while ((m = prefixRe.exec(s)) !== null) {
@@ -274,7 +301,12 @@ function replaceBalanced(s, prefixRe, fn) {
       STOP_RE.lastIndex = m.index;
       const sm = STOP_RE.exec(s);
       runEnd = sm ? sm.index : s.length;
-      runLastAt = s.lastIndexOf('@', runEnd - 1);
+      runLastAt = -1;
+      if (needAt) {
+        for (let k = runEnd - 1; k >= m.index; k--) {
+          if (s.charCodeAt(k) === 64) { runLastAt = k; break; }
+        }
+      }
     }
     const afterIdx = m.index + m[0].length;
     const rep = fn(s, m, afterIdx, runEnd, runLastAt);
@@ -320,7 +352,8 @@ export function defangSarifText(value, maxCp = 0) {
       if (/^file:\/\//i.test(red)) return [`fxle://${red.slice(7)}`, end];
       const re = new RegExp(`^${sch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:(\\/\\/)?`, 'i');
       return [re.test(red) ? red.replace(re, (_, sl) => `${def}:${sl || ''}`) : red, end];
-    }
+    },
+    true
   );
   s = replaceBalanced(s, /(?<![A-Za-z0-9:/\\])\/\//g, (str, m, afterIdx, runEnd) => {
     const end = splitBalancedEnd(str, m.index, runEnd);

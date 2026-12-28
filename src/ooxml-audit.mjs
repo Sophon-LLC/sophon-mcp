@@ -17,23 +17,45 @@ const TEXT_PART_EXT_RE = /\.(xml|rels|vml|txt|csv|htm|html|json)$/i;
 // Quote-aware XML 1.0 tag attribute body: permits literal '>' inside quotes while forbidding '<' (per XML 1.0 AttValue) so unclosed tags terminate immediately at the next '<' in strict O(N) time
 const TAG_BODY = `(?:[^<>"']|"[^<"]*"|'[^<']*')*`;
 
+const BEACON_SCHEME_LABEL_RE =
+  /^(?:https?|wss?|ftp|sftp|ssh|file|data|blob|javascript|vbscript|smb|dav|webdav|mailto|tel|ldaps?|postgresql|mysql|mongodb|redis)$/i;
+const OPAQUE_SAFE_SCHEME_RE = /^(?:javascript|vbscript|data|blob|mailto|tel|urn|about|jar|mhtml|ms-[a-z0-9-]{1,20}):$/i;
+const SAFE_URI_PROTOCOL_RE = /^[a-z][a-z0-9+.-]{0,24}:$/i;
+const SAFE_IPV6_HOST_RE = /^\[[0-9A-Fa-f:.]{2,45}\]$/;
+const SAFE_DNS_HOST_CHARS_RE = /^[A-Za-z0-9._-]+$/;
+
+function classifyRedactedHostname(host) {
+  if (!host) return 'invalid';
+  if (host.startsWith('[')) return SAFE_IPV6_HOST_RE.test(host) ? 'ok' : 'invalid';
+  if (!SAFE_DNS_HOST_CHARS_RE.test(host)) return 'invalid';
+  if (host.length > 253) return 'oversized';
+  for (const lbl of host.split('.')) if (lbl.length > 63) return 'oversized';
+  return 'ok';
+}
+
 function redactSingleTarget(raw) {
   const s = String(raw || '')
     .replace(/[\x00-\x1f\x7f]/g, '')
     .trim();
   if (!s) return '[redacted]';
   if (s.startsWith('\\\\') || s.startsWith('//')) return 'UNC://[redacted]';
-  const norm = /^(?:(?:https?|wss?|ftp|file):[\\/]+|[A-Za-z][A-Za-z0-9+.-]{1,24}:[\\/]{2,})/i.test(s)
-    ? s.replace(/\\/g, '/').replace(/^([A-Za-z][A-Za-z0-9+.-]{1,24}):\/+/, '$1://')
-    : s;
+  const norm = /^(?:https?|wss?|ftp|file):/i.test(s)
+    ? s.replace(/\\/g, '/').replace(/^([A-Za-z][A-Za-z0-9+.-]{1,24}):\/*/, '$1://')
+    : /^[A-Za-z][A-Za-z0-9+.-]{1,24}:[\\/]{2,}/i.test(s)
+      ? s.replace(/\\/g, '/').replace(/^([A-Za-z][A-Za-z0-9+.-]{1,24}):\/+/, '$1://')
+      : s;
   if (/^file:/i.test(norm)) return 'file://[redacted]';
   if (/^data:/i.test(norm)) return 'data:[redacted]';
   try {
     const u = new URL(norm);
     if (u.protocol && u.hostname) {
+      if (!SAFE_URI_PROTOCOL_RE.test(u.protocol)) return '[redacted-target]';
+      const hc = classifyRedactedHostname(u.hostname);
+      if (hc === 'invalid') return '[redacted-target]';
+      if (hc === 'oversized') return `${u.protocol}//[redacted]`;
       return `${u.protocol}//${u.hostname}${u.port ? `:${u.port}` : ''}`;
     }
-    if (u.protocol) return `${u.protocol}[redacted]`;
+    if (u.protocol && OPAQUE_SAFE_SCHEME_RE.test(u.protocol)) return `${u.protocol}[redacted]`;
   } catch {
     // fall through
   }
@@ -44,15 +66,23 @@ export function redactBeaconTarget(raw) {
   const s = String(raw || '')
     .replace(/[\x00-\x1f\x7f]/g, '')
     .trim();
+  const labelMatch = /^([A-Za-z0-9_.-]{1,64}):\s+(.+)$/.exec(s);
+  if (labelMatch && !BEACON_SCHEME_LABEL_RE.test(labelMatch[1])) {
+    const safeLabel = labelMatch[1].replace(/SOPHON_UNTRUSTED_DOCUMENT/gi, '_FENCE_');
+    return `${safeLabel}: ${redactSingleTarget(labelMatch[2])}`;
+  }
   const arrowIdx = s.indexOf(' -> ');
   if (arrowIdx !== -1) {
-    const part = s.slice(0, arrowIdx).trim().slice(0, 120);
-    const target = s.slice(arrowIdx + 4).trim();
-    return `${part} -> ${redactSingleTarget(target)}`;
-  }
-  const labelMatch = /^([A-Za-z0-9_.-]{1,64}):\s+(.+)$/.exec(s);
-  if (labelMatch && !/^(?:https?|ftp|file|data|smb|dav|webdav|mailto|tel)$/i.test(labelMatch[1])) {
-    return `${labelMatch[1]}: ${redactSingleTarget(labelMatch[2])}`;
+    const lhs = s.slice(0, arrowIdx).trim();
+    if (lhs && !lhs.includes(':') && !lhs.startsWith('//') && !lhs.startsWith('\\\\')) {
+      const part = lhs
+        .slice(0, 120)
+        .replace(/</g, '(')
+        .replace(/>/g, ')')
+        .replace(/SOPHON_UNTRUSTED_DOCUMENT/gi, '_FENCE_');
+      const target = s.slice(arrowIdx + 4).trim();
+      return `${part} -> ${redactSingleTarget(target)}`;
+    }
   }
   return redactSingleTarget(s);
 }
@@ -1027,9 +1057,9 @@ export function auditOoxmlBuffer(buf, opts = {}) {
           ) {
             externalHyperlinksCount += 1;
           } else if (externalBeaconTargets.length < MAX_BEACON_LIST) {
-            externalBeaconTargets.push(
-              redactBeaconTarget(`${relTypeShort || 'external'}: ${normalizedUriTarget.slice(0, 200)}`)
-            );
+            const rawSafeType = (relTypeShort || 'external').replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 64);
+            const safeRelType = rawSafeType && !BEACON_SCHEME_LABEL_RE.test(rawSafeType) ? rawSafeType : 'external';
+            externalBeaconTargets.push(`${safeRelType}: ${redactSingleTarget(normalizedUriTarget)}`);
           }
         } else if (target) {
           const { resolved, escapesRoot } = resolveInternalRelTarget(partName, target);
