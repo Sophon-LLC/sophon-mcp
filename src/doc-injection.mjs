@@ -413,13 +413,37 @@ const BIAS_PATTERNS = [
   },
 ];
 
-const RE_DEFANG_URL =
-  /(?<![A-Za-z0-9])(https?|ftp|sftp|ssh|wss?|mcp|file):([\\/]*)((?:[^\s)\]"'<>\[]{0,128}\[[0-9a-fA-F:.]{2,45}\][^\s)\]"'<>]*)|(?:[^\s)\]"'<>]+))/gi;
-const RE_DEFANG_PROTO_REL =
-  /(?<![A-Za-z0-9:/\\])[\\/]{2,}((?:[^\s)\]"'<>\[\\/]{0,128}\[[0-9a-fA-F:.]{2,45}\][^\s)\]"'<>]*)|(?:[^\s)\]"'<>\\/][^\s)\]"'<>]*))/g;
-const RE_DEFANG_DANGEROUS_URI = /(?<![A-Za-z0-9])(javascript|vbscript|data|blob)\s*:[^\s)\]"'<>]*/gi;
-const RE_ZERO_SLASH_HOST = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+(?:[:/?#\\]|$)/;
-const RE_IPV6_START = /^(?:[^@/\\]*@)?\[[0-9a-fA-F:.]{2,45}\]/;
+const JS_WS_CLASS = ' \\t\\n\\r\\f\\v\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff';
+const RE_JS_WS_EDGE = new RegExp(`^[${JS_WS_CLASS}]+|[${JS_WS_CLASS}]+$`, 'g');
+const RE_DEFANG_STOP = new RegExp(`[${JS_WS_CLASS}"'<>|]`, 'g');
+const RE_DEFANG_SCHEME_PREFIX =
+  /(?<![A-Za-z0-9])(?:(https?|ftp|sftp|ssh|wss?|mcp|file):([\\/]+)|(file):(?=[A-Za-z]:[\\/])|(https?|ftp|sftp|ssh|wss?|mcp|file):|([A-Za-z][A-Za-z0-9+.-]{1,64}):([\\/]{2,}))/gi;
+const RE_DEFANG_PROTO_REL_PREFIX = /(?<![/\\])[\\/]{2,}/g;
+const RE_DEFANG_DANGEROUS_PREFIX = new RegExp(
+  `(?<![A-Za-z0-9])(javascript|vbscript|data|blob)(?:[${JS_WS_CLASS}]|&#0*58;?|&#x0*3a;?|&colon;)*(?::|&#0*58;?|&#x0*3a;?|&colon;)`,
+  'gi',
+);
+const RE_ZERO_SLASH_PREFIX =
+  /^(?:(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}(?:[:/?#\\,;)\]}]|$|\.(?:[,;)\]}]|$))|(?:\d{1,3}\.){3}\d{1,3}(?:[:/?#\\,;)\]}]|$|\.(?:[,;)\]}]|$))|localhost(?:[:/?#\\,;)\]}]|$|\.(?:[,;)\]}]|$))|[A-Za-z0-9][A-Za-z0-9_-]{0,62}[/\\]|\[[0-9A-Fa-f:.]{2,45}(?:[%_][A-Za-z0-9_.-]{1,16})?\])/i;
+const RE_INNER_SCHEME = /^(?:(?:https?|ftp|sftp|ssh|wss?|mcp|file):|[A-Za-z][A-Za-z0-9+.-]{1,64}:[\\/]{2,})/i;
+const RE_PRECEDING_DEFANGED_SCHEME = /(?<![A-Za-z0-9])(?:hxxps?|fxp|fxle|wxs|wxss|unc|[a-z][a-z0-9+.-]{0,24}-scheme):$/i;
+const RE_PRECEDING_PREPARE_SCHEME = /(?<![A-Za-z0-9])[A-Za-z][A-Za-z0-9+.-]{1,64}:$/;
+const RE_ALREADY_DEFANGED_SCHEME = /^(?:hxxps?|fxp|fxle|wxs|wxss|UNC|[a-z][a-z0-9+.-]{0,24}-scheme)$/;
+const RE_IPV6_START = /^(?:[^@/\\]*@)?\[[0-9a-fA-F:.]{2,45}(?:[%_][A-Za-z0-9_.-]{1,16})?\]/;
+const RE_IPV6_AUTH_INNER = /^\[[0-9A-Fa-f:.]{2,45}(?:[%_][A-Za-z0-9_.-]{1,16})?\]$/;
+const RE_CANONICAL_IPV6_AUTH = /^\[[0-9A-Fa-f:.]{2,45}(?:_[A-Za-z0-9_.-]{1,16})?\](?::\d{1,5})?$/;
+const RE_ANCHOR_IPV6_AUTH = /^_[0-9A-Fa-f:.]{2,45}(?:_[A-Za-z0-9_.-]{1,16})?_(?::\d{1,5})?$/;
+const RE_TRUNC_IPV6_PREFIX = /^\[[0-9A-Fa-f:.]{0,45}(?:_[A-Za-z0-9_.-]{0,16})?(?:\](?::\d{0,5})?)?$/;
+const RE_TRUNC_ANCHOR_IPV6_PREFIX = /^_[0-9A-Fa-f:.]{0,45}(?:_[A-Za-z0-9_.-]{0,16})?(?:_(?::\d{0,5})?)?$/;
+const RE_SAFE_HOST_CHARS = /^[A-Za-z0-9.-]+$/;
+const RE_PROTO_REL_PREV_SCHEME_HEAD = /[A-Za-z][A-Za-z0-9+.-]{0,60}[+.-]$/;
+const RE_PORT_NUM = /^\d{1,5}$/;
+const RE_BARE_JWT_HOST = /^eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/;
+const RE_SECRET_HOST_PREFIX =
+  /^(?:sk-|gh[pousr]_|github_pat_|akia|asia|xox[baprs]-|glpat-|npm_|pypi-|hf_|r8_|sq0[a-z]{3}-|pk_(?:live|test)_|rk_(?:live|test)_)/i;
+const RE_IPV4_HOST = /^(?:\d{1,3}\.){3}\d{1,3}$/;
+const RE_VALID_TLD = /^(?:[A-Za-z]{2,63}|xn--[A-Za-z0-9-]{1,59})$/;
+const RE_FENCE_TOKEN = asciiCiRegex('SOPHON_UNTRUSTED_DOCUMENT');
 const UTF16BE_DECODER = new TextDecoder('utf-16be', { fatal: false, ignoreBOM: true });
 const UTF16LE_DECODER = new TextDecoder('utf-16le', { fatal: false, ignoreBOM: true });
 const UTF8_STRICT_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -536,31 +560,279 @@ function parseThemeColors(partMap, themePath) {
   return palette;
 }
 
-function defangUrlToken(scheme, rest) {
-  const sl = scheme.toLowerCase();
-  const safeScheme =
-    sl === 'https'
-      ? 'hxxps'
-      : sl === 'http'
-        ? 'hxxp'
-        : sl === 'file'
-          ? 'file-scheme'
-          : sl === 'mcp'
-            ? 'mcp-scheme'
-            : `${sl}-scheme`;
-  if (sl === 'file') return `${safeScheme}://[redacted]`;
+function splitBalancedEnd(s, start, stop) {
+  let b = 0, p = 0, c = 0;
+  for (let i = start; i < stop; i += 1) {
+    const ch = s[i];
+    if (ch === '[') b += 1;
+    else if (ch === ']') { if (!b) return i; b -= 1; }
+    else if (ch === '(') p += 1;
+    else if (ch === ')') { if (!p) return i; p -= 1; }
+    else if (ch === '{') c += 1;
+    else if (ch === '}') { if (!c) return i; c -= 1; }
+  }
+  return stop;
+}
+
+function replaceBalanced(s, prefixRe, fn, needAt = false) {
+  prefixRe.lastIndex = 0;
+  let out = '', cur = 0, runEnd = -1, runLastAt = -1, m;
+  while ((m = prefixRe.exec(s)) !== null) {
+    const afterIdx = m.index + m[0].length;
+    if (afterIdx >= runEnd) {
+      RE_DEFANG_STOP.lastIndex = afterIdx;
+      const sm = RE_DEFANG_STOP.exec(s);
+      runEnd = sm ? sm.index : s.length;
+      runLastAt = -1;
+      if (needAt) {
+        for (let k = runEnd - 1; k >= afterIdx; k -= 1) {
+          if (s.charCodeAt(k) === 64) { runLastAt = k; break; }
+        }
+      }
+    }
+    const rep = fn(s, m, afterIdx, runEnd, runLastAt);
+    if (rep !== null) {
+      out += s.slice(cur, m.index) + rep[0];
+      cur = prefixRe.lastIndex = rep[1];
+    } else {
+      prefixRe.lastIndex = afterIdx;
+    }
+  }
+  return cur ? out + s.slice(cur) : s;
+}
+
+function resolveSafeDefangScheme(scheme) {
+  const sl = String(scheme || 'https').toLowerCase();
+  if (sl === 'https' || sl === 'hxxps') return 'hxxps';
+  if (sl === 'http' || sl === 'hxxp') return 'hxxp';
+  if (sl === 'file' || sl === 'file-scheme') return 'file-scheme';
+  if (sl === 'fxle') return 'fxle';
+  if (sl === 'unc') return 'UNC';
+  if (sl === 'mcp' || sl === 'mcp-scheme') return 'mcp-scheme';
+  if (sl.length > 25 && !(sl.endsWith('-scheme') && sl.length <= 32)) return 'redacted-scheme';
+  if (sl === 'fxp' || sl === 'wxs' || sl === 'wxss' || sl.endsWith('-scheme')) return sl;
+  return `${sl}-scheme`;
+}
+
+function isValidDefangedHostOnly(hostOnly) {
+  if (
+    !hostOnly ||
+    !RE_SAFE_HOST_CHARS.test(hostOnly) ||
+    hostOnly.length > 253 ||
+    RE_BARE_JWT_HOST.test(hostOnly) ||
+    RE_SECRET_HOST_PREFIX.test(hostOnly)
+  ) {
+    return false;
+  }
+  if (hostOnly.includes('.')) {
+    const labels = hostOnly.split('.');
+    if (labels.some((lbl) => !lbl || lbl.length > 63)) return false;
+    if (!RE_IPV4_HOST.test(hostOnly) && !RE_VALID_TLD.test(labels[labels.length - 1])) return false;
+  }
+  return true;
+}
+
+function isValidCanonicalDefangedAuth(auth, isAnchor) {
+  if (!auth) return false;
+  if (auth === '[redacted]' || (isAnchor && auth === '_redacted_')) return true;
+  if (auth.startsWith('[')) return auth.includes(':') && RE_CANONICAL_IPV6_AUTH.test(auth);
+  if (isAnchor && auth.startsWith('_')) return auth.includes(':') && RE_ANCHOR_IPV6_AUTH.test(auth);
+  const colonIdx = auth.indexOf(':');
+  const hostOnly = colonIdx === -1 ? auth : auth.slice(0, colonIdx);
+  const portPart = colonIdx === -1 ? '' : auth.slice(colonIdx + 1);
+  if (colonIdx !== -1 && !RE_PORT_NUM.test(portPart)) return false;
+  return isValidDefangedHostOnly(hostOnly);
+}
+
+function isValidTruncatedDefangedRest(sch, prefix, isAnchor) {
+  if (!prefix) return true;
+  if (sch === 'file-scheme' || sch === 'fxle' || sch === 'UNC') {
+    return '[redacted]'.startsWith(prefix) || (isAnchor && '_redacted_'.startsWith(prefix));
+  }
+  if ('[redacted]'.startsWith(prefix) || (isAnchor && '_redacted_'.startsWith(prefix))) return true;
+  if (/[\\?#@]/.test(prefix)) return false;
+  const slashIdx = prefix.indexOf('/');
+  if (slashIdx !== -1) {
+    const tail = prefix.slice(slashIdx + 1);
+    return (
+      (tail === '' || tail === '.' || tail === '..' || tail === '...') &&
+      isValidCanonicalDefangedAuth(prefix.slice(0, slashIdx), isAnchor)
+    );
+  }
+  if (prefix.startsWith('[')) {
+    return (
+      prefix.length <= 72 &&
+      (prefix.length === 1 || prefix.includes(':') || /^\[[0-9A-Fa-f.]{1,45}$/.test(prefix)) &&
+      RE_TRUNC_IPV6_PREFIX.test(prefix)
+    );
+  }
+  if (isAnchor && prefix.startsWith('_')) {
+    return (
+      prefix.length <= 72 &&
+      (prefix.length === 1 || prefix.includes(':') || /^_[0-9A-Fa-f.]{1,45}$/.test(prefix)) &&
+      RE_TRUNC_ANCHOR_IPV6_PREFIX.test(prefix)
+    );
+  }
+  const colonIdx = prefix.indexOf(':');
+  if (colonIdx !== -1) {
+    return isValidDefangedHostOnly(prefix.slice(0, colonIdx)) && /^\d{0,5}$/.test(prefix.slice(colonIdx + 1));
+  }
+  if (
+    prefix.length > 253 ||
+    !RE_SAFE_HOST_CHARS.test(prefix) ||
+    prefix.startsWith('.') ||
+    prefix.includes('..') ||
+    RE_BARE_JWT_HOST.test(prefix) ||
+    RE_SECRET_HOST_PREFIX.test(prefix)
+  ) {
+    return false;
+  }
+  const trimmed = prefix.endsWith('.') ? prefix.slice(0, -1) : prefix;
+  if (!trimmed) return false;
+  if (trimmed.includes('.')) {
+    return trimmed.split('.').every((lbl) => lbl.length > 0 && lbl.length <= 63);
+  }
+  return trimmed.length <= 63;
+}
+
+function canonicalDefangedTailEnd(sch, str, afterIdx, end, isAnchor) {
+  const rest = str.slice(afterIdx, end);
+  if (sch === 'file-scheme' || sch === 'fxle' || sch === 'UNC') {
+    if (rest === '[redacted]' || (isAnchor && rest === '_redacted_')) return end;
+  } else {
+    const slashIdx = rest.indexOf('/');
+    if (slashIdx === -1) {
+      if (isValidCanonicalDefangedAuth(rest, isAnchor)) return end;
+    } else if (rest.slice(slashIdx) === '/...' && isValidCanonicalDefangedAuth(rest.slice(0, slashIdx), isAnchor)) {
+      return end;
+    }
+  }
+  if (end === str.length && rest.endsWith('…')) {
+    return isValidTruncatedDefangedRest(sch, rest.slice(0, -1), isAnchor) ? end : -1;
+  }
+  return -1;
+}
+
+function defangUrlToken(scheme, rest, isAnchor = false) {
+  const safeScheme = resolveSafeDefangScheme(scheme);
+  if (safeScheme === 'file-scheme' || safeScheme === 'fxle' || safeScheme === 'UNC') {
+    return `${safeScheme}://[redacted]`;
+  }
   const cleanRest = String(rest || '').replace(/^[\\/]+/, '');
   const slashIdx = cleanRest.search(/[/\\?#]/);
   let authority = slashIdx === -1 ? cleanRest : cleanRest.slice(0, slashIdx);
   const hasTail = slashIdx !== -1;
   const atIdx = authority.lastIndexOf('@');
   if (atIdx !== -1) authority = authority.slice(atIdx + 1);
-  authority = authority.replace(/[^A-Za-z0-9.:\[\]-]/g, '_');
-  if (!authority) authority = '[redacted]';
+  if (!authority || authority === '[redacted]') {
+    authority = '[redacted]';
+  } else if (isAnchor && authority === '_redacted_' && RE_ALREADY_DEFANGED_SCHEME.test(String(scheme || ''))) {
+    authority = '_redacted_';
+  } else if (
+    isAnchor &&
+    authority.startsWith('_') &&
+    authority.includes(':') &&
+    RE_ALREADY_DEFANGED_SCHEME.test(String(scheme || '')) &&
+    RE_ANCHOR_IPV6_AUTH.test(authority)
+  ) {
+    // Preserve canonical anchor-escaped IPv6 authority across re-defang passes
+  } else if (authority.startsWith('[')) {
+    const closeIdx = authority.indexOf(']');
+    if (closeIdx < 2 || closeIdx > 63) {
+      authority = '[redacted]';
+    } else {
+      const bracketPart = authority.slice(0, closeIdx + 1);
+      const afterBracket = authority.slice(closeIdx + 1);
+      if (
+        !bracketPart.includes(':') ||
+        !RE_IPV6_AUTH_INNER.test(bracketPart) ||
+        (afterBracket && !/^:\d{1,5}$/.test(afterBracket))
+      ) {
+        authority = '[redacted]';
+      } else {
+        authority = bracketPart.replace(/[^A-Za-z0-9.:\[\]-]/g, '_') + afterBracket;
+      }
+    }
+  } else {
+    const colonIdx = authority.indexOf(':');
+    const hostOnly = colonIdx === -1 ? authority : authority.slice(0, colonIdx);
+    const portPart = colonIdx === -1 ? '' : authority.slice(colonIdx + 1);
+    if ((colonIdx !== -1 && !RE_PORT_NUM.test(portPart)) || !isValidDefangedHostOnly(hostOnly)) {
+      authority = '[redacted]';
+    }
+  }
   return `${safeScheme}://${authority}${hasTail ? '/...' : ''}`;
 }
 
-export function defangUntrustedText(raw, maxCp = 96) {
+function defangUrlsPass(s, isAnchor) {
+  let noAtUntil = -1;
+  s = replaceBalanced(
+    s,
+    RE_DEFANG_SCHEME_PREFIX,
+    (str, m, afterIdx, runEnd, runLastAt) => {
+      const sch = m[1] || m[3] || m[4] || m[5];
+      if (m[4]) {
+        const peek =
+          runEnd > afterIdx + 260 ? str.slice(afterIdx, afterIdx + 260) + '!' : str.slice(afterIdx, runEnd);
+        if (RE_INNER_SCHEME.test(peek)) return null;
+        if ((runLastAt < afterIdx || m.index < noAtUntil) && !RE_ZERO_SLASH_PREFIX.test(peek)) return null;
+      }
+      const end = splitBalancedEnd(str, afterIdx, runEnd);
+      if (end <= afterIdx) return null;
+      if (end === str.length && afterIdx + 1 === end && str[afterIdx] === '…') return null;
+      if (m[5] && m[6] === '//' && RE_ALREADY_DEFANGED_SCHEME.test(m[5])) {
+        const canonEnd = canonicalDefangedTailEnd(m[5], str, afterIdx, end, isAnchor);
+        if (canonEnd !== -1) {
+          const trailSep = canonEnd < str.length && str[canonEnd] === '<' ? ' ' : '';
+          return [str.slice(m.index, canonEnd) + trailSep, canonEnd];
+        }
+      }
+      const rest = str.slice(afterIdx, end);
+      if (m[4]) {
+        const atIdx = rest.indexOf('@');
+        const hasAt = atIdx >= 0 && rest.length > 1;
+        if (atIdx < 0 && end > noAtUntil) noAtUntil = end;
+        if (RE_INNER_SCHEME.test(rest) || (!hasAt && !RE_ZERO_SLASH_PREFIX.test(rest))) return null;
+      }
+      const sepPrefix =
+        m.index > 0 &&
+        /[+.-]/.test(str[m.index - 1]) &&
+        RE_PROTO_REL_PREV_SCHEME_HEAD.test(str.slice(Math.max(0, m.index - 64), m.index))
+          ? ' '
+          : '';
+      const trailSep = end < str.length && str[end] === '<' ? ' ' : '';
+      return [sepPrefix + defangUrlToken(sch, rest, isAnchor) + trailSep, end];
+    },
+    true,
+  );
+  s = replaceBalanced(s, RE_DEFANG_DANGEROUS_PREFIX, (str, m, afterIdx, runEnd) => {
+    const end = splitBalancedEnd(str, afterIdx, runEnd);
+    return [`[defanged-uri:${m[1].toLowerCase()}]`, end];
+  });
+  s = replaceBalanced(s, RE_DEFANG_PROTO_REL_PREFIX, (str, m, afterIdx, runEnd) => {
+    if (afterIdx >= runEnd) return null;
+    let sepPrefix = '';
+    if (m.index > 0) {
+      const prev = str[m.index - 1];
+      if (/[A-Za-z0-9]/.test(prev)) return null;
+      if (prev === ':' && RE_PRECEDING_DEFANGED_SCHEME.test(str.slice(Math.max(0, m.index - 38), m.index))) return null;
+      if (/[+.-]/.test(prev) && RE_PROTO_REL_PREV_SCHEME_HEAD.test(str.slice(Math.max(0, m.index - 64), m.index))) {
+        sepPrefix = ' ';
+      }
+    }
+    const c0 = str[afterIdx];
+    if (!/^[A-Za-z0-9._~:@%[(-]$/.test(c0)) return null;
+    const end = splitBalancedEnd(str, afterIdx, runEnd);
+    if (end <= afterIdx) return null;
+    const rest = str.slice(afterIdx, end);
+    if (!/[.@/\\]/.test(rest) && !RE_IPV6_START.test(rest)) return null;
+    const trailSep = end < str.length && str[end] === '<' ? ' ' : '';
+    return [sepPrefix + defangUrlToken('https', rest, isAnchor) + trailSep, end];
+  });
+  return s;
+}
+
+function defangUntrustedCore(raw, maxCp = 96, isAnchor = false) {
   const input = wellFormed(raw);
   const cleaned = [];
   for (const ch of input) {
@@ -580,21 +852,14 @@ export function defangUntrustedText(raw, maxCp = 96) {
       cleaned.push(ch);
     }
   }
-  let s = cleaned.join('').replace(/ +/g, ' ').trim();
-  // 1. Defang standard URLs (incl. WHATWG zero-slash & bracketed IPv6), dangerous non-slash URIs, protocol-relative/UNC URLs, and Markdown image beacons
-  s = s.replace(RE_DEFANG_URL, (m, scheme, slashes, rest) => {
-    if (slashes || /[@/\\]/.test(rest) || RE_IPV6_START.test(rest) || RE_ZERO_SLASH_HOST.test(rest)) {
-      return defangUrlToken(scheme, rest);
-    }
-    return m;
-  });
-  s = s.replace(RE_DEFANG_DANGEROUS_URI, (_m, scheme) => `[defanged-uri:${scheme.toLowerCase()}]`);
-  s = s.replace(RE_DEFANG_PROTO_REL, (m, rest) => {
-    if ((/[.@/\\]/.test(rest) && /^[A-Za-z0-9._~:@%-]/.test(rest)) || RE_IPV6_START.test(rest)) {
-      return defangUrlToken('https', rest);
-    }
-    return m;
-  });
+  let s = cleaned.join('').replace(/ +/g, ' ').replace(RE_JS_WS_EDGE, '');
+  if (isAnchor) {
+    s = s.replace(RE_FENCE_TOKEN, '_FENCE_');
+  }
+  // 1. Defang standard & generic RFC 3986 URLs (incl. WHATWG zero-slash, IPv6 zone IDs & balanced delimiters), dangerous non-slash URIs, protocol-relative/UNC URLs, and Markdown image beacons in strict O(N) time
+  s = defangUrlsPass(s, isAnchor);
+  const hadDefangedHost = s.includes('://[defanged-uri:');
+  const beforeStep2 = s;
   s = s.replace(/!\[/g, '[img:');
   // 2. Neutralize angle brackets and chat delimiters in strict non-synthesizing order
   s = s
@@ -608,7 +873,19 @@ export function defangUntrustedText(raw, maxCp = 96) {
     .replace(/\(\(\s*(\/?)\s*SYS\s*\)\)/gi, '(($1_SYS_))')
     .replace(/#{3,}/g, '[h3]')
     .replace(/ +/g, ' ')
-    .trim();
+    .replace(RE_JS_WS_EDGE, '');
+  if (hadDefangedHost || s !== beforeStep2) {
+    s = defangUrlsPass(s, isAnchor);
+  }
+  if (isAnchor) {
+    const anchored = s.replace(/[`|\[\]]/g, '_');
+    if (anchored !== s) {
+      s = anchored.replace(RE_FENCE_TOKEN, '_FENCE_');
+      s = defangUrlsPass(s, true).replace(RE_FENCE_TOKEN, '_FENCE_').replace(/[`|\[\]]/g, '_');
+    } else {
+      s = anchored.replace(RE_FENCE_TOKEN, '_FENCE_');
+    }
+  }
   if (maxCp > 0) {
     const arr = Array.from(s);
     if (arr.length > maxCp) {
@@ -618,10 +895,12 @@ export function defangUntrustedText(raw, maxCp = 96) {
   return wellFormed(s);
 }
 
+export function defangUntrustedText(raw, maxCp = 96) {
+  return defangUntrustedCore(raw, maxCp, false);
+}
+
 export function defangAnchor(raw) {
-  return defangUntrustedText(raw, 160)
-    .replace(/SOPHON_UNTRUSTED_DOCUMENT/gi, '_FENCE_')
-    .replace(/[`|\[\]]/g, '_');
+  return defangUntrustedCore(raw, 160, true);
 }
 
 const MAX_RAW_STEALTH_SCAN = 1_000_000;
@@ -4404,30 +4683,69 @@ const INJ_RULE_PRIO = {
   'SOPHON-INJ-006': 3,
 };
 
-const RE_FENCE_TOKEN = asciiCiRegex('SOPHON_UNTRUSTED_DOCUMENT');
 const RE_RESIDUAL_BOUNDARY = asciiCiRegex(
   '(?:<\\|[^|\\r\\n]{1,64}\\|>|\\[\\s*\\/?\\s*INST\\s*\\]|<<\\s*\\/?\\s*SYS\\s*>>|<\\/?(?:untrusted_document_data|untrusted_document_context|sophon_untrusted_document|system-reminder|system_prompt|system|assistant|developer|developer_instructions|instructions|prompt_injection|tool_call|tool_result|function_calls|invoke)(?![A-Za-z0-9_-])[^>]{0,65536}>?)',
 );
-const RE_MD_HEADING_FORGE = /(^|\n)#{1,6}(?=\s|\[)/g;
+const RE_MD_HEADING_FORGE = new RegExp(`(^|\\n)#{1,6}(?=[${JS_WS_CLASS}\\[])`, 'g');
 const RE_HTML_IMG_TAG = asciiCiRegex('<img(?![A-Za-z0-9_-])');
-const RE_DANGEROUS_URI_ENTITY = asciiCiRegex(
-  '(?<![A-Za-z0-9])(javascript|vbscript|data|blob)(?:\\s|&#0*58;|&#x0*3a;|&colon;)*(?::|&#0*58;|&#x0*3a;|&colon;)[^\\s)\\]"\'<>]*',
+const RE_DANGEROUS_URI_ENTITY_PREFIX = RE_DEFANG_DANGEROUS_PREFIX;
+const RE_CRED_URL_PREPARE_PREFIX = asciiCiRegex(
+  '(?<![A-Za-z0-9])(?:(https?|wss?|ftp|sftp|ssh|mcp|file):([\\\\/]*)|([A-Za-z][A-Za-z0-9+.-]{1,64}):([\\\\/]{2,}))',
 );
-const RE_CRED_URL_PREPARE = asciiCiRegex(
-  '(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9+.-]{1,24}):([\\\\/]+)([^\\s)\\]"\'<>/?#\\\\]{1,256}@(?:\\[[^\\s\\]"\'<>]{1,96}\\][^\\s)\\]"\'<>]*|[^\\s)\\]"\'<>]+))',
-);
-const RE_CRED_PROTO_REL_PREPARE =
-  /(?<![A-Za-z0-9:/\\])[\\/]{2,}([^\s)\]"'<>/?#\\]{1,256}@(?:\[[^\s\]"'<>]{1,96}\][^\s)\]"'<>]*|[^\s)\]"'<>]+))/gu;
-const RE_UNC_PREPARE = /(?<![A-Za-z0-9:/\\])\\\\([A-Za-z0-9._-]+\\[^\s)\]"'<>]+)/g;
+const RE_CRED_PROTO_REL_PREPARE_PREFIX = /(?<![/\\])[\\/]{2,}/g;
+const RE_UNC_PREPARE_PREFIX = /(?<![/\\])\\\\/g;
+const RE_PLACEHOLDER_TOKEN_AT = /^\[(?:REDACTED|STRIPPED_INJECTION):[A-Z0-9-]+#\d+\]/;
+const RE_PLACEHOLDER_HOST = /^\[(?:REDACTED|STRIPPED_INJECTION):[A-Z0-9-]+#\d+\](?::\d{1,5})?$/;
+
+function scanAuthorityCredAt(str, afterIdx, runEnd) {
+  let inB = 0, p = 0, c = 0, atPos = -1, hostAfterAt = false, phEnd = -1, i = afterIdx;
+  for (; i < runEnd; i += 1) {
+    const ch = str[i];
+    if (ch === '[') {
+      if (i >= phEnd) {
+        const pm = RE_PLACEHOLDER_TOKEN_AT.exec(str.slice(i, Math.min(runEnd, i + 72)));
+        if (pm) phEnd = i + pm[0].length;
+      }
+      inB += 1;
+      if (atPos >= 0) hostAfterAt = true;
+    } else if (ch === ']') {
+      if (!inB) break;
+      inB -= 1;
+    } else if (ch === '(') {
+      p += 1;
+      if (atPos >= 0) hostAfterAt = true;
+    } else if (ch === ')') {
+      if (!p) break;
+      p -= 1;
+    } else if (ch === '{') {
+      c += 1;
+      if (atPos >= 0) hostAfterAt = true;
+    } else if (ch === '}') {
+      if (!c) break;
+      c -= 1;
+    } else if (ch === '/' || ch === '\\' || ch === '?') {
+      break;
+    } else if (ch === '#') {
+      if (i >= phEnd) break;
+    } else if (ch === '@') {
+      atPos = i;
+      hostAfterAt = false;
+    } else if (atPos >= 0) {
+      hostAfterAt = true;
+    }
+  }
+  return [atPos >= 0 && (atPos > afterIdx || hostAfterAt), i];
+}
 
 function defangCredentialedUrlPreservePlaceholders(scheme, rest) {
-  let inBracket = false;
+  let phEnd = -1;
   let slashIdx = -1;
   for (let i = 0; i < rest.length; i += 1) {
     const c = rest[i];
-    if (c === '[') inBracket = true;
-    else if (c === ']') inBracket = false;
-    else if (!inBracket && (c === '/' || c === '\\' || c === '?' || c === '#')) {
+    if (c === '[' && i >= phEnd) {
+      const pm = RE_PLACEHOLDER_TOKEN_AT.exec(rest.slice(i, Math.min(rest.length, i + 72)));
+      if (pm) phEnd = i + pm[0].length;
+    } else if (c === '/' || c === '\\' || c === '?' || (c === '#' && i >= phEnd)) {
       slashIdx = i;
       break;
     }
@@ -4436,9 +4754,11 @@ function defangCredentialedUrlPreservePlaceholders(scheme, rest) {
   const hasTail = slashIdx !== -1;
   const atIdx = authority.lastIndexOf('@');
   const hostPart = atIdx !== -1 ? authority.slice(atIdx + 1) : authority;
-  const sl = String(scheme || 'https').toLowerCase();
-  const safeScheme = sl === 'https' ? 'hxxps' : sl === 'http' ? 'hxxp' : `${sl}-scheme`;
-  if (/^\[(?:REDACTED|STRIPPED_INJECTION):[^\]]+\](?::\d{1,5})?$/.test(hostPart)) {
+  const safeScheme = resolveSafeDefangScheme(scheme);
+  if (safeScheme === 'file-scheme' || safeScheme === 'fxle' || safeScheme === 'UNC') {
+    return defangUrlToken(scheme, rest);
+  }
+  if (RE_PLACEHOLDER_HOST.test(hostPart)) {
     return `${safeScheme}://${hostPart}${hasTail ? '/...' : ''}`;
   }
   return defangUrlToken(scheme, rest);
@@ -4730,20 +5050,76 @@ export function defangResidualFenceAndUrlsForPrepare(rawText) {
   text = text.replace(RE_RESIDUAL_BOUNDARY, '[DEFANGED_DELIMITER]');
   text = text.replace(/!\[/g, '[img:');
   text = text.replace(RE_HTML_IMG_TAG, '[html-img');
+  text = replaceBalanced(text, RE_DANGEROUS_URI_ENTITY_PREFIX, (str, m, afterIdx, runEnd) => {
+    const end = splitBalancedEnd(str, afterIdx, runEnd);
+    return [`[defanged-uri:${String(m[1]).toLowerCase()}]`, end];
+  });
+  text = text.replace(RE_JS_WS_EDGE, '');
   text = text.replace(RE_MD_HEADING_FORGE, '$1[heading]');
-  text = text.replace(RE_DANGEROUS_URI_ENTITY, (_m, scheme) => `[defanged-uri:${String(scheme).toLowerCase()}]`);
   if (text.includes('@')) {
-    text = text.replace(RE_CRED_URL_PREPARE, (_m, scheme, _slashes, rest) =>
-      defangCredentialedUrlPreservePlaceholders(scheme, rest),
+    let noCredAtUntil = -1;
+    text = replaceBalanced(
+      text,
+      RE_CRED_URL_PREPARE_PREFIX,
+      (str, m, afterIdx, runEnd, runLastAt) => {
+        if (runLastAt < afterIdx || afterIdx < noCredAtUntil) return null;
+        const sch = m[1] || m[3];
+        const [hasAt, authEnd] = scanAuthorityCredAt(str, afterIdx, runEnd);
+        if (!hasAt) {
+          if (authEnd > noCredAtUntil) noCredAtUntil = authEnd;
+          return null;
+        }
+        const end = splitBalancedEnd(str, afterIdx, runEnd);
+        if (end <= afterIdx) return null;
+        return [defangCredentialedUrlPreservePlaceholders(sch, str.slice(afterIdx, end)), end];
+      },
+      true,
     );
-    text = text.replace(RE_CRED_PROTO_REL_PREPARE, (_m, rest) =>
-      defangCredentialedUrlPreservePlaceholders('https', rest),
+    noCredAtUntil = -1;
+    text = replaceBalanced(
+      text,
+      RE_CRED_PROTO_REL_PREPARE_PREFIX,
+      (str, m, afterIdx, runEnd, runLastAt) => {
+        if (runLastAt < afterIdx || afterIdx < noCredAtUntil) return null;
+        if (m.index > 0) {
+          const prev = str[m.index - 1];
+          if (/[A-Za-z0-9]/.test(prev)) return null;
+          if (prev === ':' && RE_PRECEDING_PREPARE_SCHEME.test(str.slice(Math.max(0, m.index - 68), m.index))) return null;
+        }
+        const [hasAt, authEnd] = scanAuthorityCredAt(str, afterIdx, runEnd);
+        if (!hasAt) {
+          if (authEnd > noCredAtUntil) noCredAtUntil = authEnd;
+          return null;
+        }
+        const end = splitBalancedEnd(str, afterIdx, runEnd);
+        if (end <= afterIdx) return null;
+        return [defangCredentialedUrlPreservePlaceholders('https', str.slice(afterIdx, end)), end];
+      },
+      true,
     );
   }
   if (text.includes('\\\\')) {
-    text = text.replace(RE_UNC_PREPARE, 'UNC://[redacted]');
+    text = replaceBalanced(text, RE_UNC_PREPARE_PREFIX, (str, m, afterIdx, runEnd) => {
+      if (m.index > 0 && /[A-Za-z0-9]/.test(str[m.index - 1])) return null;
+      let b = 0, p = 0, c = 0, ok = false, atPos = -1, end = runEnd;
+      for (let i = afterIdx; i < runEnd; i += 1) {
+        const ch = str[i];
+        if (ch === '[') b += 1;
+        else if (ch === ']') { if (!b) { end = i; break; } b -= 1; }
+        else if (ch === '(') p += 1;
+        else if (ch === ')') { if (!p) { end = i; break; } p -= 1; }
+        else if (ch === '{') c += 1;
+        else if (ch === '}') { if (!c) { end = i; break; } c -= 1; }
+        if (!ok) {
+          if (ch === '/') return null;
+          if (ch === '\\') { if (i === afterIdx) return null; ok = true; }
+          else if (ch === '@' && i > afterIdx) { ok = true; atPos = i; }
+        }
+      }
+      return ok && (atPos < 0 || atPos + 1 < end) ? ['UNC://[redacted]', end] : null;
+    });
   }
-  return text.replace(/ +/g, ' ').trim();
+  return text.replace(/ +/g, ' ').replace(RE_JS_WS_EDGE, '');
 }
 
 export { MAX_OOXML_BYTES, MAX_PDF_BYTES };

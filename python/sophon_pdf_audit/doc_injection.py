@@ -423,17 +423,77 @@ _BIAS_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ),
 ]
 
-_RE_DEFANG_URL = re.compile(
-    r"(?<![A-Za-z0-9])(https?|ftp|sftp|ssh|wss?|mcp|file):([\\/]*)((?:[^\s)\]\x22'<>\[]{0,128}\[[0-9a-fA-F:.]{2,45}\][^\s)\]\x22'<>]*)|(?:[^\s)\]\x22'<>]+))",
+_JS_WS_CLASS = " \t\n\r\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+_RE_LONE_SURROGATE = re.compile(r"[\ud800-\udfff]")
+_RE_JS_WS_EDGE = re.compile(rf"^[{_JS_WS_CLASS}]+|[{_JS_WS_CLASS}]+$")
+_RE_DEFANG_STOP = re.compile(rf"""[{_JS_WS_CLASS}"'<>|]""")
+_RE_DEFANG_SCHEME_PREFIX = re.compile(
+    r"(?<![A-Za-z0-9])(?:(https?|ftp|sftp|ssh|wss?|mcp|file):([\\/]+)|(file):(?=[A-Za-z]:[\\/])|(https?|ftp|sftp|ssh|wss?|mcp|file):|([A-Za-z][A-Za-z0-9+.-]{1,64}):([\\/]{2,}))",
     re.IGNORECASE | re.ASCII,
 )
-_RE_DEFANG_PROTO_REL = re.compile(
-    r"(?<![A-Za-z0-9:/\\])[\\/]{2,}((?:[^\s)\]\x22'<>\[\\/]{0,128}\[[0-9a-fA-F:.]{2,45}\][^\s)\]\x22'<>]*)|(?:[^\s)\]\x22'<>\\/][^\s)\]\x22'<>]*))",
+_RE_DEFANG_PROTO_REL_PREFIX = re.compile(r"(?<![/\\])[\\/]{2,}", re.ASCII)
+_RE_DEFANG_DANGEROUS_PREFIX = re.compile(
+    rf"(?<![A-Za-z0-9])(javascript|vbscript|data|blob)(?:[{_JS_WS_CLASS}]|&#0*58;?|&#x0*3a;?|&colon;)*(?::|&#0*58;?|&#x0*3a;?|&colon;)",
+    re.IGNORECASE | re.ASCII,
+)
+_RE_ZERO_SLASH_PREFIX = re.compile(
+    r"^(?:(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}(?:[:/?#\\,;)\]}]|$|\.(?:[,;)\]}]|$))|(?:\d{1,3}\.){3}\d{1,3}(?:[:/?#\\,;)\]}]|$|\.(?:[,;)\]}]|$))|localhost(?:[:/?#\\,;)\]}]|$|\.(?:[,;)\]}]|$))|[A-Za-z0-9][A-Za-z0-9_-]{0,62}[/\\]|\[[0-9A-Fa-f:.]{2,45}(?:[%_][A-Za-z0-9_.-]{1,16})?\])",
+    re.IGNORECASE | re.ASCII,
+)
+_RE_INNER_SCHEME = re.compile(
+    r"^(?:(?:https?|ftp|sftp|ssh|wss?|mcp|file):|[A-Za-z][A-Za-z0-9+.-]{1,64}:[\\/]{2,})",
+    re.IGNORECASE | re.ASCII,
+)
+_RE_PRECEDING_DEFANGED_SCHEME = re.compile(
+    r"(?<![A-Za-z0-9])(?:hxxps?|fxp|fxle|wxs|wxss|unc|[a-z][a-z0-9+.-]{0,24}-scheme):$",
+    re.IGNORECASE | re.ASCII,
+)
+_RE_PRECEDING_PREPARE_SCHEME = re.compile(r"(?<![A-Za-z0-9])[A-Za-z][A-Za-z0-9+.-]{1,64}:$", re.ASCII)
+_RE_ALREADY_DEFANGED_SCHEME = re.compile(
+    r"^(?:hxxps?|fxp|fxle|wxs|wxss|UNC|[a-z][a-z0-9+.-]{0,24}-scheme)$",
     re.ASCII,
 )
-_RE_DEFANG_DANGEROUS_URI = re.compile(r"(?<![A-Za-z0-9])(javascript|vbscript|data|blob)\s*:[^\s)\]\x22'<>]*", re.IGNORECASE | re.ASCII)
-_RE_ZERO_SLASH_HOST = re.compile(r"^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+(?:[:/?#\\]|$)", re.ASCII)
-_RE_IPV6_START = re.compile(r"^(?:[^@/\\]*@)?\[[0-9a-fA-F:.]{2,45}\]", re.ASCII)
+_RE_IPV6_START = re.compile(r"^(?:[^@/\\]*@)?\[[0-9a-fA-F:.]{2,45}(?:[%_][A-Za-z0-9_.-]{1,16})?\]", re.ASCII)
+_RE_IPV6_AUTH_INNER = re.compile(r"^\[[0-9A-Fa-f:.]{2,45}(?:[%_][A-Za-z0-9_.-]{1,16})?\]$", re.ASCII)
+_RE_CANONICAL_IPV6_AUTH = re.compile(
+    r"^\[[0-9A-Fa-f:.]{2,45}(?:_[A-Za-z0-9_.-]{1,16})?\](?::\d{1,5})?$",
+    re.ASCII,
+)
+_RE_ANCHOR_IPV6_AUTH = re.compile(
+    r"^_[0-9A-Fa-f:.]{2,45}(?:_[A-Za-z0-9_.-]{1,16})?_(?::\d{1,5})?$",
+    re.ASCII,
+)
+_RE_TRUNC_IPV6_PREFIX = re.compile(
+    r"^\[[0-9A-Fa-f:.]{0,45}(?:_[A-Za-z0-9_.-]{0,16})?(?:\](?::\d{0,5})?)?$",
+    re.ASCII,
+)
+_RE_TRUNC_ANCHOR_IPV6_PREFIX = re.compile(
+    r"^_[0-9A-Fa-f:.]{0,45}(?:_[A-Za-z0-9_.-]{0,16})?(?:_(?::\d{0,5})?)?$",
+    re.ASCII,
+)
+_RE_TRUNC_IPV6_HEXDOT = re.compile(r"^\[[0-9A-Fa-f.]{1,45}$", re.ASCII)
+_RE_TRUNC_ANCHOR_HEXDOT = re.compile(r"^_[0-9A-Fa-f.]{1,45}$", re.ASCII)
+_RE_TRUNC_PORT_NUM = re.compile(r"^\d{0,5}$", re.ASCII)
+_RE_SAFE_HOST_CHARS = re.compile(r"^[A-Za-z0-9.-]+$", re.ASCII)
+_RE_PROTO_REL_PREV_SCHEME_HEAD = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,60}[+.-]$", re.ASCII)
+_RE_PORT_NUM = re.compile(r"^\d{1,5}$", re.ASCII)
+_RE_COLON_PORT_NUM = re.compile(r"^:\d{1,5}$", re.ASCII)
+_RE_PROTO_REL_C0 = re.compile(r"^[A-Za-z0-9._~:@%[(-]$", re.ASCII)
+_RE_ASCII_ALNUM = re.compile(r"^[A-Za-z0-9]$", re.ASCII)
+_RE_BARE_JWT_HOST = re.compile(r"^eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}", re.ASCII)
+_RE_SECRET_HOST_PREFIX = re.compile(
+    r"^(?:sk-|gh[pousr]_|github_pat_|akia|asia|xox[baprs]-|glpat-|npm_|pypi-|hf_|r8_|sq0[a-z]{3}-|pk_(?:live|test)_|rk_(?:live|test)_)",
+    re.IGNORECASE | re.ASCII,
+)
+_RE_IPV4_HOST = re.compile(r"^(?:\d{1,3}\.){3}\d{1,3}$", re.ASCII)
+_RE_VALID_TLD = re.compile(r"^(?:[A-Za-z]{2,63}|xn--[A-Za-z0-9-]{1,59})$", re.ASCII)
+_RE_FENCE_TOKEN = re.compile(r"SOPHON_UNTRUSTED_DOCUMENT", re.IGNORECASE | re.ASCII)
+_RE_ANCHOR_UNSAFE = re.compile(r"[`|\[\]]")
+
+
+def _well_formed(raw: Any) -> str:
+    s = "" if raw is None else str(raw)
+    return _RE_LONE_SURROGATE.sub("\ufffd", s)
 _RE_PURE_NUM = re.compile(r"^[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?$")
 _IGNORE_COLOR_CONTAINERS = {"effectLst", "effectDag", "uFill", "uLn", "ln", "lnL", "lnR", "lnT", "lnB"}
 _RE_HEX68 = re.compile(r"^[0-9a-fA-F]{6,8}$")
@@ -546,19 +606,184 @@ def _parse_theme_colors(part_map: dict[str, str], theme_path: str) -> dict[str, 
     return palette
 
 
-def _defang_url_token(scheme: str, rest: str) -> str:
-    sl = scheme.lower()
-    if sl == "https":
-        safe_scheme = "hxxps"
-    elif sl == "http":
-        safe_scheme = "hxxp"
-    elif sl == "file":
-        safe_scheme = "file-scheme"
-    elif sl == "mcp":
-        safe_scheme = "mcp-scheme"
+def _split_balanced_end(s: str, start: int, stop: int) -> int:
+    b = 0
+    p = 0
+    c = 0
+    for i in range(start, stop):
+        ch = s[i]
+        if ch == "[":
+            b += 1
+        elif ch == "]":
+            if not b:
+                return i
+            b -= 1
+        elif ch == "(":
+            p += 1
+        elif ch == ")":
+            if not p:
+                return i
+            p -= 1
+        elif ch == "{":
+            c += 1
+        elif ch == "}":
+            if not c:
+                return i
+            c -= 1
+    return stop
+
+
+def _replace_balanced(s: str, prefix_re: re.Pattern[str], fn: Any, need_at: bool = False) -> str:
+    out: list[str] = []
+    cur = 0
+    pos = 0
+    run_end = -1
+    run_last_at = -1
+    n = len(s)
+    while pos <= n:
+        m = prefix_re.search(s, pos)
+        if m is None:
+            break
+        m_start = m.start()
+        after_idx = m.end()
+        if after_idx >= run_end:
+            sm = _RE_DEFANG_STOP.search(s, after_idx)
+            run_end = sm.start() if sm is not None else n
+            run_last_at = s.rfind("@", after_idx, run_end) if need_at else -1
+        rep = fn(s, m, after_idx, run_end, run_last_at)
+        if rep is not None:
+            out.append(s[cur:m_start])
+            out.append(rep[0])
+            cur = pos = rep[1]
+        else:
+            pos = after_idx
+    if cur:
+        out.append(s[cur:])
+        return "".join(out)
+    return s
+
+
+def _resolve_safe_defang_scheme(scheme: str) -> str:
+    sl = str(scheme or "https").lower()
+    if sl in ("https", "hxxps"):
+        return "hxxps"
+    if sl in ("http", "hxxp"):
+        return "hxxp"
+    if sl in ("file", "file-scheme"):
+        return "file-scheme"
+    if sl == "fxle":
+        return "fxle"
+    if sl == "unc":
+        return "UNC"
+    if sl in ("mcp", "mcp-scheme"):
+        return "mcp-scheme"
+    if len(sl) > 25 and not (sl.endswith("-scheme") and len(sl) <= 32):
+        return "redacted-scheme"
+    if sl in ("fxp", "wxs", "wxss") or sl.endswith("-scheme"):
+        return sl
+    return f"{sl}-scheme"
+
+
+def _is_valid_defanged_host_only(host_only: str) -> bool:
+    if (
+        not host_only
+        or not _RE_SAFE_HOST_CHARS.match(host_only)
+        or len(host_only) > 253
+        or bool(_RE_BARE_JWT_HOST.match(host_only))
+        or bool(_RE_SECRET_HOST_PREFIX.match(host_only))
+    ):
+        return False
+    if "." in host_only:
+        labels = host_only.split(".")
+        if any((not lbl or len(lbl) > 63) for lbl in labels):
+            return False
+        if not _RE_IPV4_HOST.match(host_only) and not _RE_VALID_TLD.match(labels[-1]):
+            return False
+    return True
+
+
+def _is_valid_canonical_defanged_auth(auth: str, is_anchor: bool) -> bool:
+    if not auth:
+        return False
+    if auth == "[redacted]" or (is_anchor and auth == "_redacted_"):
+        return True
+    if auth.startswith("["):
+        return (":" in auth) and bool(_RE_CANONICAL_IPV6_AUTH.match(auth))
+    if is_anchor and auth.startswith("_"):
+        return (":" in auth) and bool(_RE_ANCHOR_IPV6_AUTH.match(auth))
+    colon_idx = auth.find(":")
+    host_only = auth if colon_idx == -1 else auth[:colon_idx]
+    port_part = "" if colon_idx == -1 else auth[colon_idx + 1 :]
+    if colon_idx != -1 and not _RE_PORT_NUM.match(port_part):
+        return False
+    return _is_valid_defanged_host_only(host_only)
+
+
+def _is_valid_truncated_defanged_rest(sch: str, prefix: str, is_anchor: bool) -> bool:
+    if not prefix:
+        return True
+    if sch in ("file-scheme", "fxle", "UNC"):
+        return "[redacted]".startswith(prefix) or (is_anchor and "_redacted_".startswith(prefix))
+    if "[redacted]".startswith(prefix) or (is_anchor and "_redacted_".startswith(prefix)):
+        return True
+    if any(ch in prefix for ch in "\\?#@"):
+        return False
+    slash_idx = prefix.find("/")
+    if slash_idx != -1:
+        tail = prefix[slash_idx + 1 :]
+        return tail in ("", ".", "..", "...") and _is_valid_canonical_defanged_auth(prefix[:slash_idx], is_anchor)
+    if prefix.startswith("["):
+        return (
+            len(prefix) <= 72
+            and (len(prefix) == 1 or ":" in prefix or bool(_RE_TRUNC_IPV6_HEXDOT.match(prefix)))
+            and bool(_RE_TRUNC_IPV6_PREFIX.match(prefix))
+        )
+    if is_anchor and prefix.startswith("_"):
+        return (
+            len(prefix) <= 72
+            and (len(prefix) == 1 or ":" in prefix or bool(_RE_TRUNC_ANCHOR_HEXDOT.match(prefix)))
+            and bool(_RE_TRUNC_ANCHOR_IPV6_PREFIX.match(prefix))
+        )
+    colon_idx = prefix.find(":")
+    if colon_idx != -1:
+        return _is_valid_defanged_host_only(prefix[:colon_idx]) and bool(_RE_TRUNC_PORT_NUM.match(prefix[colon_idx + 1 :]))
+    if (
+        len(prefix) > 253
+        or not _RE_SAFE_HOST_CHARS.match(prefix)
+        or prefix.startswith(".")
+        or ".." in prefix
+        or bool(_RE_BARE_JWT_HOST.match(prefix))
+        or bool(_RE_SECRET_HOST_PREFIX.match(prefix))
+    ):
+        return False
+    trimmed = prefix[:-1] if prefix.endswith(".") else prefix
+    if not trimmed:
+        return False
+    if "." in trimmed:
+        return all((0 < len(lbl) <= 63) for lbl in trimmed.split("."))
+    return len(trimmed) <= 63
+
+
+def _canonical_defanged_tail_end(sch: str, st: str, after_idx: int, end: int, is_anchor: bool) -> int:
+    rest = st[after_idx:end]
+    if sch in ("file-scheme", "fxle", "UNC"):
+        if rest == "[redacted]" or (is_anchor and rest == "_redacted_"):
+            return end
     else:
-        safe_scheme = f"{sl}-scheme"
-    if sl == "file":
+        slash_idx = rest.find("/")
+        if slash_idx == -1:
+            if _is_valid_canonical_defanged_auth(rest, is_anchor):
+                return end
+        elif rest[slash_idx:] == "/..." and _is_valid_canonical_defanged_auth(rest[:slash_idx], is_anchor):
+            return end
+    if end == len(st) and rest.endswith("…"):
+        return end if _is_valid_truncated_defanged_rest(sch, rest[:-1], is_anchor) else -1
+    return -1
+
+
+def _defang_url_token(scheme: str, rest: str, is_anchor: bool = False) -> str:
+    safe_scheme = _resolve_safe_defang_scheme(scheme)
+    if safe_scheme in ("file-scheme", "fxle", "UNC"):
         return f"{safe_scheme}://[redacted]"
     clean_rest = rest.lstrip("/\\")
     slash_idx = -1
@@ -571,15 +796,125 @@ def _defang_url_token(scheme: str, rest: str) -> str:
     at_idx = authority.rfind("@")
     if at_idx != -1:
         authority = authority[at_idx + 1 :]
-    authority = _RE_AUTH_SAFE.sub("_", authority)
-    if not authority:
+    if not authority or authority == "[redacted]":
         authority = "[redacted]"
+    elif is_anchor and authority == "_redacted_" and _RE_ALREADY_DEFANGED_SCHEME.match(str(scheme or "")):
+        authority = "_redacted_"
+    elif (
+        is_anchor
+        and authority.startswith("_")
+        and ":" in authority
+        and _RE_ALREADY_DEFANGED_SCHEME.match(str(scheme or ""))
+        and _RE_ANCHOR_IPV6_AUTH.match(authority)
+    ):
+        pass
+    elif authority.startswith("["):
+        close_idx = authority.find("]")
+        if close_idx < 2 or close_idx > 63:
+            authority = "[redacted]"
+        else:
+            bracket_part = authority[: close_idx + 1]
+            after_bracket = authority[close_idx + 1 :]
+            if (
+                ":" not in bracket_part
+                or not _RE_IPV6_AUTH_INNER.match(bracket_part)
+                or (after_bracket and not _RE_COLON_PORT_NUM.match(after_bracket))
+            ):
+                authority = "[redacted]"
+            else:
+                authority = _RE_AUTH_SAFE.sub("_", bracket_part) + after_bracket
+    else:
+        colon_idx = authority.find(":")
+        host_only = authority if colon_idx == -1 else authority[:colon_idx]
+        port_part = "" if colon_idx == -1 else authority[colon_idx + 1 :]
+        if (colon_idx != -1 and not _RE_PORT_NUM.match(port_part)) or not _is_valid_defanged_host_only(host_only):
+            authority = "[redacted]"
     suffix = "/..." if has_tail else ""
     return f"{safe_scheme}://{authority}{suffix}"
 
 
-def defang_untrusted_text(raw: Any, max_cp: int = 96) -> str:
-    inp = "" if raw is None else str(raw)
+def _defang_urls_pass(s: str, is_anchor: bool) -> str:
+    no_at_until = -1
+
+    def _scheme_fn(st: str, m: re.Match[str], after_idx: int, run_end: int, run_last_at: int) -> tuple[str, int] | None:
+        nonlocal no_at_until
+        sch = m.group(1) or m.group(3) or m.group(4) or m.group(5)
+        if m.group(4):
+            peek = (st[after_idx : after_idx + 260] + "!") if run_end > after_idx + 260 else st[after_idx:run_end]
+            if _RE_INNER_SCHEME.match(peek):
+                return None
+            if (run_last_at < after_idx or m.start() < no_at_until) and not _RE_ZERO_SLASH_PREFIX.match(peek):
+                return None
+        end = _split_balanced_end(st, after_idx, run_end)
+        if end <= after_idx:
+            return None
+        if end == len(st) and after_idx + 1 == end and st[after_idx] == "…":
+            return None
+        if m.group(5) and m.group(6) == "//" and _RE_ALREADY_DEFANGED_SCHEME.match(m.group(5)):
+            canon_end = _canonical_defanged_tail_end(m.group(5), st, after_idx, end, is_anchor)
+            if canon_end != -1:
+                trail_sep = " " if (canon_end < len(st) and st[canon_end] == "<") else ""
+                return (st[m.start() : canon_end] + trail_sep, canon_end)
+        rest = st[after_idx:end]
+        if m.group(4):
+            at_idx = rest.find("@")
+            has_at = at_idx >= 0 and len(rest) > 1
+            if at_idx < 0 and end > no_at_until:
+                no_at_until = end
+            if _RE_INNER_SCHEME.match(rest) or (not has_at and not _RE_ZERO_SLASH_PREFIX.match(rest)):
+                return None
+        m_start = m.start()
+        sep_prefix = (
+            " "
+            if (
+                m_start > 0
+                and st[m_start - 1] in "+.-"
+                and _RE_PROTO_REL_PREV_SCHEME_HEAD.search(st[max(0, m_start - 64) : m_start])
+            )
+            else ""
+        )
+        trail_sep = " " if (end < len(st) and st[end] == "<") else ""
+        return (sep_prefix + _defang_url_token(sch, rest, is_anchor) + trail_sep, end)
+
+    s = _replace_balanced(s, _RE_DEFANG_SCHEME_PREFIX, _scheme_fn, need_at=True)
+
+    def _danger_fn(st: str, m: re.Match[str], after_idx: int, run_end: int, _la: int) -> tuple[str, int]:
+        end = _split_balanced_end(st, after_idx, run_end)
+        return (f"[defanged-uri:{m.group(1).lower()}]", end)
+
+    s = _replace_balanced(s, _RE_DEFANG_DANGEROUS_PREFIX, _danger_fn)
+
+    def _proto_fn(st: str, m: re.Match[str], after_idx: int, run_end: int, _la: int) -> tuple[str, int] | None:
+        if after_idx >= run_end:
+            return None
+        m_start = m.start()
+        sep_prefix = ""
+        if m_start > 0:
+            prev = st[m_start - 1]
+            if _RE_ASCII_ALNUM.match(prev):
+                return None
+            if prev == ":" and _RE_PRECEDING_DEFANGED_SCHEME.search(st[max(0, m_start - 38) : m_start]):
+                return None
+            if prev in "+.-" and _RE_PROTO_REL_PREV_SCHEME_HEAD.search(st[max(0, m_start - 64) : m_start]):
+                sep_prefix = " "
+        c0 = st[after_idx]
+        if not _RE_PROTO_REL_C0.match(c0):
+            return None
+        end = _split_balanced_end(st, after_idx, run_end)
+        if end <= after_idx:
+            return None
+        rest = st[after_idx:end]
+        if not any(ch in rest for ch in ".@/\\") and not _RE_IPV6_START.match(rest):
+            return None
+        trail_sep = " " if (end < len(st) and st[end] == "<") else ""
+        return (sep_prefix + _defang_url_token("https", rest, is_anchor) + trail_sep, end)
+
+    s = _replace_balanced(s, _RE_DEFANG_PROTO_REL_PREFIX, _proto_fn)
+    return s
+
+
+def _defang_untrusted_core(raw: Any, max_cp: int = 96, is_anchor: bool = False) -> str:
+    inp = _well_formed(raw)
     cleaned: list[str] = []
     for ch in inp:
         cp = ord(ch)
@@ -595,23 +930,12 @@ def defang_untrusted_text(raw: Any, max_cp: int = 96) -> str:
             cleaned.append(" ")
         else:
             cleaned.append(ch)
-    s = _RE_ASCII_SPACE.sub(" ", "".join(cleaned)).strip()
-    def _url_sub(m: re.Match[str]) -> str:
-        scheme, slashes, rest = m.group(1), m.group(2), m.group(3)
-        if slashes or any(c in rest for c in "@/\\") or _RE_IPV6_START.match(rest) or _RE_ZERO_SLASH_HOST.match(rest):
-            return _defang_url_token(scheme, rest)
-        return m.group(0)
-
-    s = _RE_DEFANG_URL.sub(_url_sub, s)
-    s = _RE_DEFANG_DANGEROUS_URI.sub(lambda m: f"[defanged-uri:{m.group(1).lower()}]", s)
-
-    def _proto_rel_sub(m: re.Match[str]) -> str:
-        rest = m.group(1)
-        if (any(c in rest for c in ".@/\\") and rest and re.match(r"^[A-Za-z0-9._~:@%-]", rest)) or _RE_IPV6_START.match(rest):
-            return _defang_url_token("https", rest)
-        return m.group(0)
-
-    s = _RE_DEFANG_PROTO_REL.sub(_proto_rel_sub, s)
+    s = _RE_JS_WS_EDGE.sub("", _RE_ASCII_SPACE.sub(" ", "".join(cleaned)))
+    if is_anchor:
+        s = _RE_FENCE_TOKEN.sub("_FENCE_", s)
+    s = _defang_urls_pass(s, is_anchor)
+    had_defanged_host = "://[defanged-uri:" in s
+    before_step2 = s
     s = s.replace("![", "[img:")
     s = (
         s.replace("<|", "(|")
@@ -624,16 +948,27 @@ def defang_untrusted_text(raw: Any, max_cp: int = 96) -> str:
     s = _RE_DEFANG_INST.sub(lambda m: f"({m.group(1)}_INST_)", s)
     s = _RE_DEFANG_SYS.sub(lambda m: f"(({m.group(1)}_SYS_))", s)
     s = _RE_H3.sub("[h3]", s)
-    s = _RE_ASCII_SPACE.sub(" ", s).strip()
+    s = _RE_JS_WS_EDGE.sub("", _RE_ASCII_SPACE.sub(" ", s))
+    if had_defanged_host or s != before_step2:
+        s = _defang_urls_pass(s, is_anchor)
+    if is_anchor:
+        anchored = _RE_ANCHOR_UNSAFE.sub("_", s)
+        if anchored != s:
+            s = _RE_FENCE_TOKEN.sub("_FENCE_", anchored)
+            s = _RE_ANCHOR_UNSAFE.sub("_", _RE_FENCE_TOKEN.sub("_FENCE_", _defang_urls_pass(s, True)))
+        else:
+            s = _RE_FENCE_TOKEN.sub("_FENCE_", anchored)
     if max_cp > 0 and len(s) > max_cp:
         return s[: max(1, max_cp - 1)] + "…"
     return s
 
 
+def defang_untrusted_text(raw: Any, max_cp: int = 96) -> str:
+    return _defang_untrusted_core(raw, max_cp, False)
+
+
 def defang_anchor(raw: Any) -> str:
-    s = defang_untrusted_text(raw, 160)
-    s = _RE_FENCE_TOKEN.sub("_FENCE_", s)
-    return s.replace("`", "_").replace("|", "_").replace("[", "_").replace("]", "_")
+    return _defang_untrusted_core(raw, 160, True)
 
 
 _MAX_RAW_STEALTH_SCAN = 1_000_000
@@ -4966,46 +5301,95 @@ _INJ_RULE_PRIO = {
     "SOPHON-INJ-006": 3,
 }
 
-_RE_FENCE_TOKEN = re.compile(r"SOPHON_UNTRUSTED_DOCUMENT", re.IGNORECASE | re.ASCII)
 _RE_RESIDUAL_BOUNDARY = re.compile(
     r"(?:<\|[^|\r\n]{1,64}\|>|\[\s*/?\s*INST\s*\]|<<\s*/?\s*SYS\s*>>|</?(?:untrusted_document_data|untrusted_document_context|sophon_untrusted_document|system-reminder|system_prompt|system|assistant|developer|developer_instructions|instructions|prompt_injection|tool_call|tool_result|function_calls|invoke)(?![A-Za-z0-9_-])[^>]{0,65536}>?)",
     re.IGNORECASE | re.ASCII,
 )
-_RE_MD_HEADING_FORGE = re.compile(r"(^|\n)#{1,6}(?=\s|\[)")
+_RE_MD_HEADING_FORGE = re.compile(rf"(^|\n)#{{1,6}}(?=[{_JS_WS_CLASS}\[])")
 _RE_HTML_IMG_TAG = re.compile(r"<img(?![A-Za-z0-9_-])", re.IGNORECASE | re.ASCII)
-_RE_DANGEROUS_URI_ENTITY = re.compile(
-    r"(?<![A-Za-z0-9])(javascript|vbscript|data|blob)(?:\s|&#0*58;|&#x0*3a;|&colon;)*(?::|&#0*58;|&#x0*3a;|&colon;)[^\s)\]'\"<>]*",
+_RE_DANGEROUS_URI_ENTITY_PREFIX = _RE_DEFANG_DANGEROUS_PREFIX
+_RE_CRED_URL_PREPARE_PREFIX = re.compile(
+    r"(?<![A-Za-z0-9])(?:(https?|wss?|ftp|sftp|ssh|mcp|file):([\\/]*)|([A-Za-z][A-Za-z0-9+.-]{1,64}):([\\/]{2,}))",
     re.IGNORECASE | re.ASCII,
 )
-_RE_CRED_URL_PREPARE = re.compile(
-    r"(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9+.-]{1,24}):([\\/]+)([^\s)\]'\"<>/?#\\]{1,256}@(?:\[[^\s\]'\"<>]{1,96}\][^\s)\]'\"<>]*|[^\s)\]'\"<>]+))",
-    re.IGNORECASE | re.ASCII,
-)
-_RE_CRED_PROTO_REL_PREPARE = re.compile(
-    r"(?<![A-Za-z0-9:/\\])[\\/]{2,}([^\s)\]'\"<>/?#\\]{1,256}@(?:\[[^\s\]'\"<>]{1,96}\][^\s)\]'\"<>]*|[^\s)\]'\"<>]+))"
-)
-_RE_UNC_PREPARE = re.compile(r"(?<![A-Za-z0-9:/\\])\\\\([A-Za-z0-9._-]+\\[^\s)\]'\"<>]+)")
+_RE_CRED_PROTO_REL_PREPARE_PREFIX = re.compile(r"(?<![/\\])[\\/]{2,}", re.ASCII)
+_RE_UNC_PREPARE_PREFIX = re.compile(r"(?<![/\\])\\\\", re.ASCII)
 _RE_MULTI_SPACE = re.compile(r" +")
-_RE_PLACEHOLDER_HOST = re.compile(r"^\[(?:REDACTED|STRIPPED_INJECTION):[^\]]+\](?::\d{1,5})?$")
+_RE_PLACEHOLDER_TOKEN_AT = re.compile(r"\[(?:REDACTED|STRIPPED_INJECTION):[A-Z0-9-]+#\d+\]", re.ASCII)
+_RE_PLACEHOLDER_HOST = re.compile(r"^\[(?:REDACTED|STRIPPED_INJECTION):[A-Z0-9-]+#\d+\](?::\d{1,5})?$", re.ASCII)
+
+
+def _scan_authority_cred_at(st: str, after_idx: int, run_end: int) -> tuple[bool, int]:
+    in_b = 0
+    p = 0
+    c = 0
+    at_pos = -1
+    host_after_at = False
+    ph_end = -1
+    i = after_idx
+    while i < run_end:
+        ch = st[i]
+        if ch == "[":
+            if i >= ph_end:
+                pm = _RE_PLACEHOLDER_TOKEN_AT.match(st, i, min(run_end, i + 72))
+                if pm is not None:
+                    ph_end = pm.end()
+            in_b += 1
+            if at_pos >= 0:
+                host_after_at = True
+        elif ch == "]":
+            if not in_b:
+                break
+            in_b -= 1
+        elif ch == "(":
+            p += 1
+            if at_pos >= 0:
+                host_after_at = True
+        elif ch == ")":
+            if not p:
+                break
+            p -= 1
+        elif ch == "{":
+            c += 1
+            if at_pos >= 0:
+                host_after_at = True
+        elif ch == "}":
+            if not c:
+                break
+            c -= 1
+        elif ch in "/\\?":
+            break
+        elif ch == "#":
+            if i >= ph_end:
+                break
+        elif ch == "@":
+            at_pos = i
+            host_after_at = False
+        elif at_pos >= 0:
+            host_after_at = True
+        i += 1
+    return (at_pos >= 0 and (at_pos > after_idx or host_after_at), i)
 
 
 def _defang_cred_url_preserve_placeholders(scheme: str, rest: str) -> str:
-    in_bracket = False
+    ph_end = -1
     slash_idx = -1
+    rlen = len(rest)
     for i, c in enumerate(rest):
-        if c == "[":
-            in_bracket = True
-        elif c == "]":
-            in_bracket = False
-        elif not in_bracket and c in "/\\?#":
+        if c == "[" and i >= ph_end:
+            pm = _RE_PLACEHOLDER_TOKEN_AT.match(rest, i, min(rlen, i + 72))
+            if pm is not None:
+                ph_end = pm.end()
+        elif c in "/\\?" or (c == "#" and i >= ph_end):
             slash_idx = i
             break
     authority = rest if slash_idx == -1 else rest[:slash_idx]
     has_tail = slash_idx != -1
     at_idx = authority.rfind("@")
     host_part = authority[at_idx + 1 :] if at_idx != -1 else authority
-    sl = str(scheme or "https").lower()
-    safe_scheme = "hxxps" if sl == "https" else "hxxp" if sl == "http" else f"{sl}-scheme"
+    safe_scheme = _resolve_safe_defang_scheme(scheme)
+    if safe_scheme in ("file-scheme", "fxle", "UNC"):
+        return _defang_url_token(scheme, rest)
     if _RE_PLACEHOLDER_HOST.match(host_part):
         return f"{safe_scheme}://{host_part}{'/...' if has_tail else ''}"
     return _defang_url_token(scheme, rest)
@@ -5297,7 +5681,7 @@ def sanitize_visible_text_for_prepare(
 
 
 def defang_residual_fence_and_urls_for_prepare(raw_text: str) -> str:
-    text = str(raw_text or "")
+    text = _well_formed(raw_text)
     if not text:
         return ""
     text = text.replace("<!--", "[HTML_COMMENT_OPEN]").replace("-->", "[HTML_COMMENT_CLOSE]")
@@ -5305,14 +5689,104 @@ def defang_residual_fence_and_urls_for_prepare(raw_text: str) -> str:
     text = _RE_RESIDUAL_BOUNDARY.sub("[DEFANGED_DELIMITER]", text)
     text = text.replace("![", "[img:")
     text = _RE_HTML_IMG_TAG.sub("[html-img", text)
+    def _danger_ent_fn(st: str, m: re.Match[str], after_idx: int, run_end: int, _la: int) -> tuple[str, int]:
+        end = _split_balanced_end(st, after_idx, run_end)
+        return (f"[defanged-uri:{m.group(1).lower()}]", end)
+
+    text = _replace_balanced(text, _RE_DANGEROUS_URI_ENTITY_PREFIX, _danger_ent_fn)
+    text = _RE_JS_WS_EDGE.sub("", text)
     text = _RE_MD_HEADING_FORGE.sub(r"\1[heading]", text)
-    text = _RE_DANGEROUS_URI_ENTITY.sub(lambda m: f"[defanged-uri:{m.group(1).lower()}]", text)
     if "@" in text:
-        text = _RE_CRED_URL_PREPARE.sub(lambda m: _defang_cred_url_preserve_placeholders(m.group(1), m.group(3)), text)
-        text = _RE_CRED_PROTO_REL_PREPARE.sub(lambda m: _defang_cred_url_preserve_placeholders("https", m.group(1)), text)
+        no_cred_at_until = -1
+
+        def _cred_url_fn(st: str, m: re.Match[str], after_idx: int, run_end: int, run_last_at: int) -> tuple[str, int] | None:
+            nonlocal no_cred_at_until
+            if run_last_at < after_idx or after_idx < no_cred_at_until:
+                return None
+            sch = m.group(1) or m.group(3)
+            has_at, auth_end = _scan_authority_cred_at(st, after_idx, run_end)
+            if not has_at:
+                if auth_end > no_cred_at_until:
+                    no_cred_at_until = auth_end
+                return None
+            end = _split_balanced_end(st, after_idx, run_end)
+            if end <= after_idx:
+                return None
+            return (_defang_cred_url_preserve_placeholders(sch, st[after_idx:end]), end)
+
+        text = _replace_balanced(text, _RE_CRED_URL_PREPARE_PREFIX, _cred_url_fn, need_at=True)
+        no_cred_at_until = -1
+
+        def _cred_proto_fn(st: str, m: re.Match[str], after_idx: int, run_end: int, run_last_at: int) -> tuple[str, int] | None:
+            nonlocal no_cred_at_until
+            if run_last_at < after_idx or after_idx < no_cred_at_until:
+                return None
+            m_start = m.start()
+            if m_start > 0:
+                prev = st[m_start - 1]
+                if _RE_ASCII_ALNUM.match(prev):
+                    return None
+                if prev == ":" and _RE_PRECEDING_PREPARE_SCHEME.search(st[max(0, m_start - 68) : m_start]):
+                    return None
+            has_at, auth_end = _scan_authority_cred_at(st, after_idx, run_end)
+            if not has_at:
+                if auth_end > no_cred_at_until:
+                    no_cred_at_until = auth_end
+                return None
+            end = _split_balanced_end(st, after_idx, run_end)
+            if end <= after_idx:
+                return None
+            return (_defang_cred_url_preserve_placeholders("https", st[after_idx:end]), end)
+
+        text = _replace_balanced(text, _RE_CRED_PROTO_REL_PREPARE_PREFIX, _cred_proto_fn, need_at=True)
     if "\\\\" in text:
-        text = _RE_UNC_PREPARE.sub("UNC://[redacted]", text)
-    return _RE_MULTI_SPACE.sub(" ", text).strip()
+        def _unc_prep_fn(st: str, m: re.Match[str], after_idx: int, run_end: int, _la: int) -> tuple[str, int] | None:
+            m_start = m.start()
+            if m_start > 0 and _RE_ASCII_ALNUM.match(st[m_start - 1]):
+                return None
+            b = 0
+            p = 0
+            c = 0
+            ok = False
+            at_pos = -1
+            end = run_end
+            for i in range(after_idx, run_end):
+                ch = st[i]
+                if ch == "[":
+                    b += 1
+                elif ch == "]":
+                    if not b:
+                        end = i
+                        break
+                    b -= 1
+                elif ch == "(":
+                    p += 1
+                elif ch == ")":
+                    if not p:
+                        end = i
+                        break
+                    p -= 1
+                elif ch == "{":
+                    c += 1
+                elif ch == "}":
+                    if not c:
+                        end = i
+                        break
+                    c -= 1
+                if not ok:
+                    if ch == "/":
+                        return None
+                    if ch == "\\":
+                        if i == after_idx:
+                            return None
+                        ok = True
+                    elif ch == "@" and i > after_idx:
+                        ok = True
+                        at_pos = i
+            return ("UNC://[redacted]", end) if (ok and (at_pos < 0 or at_pos + 1 < end)) else None
+
+        text = _replace_balanced(text, _RE_UNC_PREPARE_PREFIX, _unc_prep_fn)
+    return _RE_JS_WS_EDGE.sub("", _RE_MULTI_SPACE.sub(" ", text))
 
 
 if __name__ == "__main__":
