@@ -19,7 +19,7 @@ const OOXML_CLI = path.resolve(__dirname, '../bin/audit-ooxml.mjs');
 test('initialize negotiates MCP protocolVersion and exposes 17 read-only tools, 4 resources (incl. SEP-1865 + OpenAI Apps SDK MCP App), and 12 prompts', () => {
   const initDefault = handleJsonRpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
   assert.equal(initDefault.result.serverInfo.name, 'sophon-mcp');
-  assert.equal(initDefault.result.serverInfo.version, '1.14.2');
+  assert.equal(initDefault.result.serverInfo.version, '1.14.3');
   assert.equal(initDefault.result.protocolVersion, '2025-06-18');
   assert.ok(initDefault.result.capabilities.resources);
   assert.ok(initDefault.result.capabilities.prompts);
@@ -79,7 +79,7 @@ test('initialize negotiates MCP protocolVersion and exposes 17 read-only tools, 
     params: { name: 'open_cue_office_inspector', arguments: {} },
   });
   assert.equal(openRes.result.structuredContent.view, 'cue_office_inspector_home');
-  assert.equal(openRes.result.structuredContent.version, '1.14.2');
+  assert.equal(openRes.result.structuredContent.version, '1.14.3');
 
   const resList = handleJsonRpc({ jsonrpc: '2.0', id: 201, method: 'resources/list' });
   assert.equal(resList.result.resources.length, 4);
@@ -615,7 +615,7 @@ test('Streamable HTTP transport serves /health, POST /mcp, and enforces P1-2 DNS
     assert.equal(badHostStatus, 403);
 
     const card = await fetch(`http://127.0.0.1:${port}/.well-known/mcp/server-card.json`).then((r) => r.json());
-    assert.equal(card.serverInfo.version, '1.14.2');
+    assert.equal(card.serverInfo.version, '1.14.3');
     assert.equal(card.transport.endpoint, `http://127.0.0.1:${port}/mcp`);
     assert.equal(card.tools.length, 17);
 
@@ -1072,6 +1072,8 @@ test('Release integrity gate (Wave 27.1): all manifests, lockfile bins, Python v
   assert.equal(serverJson.version, v, 'server.json version must match package.json');
   assert.ok(serverJson.packages[0].identifier.includes(`/v${v}/sophon-mcp.mcpb`), 'server.json mcpb URL must match version');
   assert.match(serverJson.packages[0].fileSha256, /^[0-9a-f]{64}$/, 'server.json fileSha256 must be 64-char hex');
+  assert.equal(serverJson.remotes?.[0]?.type, 'streamable-http', 'server.json must declare streamable-http remote');
+  assert.equal(serverJson.remotes?.[0]?.url, 'https://mcp.cueoffice.ai/mcp', 'server.json remote URL must match hosted endpoint');
   assert.ok(pyproject.includes(`version = "${v}"`), 'python/pyproject.toml version must match package.json');
   assert.ok(pyInit.includes(`__version__ = "${v}"`), 'python/__init__.py version must match package.json');
   assert.equal(plugin.extensions['com.openai'].interface.privacyPolicyURL, 'https://cueoffice.ai/privacy');

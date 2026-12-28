@@ -21,7 +21,7 @@ import { BENCHMARKS, FIXTURES } from './catalog-data.mjs';
 
 export const SERVER_INFO = {
   name: 'sophon-mcp',
-  version: '1.14.2',
+  version: '1.14.3',
 };
 
 const OFFLINE_TARBALL_SPEC = `https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v${SERVER_INFO.version}.tar.gz`;

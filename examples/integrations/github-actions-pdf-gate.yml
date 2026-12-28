@@ -1,5 +1,5 @@
 # Interactive CI/CD & Pre-Commit Gate Builder: https://cueoffice.ai/docs/security#ci-gate-builder
-# Supported action modes: pdf | ooxml | verify | reconcile | pii | injection | prepare | redline (plus diff on main)
+# Supported action modes (9): pdf | ooxml | verify | reconcile | diff | pii | injection | prepare | redline
 name: Sophon PDF & Document Security Gate
 
 on:
@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Audit PDFs for redaction leaks and hidden metadata
-        uses: Sophon-LLC/sophon-mcp@v1.14.2
+        uses: Sophon-LLC/sophon-mcp@v1.14.3
         with:
           mode: 'pdf'
           paths: 'docs/ public/'

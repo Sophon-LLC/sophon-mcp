@@ -12,14 +12,14 @@ Use this skill whenever an AI agent needs to understand **upstream drivers, down
 
 ```bash
 # Exit codes: 0 = valid lineage trace emitted; 2 = usage error, missing/corrupt/oversized (>10 MiB) file, hidden target blocked, or Zip-Slip/duplicate-ZIP archive
-npx --yes --package=https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.14.2.tar.gz sophon-ooxml-trace model.xlsx
-npx --yes --package=https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.14.2.tar.gz sophon-ooxml-trace model.xlsx --target "Summary!B5" --direction both --max-depth 4
-npx --yes --package=https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.14.2.tar.gz sophon-ooxml-trace model.xlsx --target "TaxRate" --direction dependents
-npx --yes --package=https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.14.2.tar.gz sophon-ooxml-trace contract.docx --target "Effective Date"
-npx --yes --package=https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.14.2.tar.gz sophon-ooxml-trace deck.pptx --target "slide:2"
+npx --yes --package=https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.14.3.tar.gz sophon-ooxml-trace model.xlsx
+npx --yes --package=https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.14.3.tar.gz sophon-ooxml-trace model.xlsx --target "Summary!B5" --direction both --max-depth 4
+npx --yes --package=https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.14.3.tar.gz sophon-ooxml-trace model.xlsx --target "TaxRate" --direction dependents
+npx --yes --package=https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.14.3.tar.gz sophon-ooxml-trace contract.docx --target "Effective Date"
+npx --yes --package=https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.14.3.tar.gz sophon-ooxml-trace deck.pptx --target "slide:2"
 ```
 
-For MCP hosts (Google Antigravity, Claude Desktop, Claude Code, ChatGPT, Cursor, Codex), call `trace_ooxml_lineage` (Official MCP Registry: `io.github.Sophon-LLC/sophon-mcp` v1.14.2; prompt: `trace-office-impact-and-lineage`).
+For MCP hosts (Google Antigravity, Claude Desktop, Claude Code, ChatGPT, Cursor, Codex), call `trace_ooxml_lineage` (Official MCP Registry: `io.github.Sophon-LLC/sophon-mcp` v1.14.3; prompt: `trace-office-impact-and-lineage`).
 
 ## What It Traces
 

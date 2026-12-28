@@ -1,4 +1,4 @@
-# sophon-pdf-audit (Pure Python Stdlib Office & PDF Security Suite — v1.14.2)
+# sophon-pdf-audit (Pure Python Stdlib Office & PDF Security Suite — v1.14.3)
 
 Zero-dependency pure-Python stdlib offline suite of **12 deterministic document security, redline, RAG-firewall & OOXML engineering CLIs** (with **100% OASIS SARIF 2.1.0 parity** across all 9 audit, diff & PR gate CLIs matching Node.js):
 
@@ -15,7 +15,7 @@ Zero-dependency pure-Python stdlib offline suite of **12 deterministic document 
   - `sophon-ooxml-diff` (`SOPHON-DIFF-001..004`) — L3 semantic OOXML revision & PR regression gate (`--fail-on none|regression|security|any`)
 - **3 Structural Context, Lineage & Copy-Only Sanitizer CLIs:** `sophon-ooxml-context`, `sophon-ooxml-trace`, `sophon-ooxml-sanitize`
 - **Python RAG guard API:** `from sophon_pdf_audit import assert_pdf_safe_for_rag, filter_safe_pdfs`
-- **Install directly from pinned GitHub commit archive (includes 8/8 Python SARIF 2.1.0 parity, no PyPI wait):**
-  `pip install "https://github.com/Sophon-LLC/sophon-mcp/archive/74cfd39748e81943ae9edadd81e63100cc0a610f.tar.gz#subdirectory=python"`
+- **Install directly from pinned GitHub release tag (includes 9/9 Python SARIF 2.1.0 parity, no PyPI wait):**
+  `pip install "https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.14.3.tar.gz#subdirectory=python"`
 - **Full MCP Server, GitHub Action, Pre-Commit & Agent Skills:** https://github.com/Sophon-LLC/sophon-mcp
 - **Developer & Security Docs:** https://cueoffice.ai/docs/cli · https://cueoffice.ai/docs/security · https://cueoffice.ai/tools

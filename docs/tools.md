@@ -1,4 +1,4 @@
-# MCP Tool, Resource & Prompt Reference (`v1.14.2` · MCP `2025-06-18` + SEP-1865 + OpenAI ChatGPT Apps SDK)
+# MCP Tool, Resource & Prompt Reference (`v1.14.3` · MCP `2025-06-18` + SEP-1865 + OpenAI ChatGPT Apps SDK)
 
 Every tool exposed by **Sophon MCP** declares explicit read-only MCP safety annotations (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`). Protocol negotiation supports both `2025-06-18` and `2025-03-26`, plus strict Streamable HTTP (`202 Accepted` on notifications, `405 Method Not Allowed` on non-POST `/mcp`, and JSON-RPC 2.0 batching under `2025-03-26`). All 14 inspection/sanitization/workbench tools emit dual **SEP-1865** (`_meta.ui.resourceUri`) and **OpenAI ChatGPT Apps SDK** (`openai/outputTemplate`, `openai/widgetAccessible`, `openai/widgetCSP`, `openai/toolInvocation/*`) metadata.
 
