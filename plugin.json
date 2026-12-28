@@ -31,8 +31,8 @@
     "com.openai": {
       "interface": {
         "displayName": "Sophon MCP",
-        "shortDescription": "Offline read-only PDF, OOXML (DOCX/XLSX/PPTX) & Unicode security auditor + open voice-agent benchmarks",
-        "longDescription": "Sophon MCP provides read-only, zero-dependency offline PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) macro/DDE/beacon/tracked-change/hidden-content auditing, invisible Unicode prompt-injection scanning, 25 OOXML/PDF fidelity fixtures, and 17 source-audited open voice-agent benchmarks. Use it in Codex, Claude Code, or any MCP client before publishing, committing, or RAG-ingesting Office or PDF documents.",
+        "shortDescription": "Offline read-only OOXML & PDF sanitizer, redline auditor, RAG prompt-injection firewall, PII scanner & formula-graph gate",
+        "longDescription": "Sophon MCP provides 17 zero-dependency read-only tools (MCP 2025-06-18 + SEP-1865 + OpenAI Apps SDK, 114 KB interactive Inspector UI, 12 Node+Python CLIs with 100% 8/8 OASIS SARIF 2.1.0 parity) for copy-only deterministic OOXML sanitization, contract redline & legal polarity-flip auditing, unified pre-RAG safe LLM document ingestion, layer-aware prompt-injection & PII/secret scanning, Excel formula-graph verification, cross-document numeric/chart reconciliation, L0-L3 progressive context & diff, ISO 32000-1 CMap PDF redaction auditing, and 17 open voice-agent benchmarks.",
         "developerName": "Sophon LLC",
         "category": "Security",
         "capabilities": [
@@ -43,9 +43,9 @@
         "privacyPolicyURL": "https://cueoffice.ai/privacy",
         "termsOfServiceURL": "https://cueoffice.ai/terms",
         "defaultPrompt": [
-          "Audit this redacted PDF offline for hidden underlying text and metadata leaks",
-          "Audit this DOCX/XLSX/PPTX file offline for tracked deletions, macros, external beacons, and hidden prompt injections",
-          "Scan this untrusted text for invisible Unicode Tag or Bidi Trojan Source payloads"
+          "Prepare this incoming PDF or DOCX/XLSX/PPTX safely for LLM/RAG ingestion by dropping hidden layers, neutralizing prompt injections, and masking PII/secrets",
+          "Audit this contract DOCX or PDF for unaccepted tracked changes, unresolved comments, value shifts, legal polarity flips, or fake black-box redactions",
+          "Sanitize a clean copy of this DOCX/XLSX/PPTX for external sharing and verify zero residual macros, beacons, hidden layers, or metadata remain"
         ],
         "brandColor": "#0F172A",
         "screenshots": []

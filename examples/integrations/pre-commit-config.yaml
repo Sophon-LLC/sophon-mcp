@@ -1,7 +1,15 @@
-# Drop into .pre-commit-config.yaml to block accidental black-box PDF redaction leaks before commit
+# Drop into .pre-commit-config.yaml to block accidental PDF/OOXML leaks before commit (100% offline)
+# Interactive 7-hook config builder: https://cueoffice.ai/docs/security#ci-gate-builder
 repos:
   - repo: https://github.com/Sophon-LLC/sophon-mcp
-    rev: main # Pin to a release tag or commit SHA in production
+    rev: v1.14.2
     hooks:
       - id: sophon-pdf-redaction-audit
         args: ['--fail-on', 'high'] # Use 'medium' to also fail on residual Author/XMP metadata or incremental saves
+      # Uncomment any of the other 6 built-in offline gates as needed:
+      # - id: sophon-ooxml-leak-audit
+      # - id: sophon-ooxml-quality-gate
+      # - id: sophon-doc-pii-secret-scan
+      # - id: sophon-doc-prompt-injection-scan
+      # - id: sophon-doc-safe-prepare
+      # - id: sophon-doc-redline-gate

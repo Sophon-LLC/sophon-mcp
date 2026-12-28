@@ -25,8 +25,17 @@ npx --yes --package=https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v
 pdftotext clean-output.pdf - | grep -i "CONFIDENTIAL" || echo "No plain-text match"
 ```
 
+## OOXML (`.docx` / `.xlsx` / `.pptx`) Copy-Only Remediation Loop
+
+For Office Open XML files, `sophon-mcp` also ships a **copy-only deterministic OOXML sanitizer** (`sophon-ooxml-sanitize` / `sanitize_ooxml_for_sharing`) with built-in Before→After verification (source file never modified):
+
+```bash
+npx --yes --package=https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.14.2.tar.gz sophon-ooxml-sanitize --preset external_share --redline-mode accept_all --out clean-copy.docx draft.docx
+```
+
 ## Test Your Own Pipeline Against 25 Synthetic Fixtures
 
 Run the same loop against the MIT-licensed 25-fixture corpus (including `SYNTH-CANARY-OVERLAY-9942`):
 - Repository: https://github.com/Sophon-LLC/office-pdf-local-fidelity-benchmark
-- Zero-upload browser checker: https://sophon-llc.github.io/office-pdf-local-fidelity-benchmark/
+- Zero-upload browser checkers (15 locales, `connect-src 'none'`): https://cueoffice.ai/tools/pdf-redaction-checker · https://cueoffice.ai/tools/ooxml-security-checker · GitHub Pages Mirror: https://sophon-llc.github.io/office-pdf-local-fidelity-benchmark/
+- Security Architecture & Gate Builder: https://cueoffice.ai/docs/security

@@ -4,15 +4,16 @@
 
 ## Canonical Links
 
-- Live Hosted Production Remote MCP (Stateless, Zero Persistence): https://mcp.cueoffice.ai/mcp (Recommended Core Profile: https://mcp.cueoffice.ai/mcp?toolset=core · Status/Health: https://mcp.cueoffice.ai/ · Server Card: https://mcp.cueoffice.ai/.well-known/mcp/server-card.json)
-- Security Architecture & Real-World Benchmark Evidence: https://cueoffice.ai/docs/security (Markdown: https://cueoffice.ai/docs/security.md)
+- Live Hosted Production Remote MCP (Stateless, Zero Persistence): https://mcp.cueoffice.ai/mcp (Recommended Core Profile: https://mcp.cueoffice.ai/mcp?toolset=core · Edge LLMs Index: https://mcp.cueoffice.ai/llms.txt · Status/Health: https://mcp.cueoffice.ai/ · Server Card: https://mcp.cueoffice.ai/.well-known/mcp/server-card.json)
+- Security Architecture, Gate Builder & Real-World Benchmark Evidence: https://cueoffice.ai/docs/security (Markdown: https://cueoffice.ai/docs/security.md)
+- 16 MIT Agent Skills & Claude Code Marketplace (`v1.14.2`): https://github.com/Sophon-LLC/agent-plugins
 - Google Antigravity Partner Plugin (`v1.14.2`, `agy plugin validate --strict` 0 errors/0 warnings): https://github.com/Sophon-LLC/cue-office-antigravity
 - Live Zero-Upload Browser Tools Hub & Checkers (15 locales): https://cueoffice.ai/tools · https://cueoffice.ai/tools/pdf-redaction-checker · https://cueoffice.ai/tools/ooxml-security-checker
 - Official MCP Registry: https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Sophon-LLC%2Fsophon-mcp/versions/latest
 - Documentation (Read the Docs): https://sophon-mcp.readthedocs.io/en/latest/
 - Source Repository (MIT): https://github.com/Sophon-LLC/sophon-mcp
 - Glama Directory Listing (Official Badge): https://glama.ai/mcp/servers/Sophon-LLC/sophon-mcp
-- Zero-Dependency Python Stdlib CLI: https://github.com/Sophon-LLC/sophon-mcp/tree/main/python
+- Zero-Dependency Python Stdlib CLI (12 CLIs, 100% 8/8 Node + Python OASIS SARIF 2.1.0 parity, 196 automated tests): https://github.com/Sophon-LLC/sophon-mcp/tree/main/python
 - Stateless Remote MCP (Cloudflare Workers): https://github.com/Sophon-LLC/sophon-mcp/tree/main/examples/remote-mcp-worker
 
 ## MCP Tools, Resources & Prompts (Read-Only, Zero Uploads)

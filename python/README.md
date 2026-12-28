@@ -14,7 +14,7 @@ Zero-dependency pure-Python stdlib offline suite of **12 deterministic document 
   - `sophon-doc-redline` (`SOPHON-REDLINE-001..006`) — Contract redline, track-changes & EN/ZH polarity-flip sign-off gate
 - **4 Structural Context, Diff, Lineage & Copy-Only Sanitizer CLIs:** `sophon-ooxml-context`, `sophon-ooxml-diff`, `sophon-ooxml-trace`, `sophon-ooxml-sanitize`
 - **Python RAG guard API:** `from sophon_pdf_audit import assert_pdf_safe_for_rag, filter_safe_pdfs`
-- **Install directly from pinned GitHub release (no PyPI wait):**
-  `pip install "https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.14.2.tar.gz#subdirectory=python"`
+- **Install directly from pinned GitHub commit archive (includes 8/8 Python SARIF 2.1.0 parity, no PyPI wait):**
+  `pip install "https://github.com/Sophon-LLC/sophon-mcp/archive/74cfd39748e81943ae9edadd81e63100cc0a610f.tar.gz#subdirectory=python"`
 - **Full MCP Server, GitHub Action, Pre-Commit & Agent Skills:** https://github.com/Sophon-LLC/sophon-mcp
 - **Developer & Security Docs:** https://cueoffice.ai/docs/cli · https://cueoffice.ai/docs/security · https://cueoffice.ai/tools
