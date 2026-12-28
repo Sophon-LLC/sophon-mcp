@@ -808,15 +808,18 @@ Core Profile: ${escapeHtml(endpoint)}?toolset=core (${TOOLSET_SUMMARY.core} flag
 Security Set: ${escapeHtml(endpoint)}?toolset=security (${TOOLSET_SUMMARY.security} security/compliance/remediation tools)
 Server Card:  ${escapeHtml(origin)}/.well-known/mcp/server-card.json
 Health JSON:  ${escapeHtml(origin)}/health
+LLMs Index:   ${escapeHtml(origin)}/llms.txt
 MCP App UI:   ${escapeHtml(INSPECTOR_APP_URI)} (${escapeHtml(INSPECTOR_APP_MIME)})</code></pre>
     <div class="links">
       <a href="${escapeHtml(origin)}/.well-known/mcp/server-card.json">SEP-1649 Server Card</a>
       <a href="${escapeHtml(origin)}/health">Health JSON</a>
+      <a href="${escapeHtml(origin)}/llms.txt">llms.txt</a>
       <a href="https://cueoffice.ai/tools">Zero-Upload Browser Tools</a>
       <a href="https://cueoffice.ai/docs/security">Security Architecture</a>
       <a href="https://cueoffice.ai/docs/mcp#hosted-tiers">Quotas &amp; Pro Tiers</a>
       <a href="https://cueoffice.ai/docs/mcp">Developer Docs</a>
       <a href="https://github.com/Sophon-LLC/cue-office-antigravity">Antigravity Plugin</a>
+      <a href="https://github.com/Sophon-LLC/agent-plugins">16 MIT Skills</a>
       <a href="https://github.com/Sophon-LLC/sophon-mcp">GitHub (MIT)</a>
       <a href="https://cueoffice.ai/privacy">Privacy</a>
       <a href="https://cueoffice.ai/terms">Terms</a>
@@ -835,6 +838,44 @@ MCP App UI:   ${escapeHtml(INSPECTOR_APP_URI)} (${escapeHtml(INSPECTOR_APP_MIME)
 </main>
 </body>
 </html>`;
+}
+
+function renderRobotsTxt() {
+  return [
+    'User-agent: *',
+    'Allow: /',
+    'Allow: /health',
+    'Allow: /llms.txt',
+    'Allow: /.well-known/mcp/server-card.json',
+    'Allow: /.well-known/mcp.json',
+    'Disallow: /mcp',
+    '',
+  ].join('\n');
+}
+
+function renderLlmsTxt(origin) {
+  return [
+    `# Cue Office Remote MCP Server (io.github.Sophon-LLC/sophon-mcp v${SERVER_INFO.version})`,
+    '',
+    `> Zero-persistence, strictly read-only Streamable HTTP MCP (${PROTOCOL_VERSION} + SEP-1865 MCP Apps + OpenAI Apps SDK) server hosted by Sophon LLC (Sheridan, WY). All ${TOOLS.length} tools run statelessly in transient memory (persistence: none).`,
+    '',
+    '## Recommended Endpoints',
+    `- Core Profile (Recommended, ${TOOLSET_SUMMARY.core} flagship tools, >55% fewer schema tokens): ${origin}/mcp?toolset=core`,
+    `- Security Profile (${TOOLSET_SUMMARY.security} audit/PII/injection/sanitize tools): ${origin}/mcp?toolset=security`,
+    `- Full Profile (${TOOLSET_SUMMARY.full} tools + open voice/document benchmarks): ${origin}/mcp`,
+    `- SEP-1649 Server Card: ${origin}/.well-known/mcp/server-card.json`,
+    `- Discovery Manifest: ${origin}/.well-known/mcp.json`,
+    `- Health & Quota JSON: ${origin}/health`,
+    '',
+    '## Edge Quotas & Unlimited Offline Alternative',
+    `- Anonymous public edge limits: 30 req/60s/IP RPC, 10 req/60s/IP heavy document calls, max ${MAX_JSONRPC_BATCH} ops/batch on 2025-03-26 (max ${MAX_HEAVY_DOC_BATCH} heavy doc call/batch; batching removed in 2025-06-18), 5 MiB (${MAX_EDGE_DECODED_BYTES} bytes) decoded payload ceiling, 10 MiB (${MAX_REQUEST_BYTES} bytes) HTTP request ceiling.`,
+    `- Unlimited offline local stdio MCP (zero network upload, no git required): \`${OFFLINE_STDIO_CMD}\``,
+    `- Zero-upload 15-locale browser checkers (CSP connect-src 'none'): https://cueoffice.ai/tools`,
+    '- Security Architecture & Real-World Benchmark Evidence: https://cueoffice.ai/docs/security (Markdown: https://cueoffice.ai/docs/security.md)',
+    '- Developer Docs (MCP / CLI / Skills): https://cueoffice.ai/docs/mcp · https://cueoffice.ai/docs/cli · https://cueoffice.ai/docs/skills',
+    '- Source & MIT License: https://github.com/Sophon-LLC/sophon-mcp · 16 MIT Agent Skills: https://github.com/Sophon-LLC/agent-plugins · Antigravity Plugin: https://github.com/Sophon-LLC/cue-office-antigravity',
+    '',
+  ].join('\n');
 }
 
 function jsonResponse(payload, status = 200, request = null, isMcpEndpoint = false, extraHeaders = null) {
@@ -2290,6 +2331,28 @@ export default {
       );
     }
 
+    if ((request.method === 'GET' || request.method === 'HEAD') && pathname === '/robots.txt') {
+      return new Response(request.method === 'HEAD' ? null : renderRobotsTxt(), {
+        status: 200,
+        headers: {
+          ...corsHeaders(),
+          'content-type': 'text/plain; charset=utf-8',
+          'cache-control': 'public, max-age=3600',
+        },
+      });
+    }
+
+    if ((request.method === 'GET' || request.method === 'HEAD') && pathname === '/llms.txt') {
+      return new Response(request.method === 'HEAD' ? null : renderLlmsTxt(url.origin), {
+        status: 200,
+        headers: {
+          ...corsHeaders(),
+          'content-type': 'text/plain; charset=utf-8',
+          'cache-control': 'public, max-age=3600',
+        },
+      });
+    }
+
     if (request.method === 'HEAD' && (pathname === '/health' || pathname === '/')) {
       const tsRes = resolveToolsetFromSearchParams(url.searchParams, 'full');
       if (!tsRes.ok) {
@@ -2351,6 +2414,7 @@ export default {
         docsUrl: 'https://cueoffice.ai/docs/mcp#hosted-tiers',
         securityDocsUrl: 'https://cueoffice.ai/docs/security',
         toolsHubUrl: 'https://cueoffice.ai/tools',
+        llmsTxtUrl: `${url.origin}/llms.txt`,
         tools: tsRes.tools.map((t) => t.name),
         resources: RESOURCES.map((r) => r.uri),
         prompts: PROMPTS.map((p) => p.name),

@@ -85,6 +85,7 @@ test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return state
   assert.equal(health.docsUrl, 'https://cueoffice.ai/docs/mcp#hosted-tiers');
   assert.equal(health.securityDocsUrl, 'https://cueoffice.ai/docs/security');
   assert.equal(health.toolsHubUrl, 'https://cueoffice.ai/tools');
+  assert.equal(health.llmsTxtUrl, 'https://mcp.example.com/llms.txt');
   assert.equal(health.tools.length, 17);
   assert.equal(health.resources.length, 4);
   assert.equal(health.prompts.length, 12);
@@ -106,7 +107,44 @@ test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return state
   assert.ok(htmlBody.includes('https://cueoffice.ai/tools'));
   assert.ok(htmlBody.includes('https://cueoffice.ai/docs/security'));
   assert.ok(htmlBody.includes('https://cueoffice.ai/docs/mcp#hosted-tiers'));
+  assert.ok(htmlBody.includes('https://mcp.example.com/llms.txt'));
   assert.ok(!htmlBody.includes('<script'));
+
+  const robotsRes = await worker.fetch(new Request('https://mcp.example.com/robots.txt'));
+  assert.equal(robotsRes.status, 200);
+  assert.match(robotsRes.headers.get('content-type') || '', /text\/plain/i);
+  assert.equal(robotsRes.headers.get('cache-control'), 'public, max-age=3600');
+  assert.equal(robotsRes.headers.get('access-control-allow-origin'), '*');
+  const robotsTxt = await robotsRes.text();
+  assert.ok(robotsTxt.includes('Allow: /llms.txt'));
+  assert.ok(robotsTxt.includes('Disallow: /mcp'));
+  const headRobots = await worker.fetch(new Request('https://mcp.example.com/robots.txt', { method: 'HEAD' }));
+  assert.equal(headRobots.status, 200);
+  assert.equal(headRobots.headers.get('cache-control'), 'public, max-age=3600');
+  assert.equal(await headRobots.text(), '');
+  const badRobots = await worker.fetch(new Request('https://mcp.example.com/robots.txt?token=leak'));
+  assert.equal(badRobots.status, 400);
+
+  const llmsRes = await worker.fetch(new Request('https://mcp.example.com/llms.txt'));
+  assert.equal(llmsRes.status, 200);
+  assert.match(llmsRes.headers.get('content-type') || '', /text\/plain/i);
+  assert.equal(llmsRes.headers.get('cache-control'), 'public, max-age=3600');
+  assert.equal(llmsRes.headers.get('access-control-allow-origin'), '*');
+  const llmsTxt = await llmsRes.text();
+  assert.ok(llmsTxt.includes('https://mcp.example.com/mcp?toolset=core'));
+  assert.ok(llmsTxt.includes('https://cueoffice.ai/docs/security'));
+  assert.ok(llmsTxt.includes('https://cueoffice.ai/tools'));
+  assert.ok(llmsTxt.includes('https://github.com/Sophon-LLC/agent-plugins'));
+  assert.ok(llmsTxt.includes('30 req/60s/IP'));
+  assert.ok(llmsTxt.includes('5 MiB'));
+  assert.ok(llmsTxt.includes('v1.14.2.tar.gz'));
+  assert.ok(!llmsTxt.includes('@sophon-llc/sophon-mcp'));
+  const headLlms = await worker.fetch(new Request('https://mcp.example.com/llms.txt', { method: 'HEAD' }));
+  assert.equal(headLlms.status, 200);
+  assert.equal(headLlms.headers.get('cache-control'), 'public, max-age=3600');
+  assert.equal(await headLlms.text(), '');
+  const badLlms = await worker.fetch(new Request('https://mcp.example.com/llms.txt?api_key=leak'));
+  assert.equal(badLlms.status, 400);
 
   const jsonHome = await worker.fetch(new Request('https://mcp.example.com/', { headers: { accept: '*/*' } }));
   assert.equal(jsonHome.status, 200);
