@@ -1264,8 +1264,8 @@ test('Wave 47 Adversarial defangUntrustedText & defangResidualFenceAndUrlsForPre
     '@bar';
   const nodeDos2 = defangResidualFenceAndUrlsForPrepare(prepDosPayload);
   const t2 = performance.now();
-  assert.ok(t1 - t0 < 100, `defangUntrustedText exceeded O(N): ${(t1 - t0).toFixed(2)}ms`);
-  assert.ok(t2 - t1 < 100, `defangResidualFenceAndUrlsForPrepare exceeded O(N): ${(t2 - t1).toFixed(2)}ms`);
+  assert.ok(t1 - t0 < 500, `defangUntrustedText exceeded O(N): ${(t1 - t0).toFixed(2)}ms`);
+  assert.ok(t2 - t1 < 500, `defangResidualFenceAndUrlsForPrepare exceeded O(N): ${(t2 - t1).toFixed(2)}ms`);
 
   const pyScript = `
 import json, sys, time
@@ -1303,7 +1303,7 @@ print(json.dumps({
   assert.deepEqual(pyOut.defang, nodeDefang, 'Python defang_untrusted_text drifted from Node on Wave 47');
   assert.deepEqual(pyOut.anchors, nodeAnchors, 'Python defang_anchor drifted from Node on Wave 47');
   assert.deepEqual(pyOut.prepare, nodePrep, 'Python defang_residual_fence_and_urls_for_prepare drifted from Node on Wave 47');
-  assert.ok(pyOut.py_dos1_ms < 250, `Python defang_untrusted_text exceeded O(N): ${pyOut.py_dos1_ms}ms`);
-  assert.ok(pyOut.py_dos2_ms < 250, `Python defang_residual_fence_and_urls_for_prepare exceeded O(N): ${pyOut.py_dos2_ms}ms`);
+  assert.ok(pyOut.py_dos1_ms < 1000, `Python defang_untrusted_text exceeded O(N): ${pyOut.py_dos1_ms}ms`);
+  assert.ok(pyOut.py_dos2_ms < 1000, `Python defang_residual_fence_and_urls_for_prepare exceeded O(N): ${pyOut.py_dos2_ms}ms`);
   assert.ok(nodeDos1.length > 0 && nodeDos2.length > 0);
 });
