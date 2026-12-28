@@ -113,6 +113,38 @@ class TestOoxmlDiffPython(unittest.TestCase):
             self.assertEqual(cli_main([str(p1), str(p2)]), 0)
             self.assertEqual(cli_main(["--help", str(p1), str(p2)]), 2)
 
+            # Wave 39: --fail-on, OASIS SARIF 2.1.0, --summary-file & fail-closed checks
+            sarif_out = pathlib.Path(td) / "diff.sarif"
+            summary_out = pathlib.Path(td) / "summary.md"
+            self.assertEqual(
+                cli_main([str(p1), str(p2), "--fail-on", "regression", "--sarif", str(sarif_out), "--summary-file", str(summary_out)]),
+                1,
+            )
+            doc = json.loads(sarif_out.read_text(encoding="utf-8"))
+            self.assertEqual(doc["version"], "2.1.0")
+            self.assertEqual(doc["runs"][0]["tool"]["driver"]["name"], "sophon-ooxml-diff")
+            rule_ids = [r["ruleId"] for r in doc["runs"][0]["results"]]
+            self.assertIn("SOPHON-DIFF-001", rule_ids)
+            self.assertIn("SOPHON-DIFF-004", rule_ids)
+            self.assertIn("### Sophon L3 Semantic OOXML Diff Gate", summary_out.read_text(encoding="utf-8"))
+
+            # security-only gate passes on pure formula override without security escalation
+            self.assertEqual(cli_main([str(p1), str(p2), "--fail-on", "security"]), 0)
+            # Identical pair passes even under --fail-on any
+            same_sarif = pathlib.Path(td) / "same.sarif"
+            self.assertEqual(cli_main([str(p1), str(p1), "--fail-on", "any", "--sarif", str(same_sarif)]), 0)
+            self.assertEqual(json.loads(same_sarif.read_text(encoding="utf-8"))["runs"][0]["results"], [])
+
+            # Fail closed (exit 2) on NUL, CR/LF, empty paths, invalid --fail-on, and non-ASCII/superscript --max-tokens
+            self.assertEqual(cli_main([str(p1), str(p2), "--fail-on", "invalid"]), 2)
+            self.assertEqual(cli_main([str(p1), str(p2), "--sarif", "bad\n.sarif"]), 2)
+            self.assertEqual(cli_main([str(p1), str(p2), "--sarif", "bad\x00.sarif"]), 2)
+            self.assertEqual(cli_main([str(p1), str(p2), "--summary-file", "bad\x00.md"]), 2)
+            self.assertEqual(cli_main(["bad\x00a.xlsx", str(p2)]), 2)
+            self.assertEqual(cli_main([str(p1), str(p2), "--sarif="]), 2)
+            self.assertEqual(cli_main([str(p1), str(p2), "--max-tokens", "\u00b200"]), 2)
+            self.assertEqual(cli_main([str(p1), str(p2), "--max-tokens", "\u0661\u0660\u0660"]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

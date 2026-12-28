@@ -99,13 +99,13 @@ MIT — see [LICENSE](LICENSE). Bundled benchmark catalogs follow their MIT / CC
 
 ## Ecosystem Integrations (GitHub Action, pre-commit, RAG & Remediation)
 
-Beyond MCP clients and Agent Skills, the zero-dependency offline engines ship as standalone CLIs (`sophon-pdf-audit`, `sophon-ooxml-audit`, `sophon-ooxml-context`, `sophon-ooxml-diff`, `sophon-ooxml-verify`, `sophon-ooxml-trace`, `sophon-ooxml-reconcile`, `sophon-doc-pii-scan`, `sophon-doc-injection-scan`, `sophon-doc-prepare`, `sophon-doc-redline`, and copy-only `sophon-ooxml-sanitize`), a composite multi-mode **GitHub Action** (`action.yml` with `mode: pdf | ooxml | verify | reconcile | pii | injection | prepare | redline`), and **`pre-commit` hooks** (`.pre-commit-hooks.yaml`):
+Beyond MCP clients and Agent Skills, the zero-dependency offline engines ship as standalone CLIs (`sophon-pdf-audit`, `sophon-ooxml-audit`, `sophon-ooxml-context`, `sophon-ooxml-diff`, `sophon-ooxml-verify`, `sophon-ooxml-trace`, `sophon-ooxml-reconcile`, `sophon-doc-pii-scan`, `sophon-doc-injection-scan`, `sophon-doc-prepare`, `sophon-doc-redline`, and copy-only `sophon-ooxml-sanitize`), a composite multi-mode **GitHub Action** (`action.yml` with `mode: pdf | ooxml | verify | reconcile | diff | pii | injection | prepare | redline`), and **`pre-commit` hooks** (`.pre-commit-hooks.yaml`):
 
 - **GitHub Actions PR Gate + SARIF 2.1.0 Code Scanning** ([workflow example](examples/integrations/github-actions-pdf-gate.yml)) — pin to a release tag (e.g., `@v1.14.2`) or 40-char commit SHA in production:
   ```yaml
   - uses: Sophon-LLC/sophon-mcp@v1.14.2
     with:
-      mode: 'redline' # or 'pdf' (default) / 'ooxml' / 'verify' / 'reconcile' / 'pii' / 'injection' / 'prepare'
+      mode: 'redline' # or 'pdf' (default) / 'ooxml' / 'verify' / 'reconcile' / 'pii' / 'injection' / 'prepare' (plus 'diff' on main)
       policy: 'signoff_gate'
       paths: |
         docs/

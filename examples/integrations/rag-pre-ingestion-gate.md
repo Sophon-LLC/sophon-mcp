@@ -6,7 +6,7 @@ When teams index PDFs or Office documents (`.docx`, `.xlsx`, `.pptx`) into **Doc
 
 ## Option A — Unified Pre-RAG Firewall (`sophon-doc-prepare`) or PDF Gate (`sophon-pdf-audit`)
 
-Run offline with zero npm dependencies (`--sarif` supported in both Node.js and pure-Python stdlib across all 8 audit/gate CLIs):
+Run offline with zero npm dependencies (`--sarif` supported in both Node.js and pure-Python stdlib across all 9 audit/diff/gate CLIs on `main`):
 
 ```bash
 # Unified multi-format pre-RAG firewall (.docx / .xlsx / .pptx / .pdf) — drops hidden layers, masks PII, neutralizes injections

@@ -6,11 +6,11 @@ branding:
   color: 'blue'
 inputs:
   mode:
-    description: 'Audit mode: pdf (default, PDF redaction & metadata), ooxml (DOCX/XLSX/PPTX security & leaks), verify (OOXML quality & Excel formula-graph gate), reconcile (cross-document numeric/chart KPI reconciler requiring 2 paths: <source> <target>), pii (layer-aware OOXML & PDF PII/secret leak scanner), injection (layer-aware OOXML & PDF prompt-injection & visual-concealment firewall), prepare (unified Safe LLM document ingestion & pre-flight gate), or redline (deterministic contract/document redline, track-changes & review-comment sign-off gate)'
+    description: 'Audit mode: pdf (default, PDF redaction & metadata), ooxml (DOCX/XLSX/PPTX security & leaks), verify (OOXML quality & Excel formula-graph gate), reconcile (cross-document numeric/chart KPI reconciler requiring 2 paths: <source> <target>), diff (L3 semantic OOXML revision & regression gate requiring 2 paths: <before> <after>), pii (layer-aware OOXML & PDF PII/secret leak scanner), injection (layer-aware OOXML & PDF prompt-injection & visual-concealment firewall), prepare (unified Safe LLM document ingestion & pre-flight gate), or redline (deterministic contract/document redline, track-changes & review-comment sign-off gate)'
     required: false
     default: 'pdf'
   paths:
-    description: 'Newline-separated files or directories to audit (preserves spaces in filenames; single-line space-separated pair also accepted for mode: reconcile)'
+    description: 'Newline-separated files or directories to audit (preserves spaces in filenames; single-line space-separated pair also accepted for mode: reconcile or diff)'
     required: false
     default: '.'
   policy:
@@ -18,7 +18,7 @@ inputs:
     required: false
     default: ''
   fail-on:
-    description: 'Fail threshold: high|medium|low|none (pdf/ooxml), error|warning|none (verify), mismatch|ungrounded|none (reconcile), high|medium|low|hidden|none (pii), high|medium|low|concealed|hidden|none (injection), block|sanitized|none (prepare), or block|review|none (redline)'
+    description: 'Fail threshold: high|medium|low|none (pdf/ooxml), error|warning|none (verify), mismatch|ungrounded|none (reconcile), regression|security|any|none (diff), high|medium|low|hidden|none (pii), high|medium|low|concealed|hidden|none (injection), block|sanitized|none (prepare), or block|review|none (redline)'
     required: false
     default: ''
   canary:
@@ -92,6 +92,11 @@ runs:
             default_fail="mismatch"
             empty_risk="pass"
             ;;
+          diff)
+            cli_script="$GITHUB_ACTION_PATH/bin/ooxml-diff.mjs"
+            default_fail="regression"
+            empty_risk="clean"
+            ;;
           pii)
             cli_script="$GITHUB_ACTION_PATH/bin/doc-pii-scan.mjs"
             default_fail="high"
@@ -113,7 +118,7 @@ runs:
             empty_risk="NO_DOCUMENTS_CHECKED"
             ;;
           *)
-            echo "sophon-action: unsupported mode '$mode' (expected pdf, ooxml, verify, reconcile, pii, injection, prepare, or redline)." >&2
+            echo "sophon-action: unsupported mode '$mode' (expected pdf, ooxml, verify, reconcile, diff, pii, injection, prepare, or redline)." >&2
             exit 2
             ;;
         esac
@@ -125,7 +130,7 @@ runs:
         elif [ "$mode" = "prepare" ] && [ -n "${INPUT_POLICY:-}" ]; then
           args+=(--policy "$INPUT_POLICY")
         fi
-        if [ -n "$INPUT_CANARY" ] && [ "$mode" != "verify" ] && [ "$mode" != "reconcile" ] && [ "$mode" != "pii" ] && [ "$mode" != "injection" ] && [ "$mode" != "prepare" ] && [ "$mode" != "redline" ]; then
+        if [ -n "$INPUT_CANARY" ] && [ "$mode" != "verify" ] && [ "$mode" != "reconcile" ] && [ "$mode" != "diff" ] && [ "$mode" != "pii" ] && [ "$mode" != "injection" ] && [ "$mode" != "prepare" ] && [ "$mode" != "redline" ]; then
           args+=("--canary=$INPUT_CANARY")
         fi
         if [ -n "$INPUT_SARIF_FILE" ]; then
@@ -137,7 +142,7 @@ runs:
           esac
           args+=("--sarif=$INPUT_SARIF_FILE")
         fi
-        if [ "$INPUT_ALLOW_EMPTY" = "true" ] && [ "$mode" != "reconcile" ]; then
+        if [ "$INPUT_ALLOW_EMPTY" = "true" ] && [ "$mode" != "reconcile" ] && [ "$mode" != "diff" ]; then
           args+=(--allow-empty)
         fi
         if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
@@ -156,7 +161,7 @@ runs:
               for p in "${line_parts[@]}"; do
                 [ -e "$p" ] || { all_exist=false; break; }
               done
-              if [ "$all_exist" = true ] || [ "$mode" = "reconcile" ]; then
+              if [ "$all_exist" = true ] || [ "$mode" = "reconcile" ] || [ "$mode" = "diff" ]; then
                 for p in "${line_parts[@]}"; do
                   [ -n "$p" ] && target_paths+=("$p")
                 done
@@ -169,7 +174,7 @@ runs:
           fi
         done <<< "$INPUT_PATHS"
         if [ "${#target_paths[@]}" -eq 0 ]; then
-          if [ "$INPUT_ALLOW_EMPTY" = "true" ] && [ "$mode" != "reconcile" ]; then
+          if [ "$INPUT_ALLOW_EMPTY" = "true" ] && [ "$mode" != "reconcile" ] && [ "$mode" != "diff" ]; then
             if [ -n "$INPUT_SARIF_FILE" ]; then
               printf '{"$schema":"https://json.schemastore.org/sarif-2.1.0.json","version":"2.1.0","runs":[{"tool":{"driver":{"name":"sophon-%s","informationUri":"https://github.com/Sophon-LLC/sophon-mcp","rules":[]}},"results":[]}]}\n' "$mode" > "$INPUT_SARIF_FILE"
             fi
@@ -185,11 +190,11 @@ runs:
             echo "sophon-action ($mode): 0 target paths provided (allow-empty=true)."
             exit 0
           fi
-          echo "sophon-action ($mode): inputs.paths is empty (or mode=reconcile requires 2 paths)." >&2
+          echo "sophon-action ($mode): inputs.paths is empty (or mode=reconcile/diff requires 2 paths)." >&2
           exit 2
         fi
-        if [ "$mode" = "reconcile" ] && [ "${#target_paths[@]}" -ne 2 ]; then
-          echo "sophon-action (reconcile): expected exactly 2 paths (<source> <target>), got ${#target_paths[@]}." >&2
+        if ([ "$mode" = "reconcile" ] || [ "$mode" = "diff" ]) && [ "${#target_paths[@]}" -ne 2 ]; then
+          echo "sophon-action ($mode): expected exactly 2 paths (<before/source> <after/target>), got ${#target_paths[@]}." >&2
           exit 2
         fi
         node "$cli_script" "${args[@]}" -- "${target_paths[@]}"

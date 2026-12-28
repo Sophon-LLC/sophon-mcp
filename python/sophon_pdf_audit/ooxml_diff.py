@@ -15,9 +15,10 @@ import json
 import os
 import re
 import sys
+import urllib.parse
 from typing import Any
 
-from .ooxml import MAX_OOXML_BYTES, OOXML_ENGINE_VERSION, audit_ooxml_bytes
+from .ooxml import MAX_OOXML_BYTES, OOXML_ENGINE_VERSION, audit_ooxml_bytes, strip_invisible_for_display
 from .ooxml_context import (
     UNTRUSTED_NOTICE,
     _build_security_summary,
@@ -817,24 +818,226 @@ def diff_ooxml_bytes(
     }
 
 
+VALID_FAIL_ON = frozenset({"none", "regression", "security", "any"})
+
+SARIF_RULES = [
+    {
+        "id": "SOPHON-DIFF-001",
+        "name": "FormulaHardcodedOverride",
+        "shortDescription": {"text": "Silent Excel formula overwritten by hardcoded static value"},
+        "fullDescription": {
+            "text": "A worksheet cell that previously held an Excel formula was replaced by a static literal value in the revised workbook.",
+        },
+        "defaultConfiguration": {"level": "error"},
+    },
+    {
+        "id": "SOPHON-DIFF-002",
+        "name": "IntroducedFormulaError",
+        "shortDescription": {"text": "New Excel formula error (#REF!, #DIV/0!, #VALUE!, #NAME?, #N/A, #NUM!, #NULL!) introduced"},
+        "fullDescription": {
+            "text": "The revised workbook introduces one or more cached Excel formula error values that were not present in the baseline version.",
+        },
+        "defaultConfiguration": {"level": "error"},
+    },
+    {
+        "id": "SOPHON-DIFF-003",
+        "name": "SecurityDeltaEscalation",
+        "shortDescription": {"text": "Revision introduces new OOXML security or outbound-leak risks"},
+        "fullDescription": {
+            "text": "Compared to the baseline document, the revised file escalates security risk level or adds new macros, external beacons, DDE/web formulas, hidden layers, tracked deletions, comments, speaker notes, or invisible Unicode stealth.",
+        },
+        "defaultConfiguration": {"level": "error"},
+    },
+    {
+        "id": "SOPHON-DIFF-004",
+        "name": "SemanticDocumentChange",
+        "shortDescription": {"text": "Material L3 structural or semantic change detected between revisions"},
+        "fullDescription": {
+            "text": "One or more semantic content, table, worksheet, slide, or review changes were detected between the baseline and revised OOXML files.",
+        },
+        "defaultConfiguration": {"level": "note"},
+    },
+]
+
+
+def _display_rel_path(file_path: str) -> str:
+    try:
+        rel = os.path.relpath(os.path.abspath(file_path), os.getcwd())
+    except ValueError:
+        return os.path.basename(file_path)
+    if not rel or rel.startswith("..") or os.path.isabs(rel):
+        return os.path.basename(file_path)
+    return rel.replace(os.sep, "/")
+
+
+def _safe_sarif_uri(file_path: str) -> str:
+    return "/".join(urllib.parse.quote(seg, safe="") for seg in _display_rel_path(file_path).split("/"))
+
+
+_INVISIBLE_DISPLAY_FULL_RE = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\u00ad\u034f\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufe00-\ufe0f\U000e0000-\U000e007f\U000e0100-\U000e01ef]"
+)
+
+
+def _strip_display_invisible(raw: Any) -> str:
+    return _INVISIBLE_DISPLAY_FULL_RE.sub("", strip_invisible_for_display(raw))
+
+
+def _escape_markdown_cell(raw: Any) -> str:
+    s = re.sub(r"\s+", " ", _strip_display_invisible(raw)).strip()
+    return (
+        s.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("[", "\\[")
+        .replace("]", "\\]")
+        .replace("`", "\\`")
+        .replace("|", "\\|")
+    )
+
+
+def _escape_markdown_code(raw: Any) -> str:
+    return re.sub(r"[`|<>\[\]&]", "_", _strip_display_invisible(raw))
+
+
+def _safe_anchor_label(change: dict[str, Any]) -> str:
+    raw = (change.get("anchor") or change.get("ref") or "") if isinstance(change, dict) else ""
+    cleaned = re.sub(r"\s+", " ", re.sub(r"[`|<>\[\]&()]", "_", _strip_display_invisible(raw))).strip()
+    return cleaned[:64]
+
+
+def evaluate_diff_gate(res: dict[str, Any], fail_on: str) -> dict[str, Any]:
+    summary = res.get("summary") or {}
+    sec = res.get("security_delta") or {}
+    new_risks = list(sec.get("new_risks") or []) if isinstance(sec.get("new_risks"), list) else []
+    overrides = int(summary.get("formula_hardcoded_overrides") or 0)
+    errors_introduced = int(summary.get("formula_errors_introduced") or 0)
+    total_changes = int(summary.get("total_changes") or 0)
+    security_escalated = bool(sec.get("risk_escalated") or len(new_risks) > 0)
+    has_regression = overrides > 0 or errors_introduced > 0 or security_escalated
+    has_changes = bool(res.get("has_changes") or total_changes > 0 or has_regression)
+
+    highest_risk = "clean"
+    if overrides > 0 or errors_introduced > 0 or (security_escalated and (bool(sec.get("risk_escalated")) or sec.get("risk_after") == "high")):
+        highest_risk = "regression"
+    elif security_escalated:
+        highest_risk = "security"
+    elif has_changes:
+        highest_risk = "changed"
+
+    failed = False
+    if fail_on == "regression":
+        failed = has_regression
+    elif fail_on == "security":
+        failed = security_escalated
+    elif fail_on == "any":
+        failed = has_changes
+
+    return {
+        "failed": failed,
+        "highest_risk": highest_risk,
+        "has_regression": has_regression,
+        "security_escalated": security_escalated,
+        "has_changes": has_changes,
+        "overrides": overrides,
+        "errors_introduced": errors_introduced,
+        "total_changes": total_changes,
+        "new_risks": new_risks,
+    }
+
+
+def build_sarif_log(after_file: str, res: dict[str, Any], gate: dict[str, Any]) -> dict[str, Any]:
+    uri = _safe_sarif_uri(after_file)
+    changes = res.get("changes") or []
+    sec = res.get("security_delta") or {}
+    sarif_results: list[dict[str, Any]] = []
+
+    def _emit(rule_id: str, level: str, text: str) -> None:
+        sarif_results.append(
+            {
+                "ruleId": rule_id,
+                "level": level,
+                "message": {"text": _strip_display_invisible(text)},
+                "locations": [{"physicalLocation": {"artifactLocation": {"uri": uri}}}],
+            }
+        )
+
+    if gate["overrides"] > 0:
+        refs = [lbl for lbl in (_safe_anchor_label(c) for c in changes if isinstance(c, dict) and c.get("kind") == "formula_hardcoded_override") if lbl][:5]
+        detail = f" ({', '.join(refs)})" if refs else ""
+        _emit(
+            "SOPHON-DIFF-001",
+            "error",
+            f"{gate['overrides']} silent Excel formula-to-hardcoded override(s) detected{detail} in {uri}.",
+        )
+
+    if gate["errors_introduced"] > 0:
+        refs = [lbl for lbl in (_safe_anchor_label(c) for c in changes if isinstance(c, dict) and c.get("introduced_error") is True) if lbl][:5]
+        detail = f" ({', '.join(refs)})" if refs else ""
+        _emit(
+            "SOPHON-DIFF-002",
+            "error",
+            f"{gate['errors_introduced']} new Excel formula error(s) introduced{detail} in {uri}.",
+        )
+
+    if gate["security_escalated"]:
+        level = "error" if (sec.get("risk_escalated") or sec.get("risk_after") == "high") else "warning"
+        risk_list = ", ".join(strip_invisible_for_display(r) for r in gate["new_risks"][:8])
+        detail = f" [{risk_list}]" if risk_list else ""
+        _emit(
+            "SOPHON-DIFF-003",
+            level,
+            f"Security delta escalated ({sec.get('risk_before') or 'unknown'} -> {sec.get('risk_after') or 'unknown'}){detail} in {uri}.",
+        )
+
+    if gate["total_changes"] > 0:
+        _emit(
+            "SOPHON-DIFF-004",
+            "note",
+            f"{gate['total_changes']} L3 semantic/structural change(s) detected in {res.get('format') or 'ooxml'} revision {uri}.",
+        )
+
+    return {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "sophon-ooxml-diff",
+                        "informationUri": "https://github.com/Sophon-LLC/sophon-mcp",
+                        "rules": SARIF_RULES,
+                    }
+                },
+                "results": sarif_results,
+            }
+        ],
+    }
+
+
 def _usage() -> str:
     return (
-        f"sophon-ooxml-diff v{DIFF_ENGINE_VERSION} — Offline L3 Structural OOXML (.docx/.xlsx/.pptx) Diff CLI\n\n"
+        f"sophon-ooxml-diff v{DIFF_ENGINE_VERSION} — Offline L3 Structural OOXML (.docx/.xlsx/.pptx) Diff & PR Gate CLI\n\n"
         "Usage:\n  sophon-ooxml-diff <before.docx|xlsx|pptx> <after.docx|xlsx|pptx> [options]\n\n"
         "Options:\n"
-        "  --max-tokens <N>           Token budget cap (100..16000, default 2000)\n"
-        "  --include-hidden           Include tracked deletions, vanished text, hidden sheets/slides & notes\n"
-        "  --keep-invisible-unicode   Do not strip hidden Unicode Tag / Bidi / zero-width chars from text\n"
-        "  --json                     Emit machine-readable JSON (default)\n"
-        "  -h, --help                 Show this help (only when passed alone)\n"
+        "  --fail-on <none|regression|security|any>  PR gate threshold (default: none)\n"
+        "  --sarif <PATH>                            Write OASIS SARIF 2.1.0 report (SOPHON-DIFF-001..004)\n"
+        "  --summary-file <PATH>                     Append Markdown summary table to PATH\n"
+        "  --max-tokens <N>                          Token budget cap (100..16000, default 2000)\n"
+        "  --include-hidden                          Include tracked deletions, vanished text, hidden sheets/slides & notes\n"
+        "  --keep-invisible-unicode                  Do not strip hidden Unicode Tag / Bidi / zero-width chars from text\n"
+        "  --json                                    Emit machine-readable JSON (default)\n"
+        "  -h, --help                                Show this help (only when passed alone)\n"
     )
 
 
 def _read_bounded_file(target_path: str, label: str) -> tuple[bytes | None, str]:
+    if not target_path or "\x00" in target_path:
+        return None, f"Invalid {label} path: embedded NUL character."
     resolved = os.path.abspath(target_path)
     try:
         st = os.stat(resolved)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         return None, f"Cannot access {label} file '{resolved}': {exc}"
     if not os.path.isfile(resolved):
         return None, f"{label} path is not a regular file: {resolved}"
@@ -843,7 +1046,7 @@ def _read_bounded_file(target_path: str, label: str) -> tuple[bytes | None, str]
     try:
         with open(resolved, "rb") as fh:
             return fh.read(), ""
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         return None, f"Cannot read {label} file '{resolved}': {exc}"
 
 
@@ -854,6 +1057,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     files: list[str] = []
+    fail_on = "none"
+    sarif_file = ""
+    summary_file = ""
     max_tokens: int | None = None
     include_hidden = False
     strip_invisible = True
@@ -869,13 +1075,48 @@ def main(argv: list[str] | None = None) -> int:
             if a in ("-h", "--help"):
                 sys.stderr.write("sophon-ooxml-diff: -h/--help cannot be combined with targets or other options.\n")
                 return 2
-            if a == "--max-tokens" or a.startswith("--max-tokens="):
+            if a == "--fail-on" or a.startswith("--fail-on="):
                 if "=" in a:
                     raw_val = a.split("=", 1)[1]
                 else:
                     i += 1
                     raw_val = args[i] if i < len(args) else ""
-                if not raw_val.isdigit() or not (100 <= int(raw_val) <= 16000):
+                norm = raw_val.lower()
+                if norm not in VALID_FAIL_ON:
+                    sys.stderr.write(
+                        f"sophon-ooxml-diff: Invalid --fail-on level: {raw_val or '(missing)'} (expected none, regression, security, or any).\n"
+                    )
+                    return 2
+                fail_on = norm
+            elif a == "--sarif" or a.startswith("--sarif="):
+                has_eq = "=" in a
+                if has_eq:
+                    raw_val = a.split("=", 1)[1]
+                else:
+                    i += 1
+                    raw_val = args[i] if i < len(args) else ""
+                if not raw_val or "\r" in raw_val or "\n" in raw_val or "\x00" in raw_val or (not has_eq and raw_val.startswith("-")):
+                    sys.stderr.write("sophon-ooxml-diff: Invalid --sarif path: must be non-empty and must not contain CR/LF or NUL characters.\n")
+                    return 2
+                sarif_file = raw_val
+            elif a == "--summary-file" or a.startswith("--summary-file="):
+                has_eq = "=" in a
+                if has_eq:
+                    raw_val = a.split("=", 1)[1]
+                else:
+                    i += 1
+                    raw_val = args[i] if i < len(args) else ""
+                if not raw_val or "\r" in raw_val or "\n" in raw_val or "\x00" in raw_val or (not has_eq and raw_val.startswith("-")):
+                    sys.stderr.write("sophon-ooxml-diff: Invalid --summary-file path: must be non-empty and must not contain CR/LF or NUL characters.\n")
+                    return 2
+                summary_file = raw_val
+            elif a == "--max-tokens" or a.startswith("--max-tokens="):
+                if "=" in a:
+                    raw_val = a.split("=", 1)[1]
+                else:
+                    i += 1
+                    raw_val = args[i] if i < len(args) else ""
+                if not re.fullmatch(r"[0-9]+", raw_val) or not (100 <= int(raw_val) <= 16000):
                     sys.stderr.write("sophon-ooxml-diff: --max-tokens must be an integer between 100 and 16000.\n")
                     return 2
                 max_tokens = int(raw_val)
@@ -916,7 +1157,55 @@ def main(argv: list[str] | None = None) -> int:
     sys.stdout.write(json.dumps(out, indent=2, ensure_ascii=False) + "\n")
     if not res.get("valid_ooxml_pair") or res.get("error"):
         return 2
-    return 0
+
+    gate = evaluate_diff_gate(res, fail_on)
+
+    if summary_file:
+        sec = res.get("security_delta") or {}
+        lines = [
+            "### Sophon L3 Semantic OOXML Diff Gate",
+            "",
+            f"- **Format:** `{_escape_markdown_code(res.get('format') or 'unknown')}`",
+            f"- **Status:** `{'FAIL' if gate['failed'] else 'PASS'}` (gate: `{_escape_markdown_code(fail_on)}`, highest risk: `{gate['highest_risk']}`)",
+            f"- **Formula Overrides:** {gate['overrides']} · **Formula Errors Introduced:** {gate['errors_introduced']} · **Security Delta:** `{_escape_markdown_code(sec.get('risk_before') or 'unknown')}` → `{_escape_markdown_code(sec.get('risk_after') or 'unknown')}` · **Total Changes:** {gate['total_changes']}",
+            "",
+            "| Baseline | Revised | New Security Risks |",
+            "| :--- | :--- | :--- |",
+            f"| `{_escape_markdown_code(_display_rel_path(files[0]))}` | `{_escape_markdown_code(_display_rel_path(files[1]))}` | {_escape_markdown_cell(', '.join(gate['new_risks'])) if gate['new_risks'] else 'None'} |",
+            "",
+        ]
+        try:
+            with open(summary_file, "a", encoding="utf-8") as sf:
+                sf.write("\n".join(lines) + "\n")
+        except (OSError, ValueError) as exc:
+            sys.stderr.write(f"sophon-ooxml-diff: Failed to write --summary-file '{summary_file}': {exc}\n")
+            return 2
+
+    if sarif_file:
+        try:
+            with open(sarif_file, "w", encoding="utf-8") as fp:
+                fp.write(json.dumps(build_sarif_log(files[1], res, gate), indent=2, ensure_ascii=False) + "\n")
+        except (OSError, ValueError) as exc:
+            sys.stderr.write(f"sophon-ooxml-diff: Failed to write --sarif '{sarif_file}': {exc}\n")
+            return 2
+
+    gh_out = os.environ.get("GITHUB_OUTPUT")
+    if gh_out:
+        out_lines = [
+            "checked-count=1",
+            f"failed-count={1 if gate['failed'] else 0}",
+            f"highest-risk={gate['highest_risk']}",
+        ]
+        if sarif_file:
+            out_lines.append(f"sarif-file={sarif_file}")
+        try:
+            with open(gh_out, "a", encoding="utf-8") as go:
+                go.write("\n".join(out_lines) + "\n")
+        except (OSError, ValueError) as exc:
+            sys.stderr.write(f"sophon-ooxml-diff: Failed to write GITHUB_OUTPUT '{gh_out}': {exc}\n")
+            return 2
+
+    return 1 if gate["failed"] else 0
 
 
 if __name__ == "__main__":

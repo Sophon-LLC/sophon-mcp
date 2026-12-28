@@ -360,3 +360,139 @@ test('P2-4 fail-closed on duplicate ZIP & Zip-Slip, strict max_tokens on giant a
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Wave 39: sophon-ooxml-diff PR gate (--fail-on), OASIS SARIF 2.1.0, --summary-file, GITHUB_OUTPUT, fail-closed checks & Node === Python parity', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sophon-diff-w39-'));
+  try {
+    const baseXlsx = buildZip([
+      { name: '[Content_Types].xml', data: CT },
+      { name: '_rels/.rels', data: RELS },
+      { name: 'xl/workbook.xml', data: '<workbook><sheets><sheet name="Model" sheetId="1" r:id="r1"/></sheets></workbook>' },
+      { name: 'xl/_rels/workbook.xml.rels', data: '<Relationships><Relationship Id="r1" Type="worksheet" Target="worksheets/s1.xml"/></Relationships>' },
+      { name: 'xl/worksheets/s1.xml', data: '<worksheet><sheetData><row r="1"><c r="A1"><v>100</v></c><c r="B1"><f>A1*2</f><v>200</v></c><c r="C1"><f>B1/2</f><v>100</v></c></row></sheetData></worksheet>' },
+    ]);
+    const regXlsx = buildZip([
+      { name: '[Content_Types].xml', data: CT },
+      { name: '_rels/.rels', data: RELS },
+      { name: 'xl/workbook.xml', data: '<workbook><sheets><sheet name="Model" sheetId="1" r:id="r1"/><sheet name="HiddenCalc" sheetId="2" state="veryHidden" r:id="r2"/></sheets></workbook>' },
+      { name: 'xl/_rels/workbook.xml.rels', data: '<Relationships><Relationship Id="r1" Type="worksheet" Target="worksheets/s1.xml"/><Relationship Id="r2" Type="worksheet" Target="worksheets/s2.xml"/></Relationships>' },
+      { name: 'xl/worksheets/s1.xml', data: '<worksheet><sheetData><row r="1"><c r="A1"><v>100</v></c><c r="B1"><v>999</v></c><c r="C1"><f>B1/0</f><v>#DIV/0!</v></c></row></sheetData></worksheet>' },
+      { name: 'xl/worksheets/s2.xml', data: '<worksheet><sheetData><row r="1"><c r="A1"><v>42</v></c></row></sheetData></worksheet>' },
+    ]);
+    const benignXlsx = buildZip([
+      { name: '[Content_Types].xml', data: CT },
+      { name: '_rels/.rels', data: RELS },
+      { name: 'xl/workbook.xml', data: '<workbook><sheets><sheet name="Model" sheetId="1" r:id="r1"/></sheets></workbook>' },
+      { name: 'xl/_rels/workbook.xml.rels', data: '<Relationships><Relationship Id="r1" Type="worksheet" Target="worksheets/s1.xml"/></Relationships>' },
+      { name: 'xl/worksheets/s1.xml', data: '<worksheet><sheetData><row r="1"><c r="A1"><v>110</v></c><c r="B1"><f>A1*2</f><v>220</v></c><c r="C1"><f>B1/2</f><v>110</v></c></row></sheetData></worksheet>' },
+    ]);
+
+    const pBase = path.join(tmpDir, 'base model.xlsx');
+    const pReg = path.join(tmpDir, 'revised model.xlsx');
+    const pBenign = path.join(tmpDir, 'benign model.xlsx');
+    fs.writeFileSync(pBase, baseXlsx);
+    fs.writeFileSync(pReg, regXlsx);
+    fs.writeFileSync(pBenign, benignXlsx);
+
+    const nodeSarifPath = path.join(tmpDir, 'node.sarif');
+    const pySarifPath = path.join(tmpDir, 'py.sarif');
+    const nodeSummaryPath = path.join(tmpDir, 'node-summary.md');
+    const pySummaryPath = path.join(tmpDir, 'py-summary.md');
+    const ghOutPath = path.join(tmpDir, 'gh-out.txt');
+
+    // Regression pair fails under --fail-on regression (case-insensitive) and writes identical Node === Python SARIF 2.1.0
+    const nReg = spawnSync(
+      process.execPath,
+      [CLI_PATH, pBase, pReg, '--fail-on', 'REGRESSION', '--sarif', nodeSarifPath, '--summary-file', nodeSummaryPath],
+      { encoding: 'utf8', env: { ...process.env, GITHUB_OUTPUT: ghOutPath } }
+    );
+    assert.equal(nReg.status, 1, nReg.stderr);
+
+    const pRegRun = spawnSync(
+      'python3',
+      ['-m', 'sophon_pdf_audit.ooxml_diff', pBase, pReg, '--fail-on', 'REGRESSION', '--sarif', pySarifPath, '--summary-file', pySummaryPath],
+      { encoding: 'utf8', env: { ...process.env, PYTHONPATH: PYTHON_DIR } }
+    );
+    assert.equal(pRegRun.status, 1, pRegRun.stderr);
+
+    const nodeSarif = JSON.parse(fs.readFileSync(nodeSarifPath, 'utf8'));
+    const pySarif = JSON.parse(fs.readFileSync(pySarifPath, 'utf8'));
+    assert.deepEqual(pySarif, nodeSarif, 'Python and Node SARIF 2.1.0 outputs must match identically');
+    assert.equal(nodeSarif.version, '2.1.0');
+    assert.equal(nodeSarif.runs[0].tool.driver.name, 'sophon-ooxml-diff');
+    const ruleIds = nodeSarif.runs[0].results.map((r) => r.ruleId);
+    assert.deepEqual(ruleIds, ['SOPHON-DIFF-001', 'SOPHON-DIFF-002', 'SOPHON-DIFF-003', 'SOPHON-DIFF-004']);
+    assert.ok(nodeSarif.runs[0].results[0].locations[0].physicalLocation.artifactLocation.uri.includes('revised%20model.xlsx'));
+    assert.equal(fs.readFileSync(pySummaryPath, 'utf8'), fs.readFileSync(nodeSummaryPath, 'utf8'));
+    const ghOut = fs.readFileSync(ghOutPath, 'utf8');
+    assert.ok(ghOut.includes('checked-count=1') && ghOut.includes('failed-count=1') && ghOut.includes('highest-risk=regression'));
+
+    // Default --fail-on none exits 0 even on regression while still emitting SARIF
+    assert.equal(spawnSync(process.execPath, [CLI_PATH, pBase, pReg, '--sarif', nodeSarifPath], { encoding: 'utf8' }).status, 0);
+
+    // Benign change: exits 0 under regression & security, exits 1 under any
+    assert.equal(spawnSync(process.execPath, [CLI_PATH, pBase, pBenign, '--fail-on', 'regression']).status, 0);
+    assert.equal(spawnSync(process.execPath, [CLI_PATH, pBase, pBenign, '--fail-on', 'security']).status, 0);
+    assert.equal(spawnSync(process.execPath, [CLI_PATH, pBase, pBenign, '--fail-on', 'any']).status, 1);
+
+    // Identical files: exits 0 even under --fail-on any and emits 0 SARIF results
+    const sameSarifPath = path.join(tmpDir, 'same.sarif');
+    assert.equal(spawnSync(process.execPath, [CLI_PATH, pBase, pBase, '--fail-on', 'any', '--sarif', sameSarifPath]).status, 0);
+    assert.deepEqual(JSON.parse(fs.readFileSync(sameSarifPath, 'utf8')).runs[0].results, []);
+
+    // Fail-closed exit code 2 on invalid --fail-on, CR/LF, empty --sarif/--summary-file
+    assert.equal(spawnSync(process.execPath, [CLI_PATH, pBase, pReg, '--fail-on', 'bogus']).status, 2);
+    assert.equal(spawnSync(process.execPath, [CLI_PATH, pBase, pReg, '--sarif', 'bad\n.sarif']).status, 2);
+    assert.equal(spawnSync(process.execPath, [CLI_PATH, pBase, pReg, '--summary-file', 'bad\r.md']).status, 2);
+    assert.equal(spawnSync(process.execPath, [CLI_PATH, pBase, pReg, '--sarif=']).status, 2);
+
+    // R2 hardening: already-high identical baseline MUST report highest-risk=clean (not false-positive regression)
+    const highOutPath = path.join(tmpDir, 'high-same-gh.txt');
+    const nHighSame = spawnSync(
+      process.execPath,
+      [CLI_PATH, pReg, pReg, '--fail-on', 'regression'],
+      { encoding: 'utf8', env: { ...process.env, GITHUB_OUTPUT: highOutPath } }
+    );
+    assert.equal(nHighSame.status, 0);
+    assert.ok(fs.readFileSync(highOutPath, 'utf8').includes('highest-risk=clean'));
+
+    // R2 hardening: RFC 3986 [!'()*] filename, supplementary emoji surrogate boundary, GFM link chars, and CJK UTF-8 SARIF parity
+    const advSheet = `[Click](https://evil.test)表${'A'.repeat(28)}🚀B\u061C`;
+    const advBase = buildZip([
+      { name: '[Content_Types].xml', data: CT },
+      { name: '_rels/.rels', data: RELS },
+      { name: 'xl/workbook.xml', data: `<workbook><sheets><sheet name="${advSheet}" sheetId="1" r:id="r1"/></sheets></workbook>` },
+      { name: 'xl/_rels/workbook.xml.rels', data: '<Relationships><Relationship Id="r1" Type="worksheet" Target="worksheets/s1.xml"/></Relationships>' },
+      { name: 'xl/worksheets/s1.xml', data: '<worksheet><sheetData><row r="1"><c r="B1"><f>A1*2</f><v>200</v></c></row></sheetData></worksheet>' },
+    ]);
+    const advAfter = buildZip([
+      { name: '[Content_Types].xml', data: CT },
+      { name: '_rels/.rels', data: RELS },
+      { name: 'xl/workbook.xml', data: `<workbook><sheets><sheet name="${advSheet}" sheetId="1" r:id="r1"/></sheets></workbook>` },
+      { name: 'xl/_rels/workbook.xml.rels', data: '<Relationships><Relationship Id="r1" Type="worksheet" Target="worksheets/s1.xml"/></Relationships>' },
+      { name: 'xl/worksheets/s1.xml', data: '<worksheet><sheetData><row r="1"><c r="B1"><v>999</v></c></row></sheetData></worksheet>' },
+    ]);
+    const pAdv1 = path.join(tmpDir, "base (v1).xlsx");
+    const pAdv2 = path.join(tmpDir, "revised (v2)'!.xlsx");
+    fs.writeFileSync(pAdv1, advBase);
+    fs.writeFileSync(pAdv2, advAfter);
+    const nAdvSarif = path.join(tmpDir, 'adv-node.sarif');
+    const pAdvSarif = path.join(tmpDir, 'adv-py.sarif');
+    assert.equal(spawnSync(process.execPath, [CLI_PATH, pAdv1, pAdv2, '--fail-on', 'regression', '--keep-invisible-unicode', '--sarif', nAdvSarif]).status, 1);
+    assert.equal(
+      spawnSync('python3', ['-m', 'sophon_pdf_audit.ooxml_diff', pAdv1, pAdv2, '--fail-on', 'regression', '--keep-invisible-unicode', '--sarif', pAdvSarif], {
+        env: { ...process.env, PYTHONPATH: PYTHON_DIR },
+      }).status,
+      1
+    );
+    const nAdvRaw = fs.readFileSync(nAdvSarif, 'utf8');
+    const pAdvRaw = fs.readFileSync(pAdvSarif, 'utf8');
+    assert.equal(nAdvRaw.isWellFormed(), true, 'Node SARIF must never emit unpaired UTF-16 surrogates');
+    assert.equal(pAdvRaw, nAdvRaw, 'Node and Python SARIF must match byte-for-byte on RFC 3986 filenames, emoji & CJK');
+    assert.ok(nAdvRaw.includes("revised%20%28v2%29%27%21.xlsx"));
+    assert.ok(!nAdvRaw.includes('[Click](https://evil.test)'));
+    assert.ok(!nAdvRaw.includes('\u061C'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

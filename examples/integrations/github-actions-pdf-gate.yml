@@ -1,5 +1,5 @@
-# Interactive 8-mode CI/CD & Pre-Commit Gate Builder: https://cueoffice.ai/docs/security#ci-gate-builder
-# Supported action modes: pdf | ooxml | verify | reconcile | pii | injection | prepare | redline
+# Interactive CI/CD & Pre-Commit Gate Builder: https://cueoffice.ai/docs/security#ci-gate-builder
+# Supported action modes: pdf | ooxml | verify | reconcile | pii | injection | prepare | redline (plus diff on main)
 name: Sophon PDF & Document Security Gate
 
 on:
