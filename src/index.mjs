@@ -259,8 +259,27 @@ if (useHttp) {
     }
 
     if (req.method === 'POST' && urlPath === '/mcp') {
+      const protoHdr = String(req.headers['mcp-protocol-version'] || '').trim();
+      if (protoHdr && !SUPPORTED_PROTOCOL_VERSIONS.includes(protoHdr)) {
+        res.writeHead(400, {
+          'Content-Type': 'application/json',
+          'MCP-Protocol-Version': PROTOCOL_VERSION,
+        });
+        res.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: null,
+            error: {
+              code: -32600,
+              message: `Unsupported MCP-Protocol-Version header "${protoHdr.slice(0, 32)}". Supported: ${SUPPORTED_PROTOCOL_VERSIONS.join(', ')}`,
+            },
+          })
+        );
+        return;
+      }
+      const reqProto = protoHdr || PROTOCOL_VERSION;
       if (!reqToolsetRes.ok) {
-        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.writeHead(400, { 'Content-Type': 'application/json', 'MCP-Protocol-Version': reqProto });
         res.end(
           JSON.stringify({
             jsonrpc: '2.0',
@@ -272,7 +291,7 @@ if (useHttp) {
       }
       const declared = Number(req.headers['content-length'] || 0);
       if (Number.isFinite(declared) && declared > MAX_BODY) {
-        res.writeHead(413, { 'Content-Type': 'application/json' });
+        res.writeHead(413, { 'Content-Type': 'application/json', 'MCP-Protocol-Version': reqProto });
         res.end(JSON.stringify({ error: 'Payload too large' }));
         req.destroy();
         return;
@@ -286,7 +305,7 @@ if (useHttp) {
         total += chunk.length;
         if (total > MAX_BODY) {
           aborted = true;
-          res.writeHead(413, { 'Content-Type': 'application/json' });
+          res.writeHead(413, { 'Content-Type': 'application/json', 'MCP-Protocol-Version': reqProto });
           res.end(JSON.stringify({ error: 'Payload too large' }));
           req.destroy();
           return;
@@ -299,7 +318,7 @@ if (useHttp) {
         try {
           parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
         } catch (err) {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.writeHead(400, { 'Content-Type': 'application/json', 'MCP-Protocol-Version': reqProto });
           res.end(
             JSON.stringify({
               jsonrpc: '2.0',
@@ -310,35 +329,31 @@ if (useHttp) {
           return;
         }
         try {
-          const protoHdr = String(req.headers['mcp-protocol-version'] || '').trim();
-          if (protoHdr && !SUPPORTED_PROTOCOL_VERSIONS.includes(protoHdr)) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            res.end(
-              JSON.stringify({
-                jsonrpc: '2.0',
-                id: null,
-                error: {
-                  code: -32600,
-                  message: `Unsupported MCP-Protocol-Version header "${protoHdr.slice(0, 32)}". Supported: ${SUPPORTED_PROTOCOL_VERSIONS.join(', ')}`,
-                },
-              })
-            );
-            return;
-          }
           const { status, body } = handleJsonRpcPayload(parsed, {
             transport: 'http',
             protocolVersion: protoHdr || undefined,
             toolset: reqToolsetRes.toolset,
           });
+          const negotiatedProto =
+            body &&
+            !Array.isArray(body) &&
+            body.result &&
+            typeof body.result.protocolVersion === 'string' &&
+            SUPPORTED_PROTOCOL_VERSIONS.includes(body.result.protocolVersion)
+              ? body.result.protocolVersion
+              : protoHdr || (Array.isArray(parsed) || Array.isArray(body) ? '2025-03-26' : PROTOCOL_VERSION);
           if (body === null) {
-            res.writeHead(status);
+            res.writeHead(status, { 'MCP-Protocol-Version': negotiatedProto });
             res.end();
             return;
           }
-          res.writeHead(status, { 'Content-Type': 'application/json' });
+          res.writeHead(status, {
+            'Content-Type': 'application/json',
+            'MCP-Protocol-Version': negotiatedProto,
+          });
           res.end(JSON.stringify(body));
         } catch (_err) {
-          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.writeHead(500, { 'Content-Type': 'application/json', 'MCP-Protocol-Version': reqProto });
           res.end(
             JSON.stringify({
               jsonrpc: '2.0',

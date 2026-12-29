@@ -2752,6 +2752,21 @@ export default {
           true
         );
       }
+      const protoHdr = String(request.headers.get('mcp-protocol-version') || '').trim();
+      const resolveRespProto = (respBody = null, isBatchReq = false) => {
+        if (
+          respBody &&
+          !Array.isArray(respBody) &&
+          respBody.result &&
+          typeof respBody.result.protocolVersion === 'string' &&
+          SUPPORTED_PROTOCOL_VERSIONS.includes(respBody.result.protocolVersion)
+        ) {
+          return respBody.result.protocolVersion;
+        }
+        if (protoHdr && SUPPORTED_PROTOCOL_VERSIONS.includes(protoHdr)) return protoHdr;
+        if (isBatchReq || Array.isArray(respBody)) return '2025-03-26';
+        return PROTOCOL_VERSION;
+      };
       const tsRes = resolveToolsetFromSearchParams(url.searchParams, 'full');
       if (!tsRes.ok) {
         return jsonResponse(
@@ -2762,10 +2777,10 @@ export default {
           },
           400,
           request,
-          true
+          true,
+          { 'mcp-protocol-version': resolveRespProto() }
         );
       }
-      const protoHdr = String(request.headers.get('mcp-protocol-version') || '').trim();
       if (protoHdr && !SUPPORTED_PROTOCOL_VERSIONS.includes(protoHdr)) {
         return jsonResponse(
           {
@@ -2778,9 +2793,11 @@ export default {
           },
           400,
           request,
-          true
+          true,
+          { 'mcp-protocol-version': PROTOCOL_VERSION }
         );
       }
+      const mcpProtoHeaders = { 'mcp-protocol-version': resolveRespProto() };
       const clientIp = normalizeRateLimitIp(request.headers.get('cf-connecting-ip') || 'anonymous');
       if (env && env.MCP_RPC_LIMITER && typeof env.MCP_RPC_LIMITER.limit === 'function') {
         const rpcLimit = await env.MCP_RPC_LIMITER.limit({ key: `rpc:${clientIp}` });
@@ -2802,7 +2819,7 @@ export default {
             429,
             request,
             true,
-            { 'retry-after': '60', 'x-ratelimit-limit': '30', 'x-ratelimit-window': '60' }
+            { ...mcpProtoHeaders, 'retry-after': '60', 'x-ratelimit-limit': '30', 'x-ratelimit-window': '60' }
           );
         }
       }
@@ -2816,7 +2833,8 @@ export default {
           },
           400,
           request,
-          true
+          true,
+          mcpProtoHeaders
         );
       }
       if (tooLarge) {
@@ -2834,7 +2852,8 @@ export default {
           },
           413,
           request,
-          true
+          true,
+          mcpProtoHeaders
         );
       }
 
@@ -2846,7 +2865,8 @@ export default {
           { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error: invalid JSON' } },
           400,
           request,
-          true
+          true,
+          mcpProtoHeaders
         );
       }
 
@@ -2877,7 +2897,7 @@ export default {
             429,
             request,
             true,
-            { 'retry-after': '60', 'x-ratelimit-limit': '10', 'x-ratelimit-window': '60' }
+            { ...mcpProtoHeaders, 'retry-after': '60', 'x-ratelimit-limit': '10', 'x-ratelimit-window': '60' }
           );
         }
       }
@@ -2886,8 +2906,9 @@ export default {
         protocolVersion: protoHdr || undefined,
         toolset: tsRes.toolset,
       });
+      const responseProtoHeaders = { 'mcp-protocol-version': resolveRespProto(body, Array.isArray(payload)) };
       if (body === null) {
-        return new Response(null, { status, headers: corsHeaders(request, true) });
+        return new Response(null, { status, headers: { ...corsHeaders(request, true), ...responseProtoHeaders } });
       }
       const isBatch = Array.isArray(payload);
       const rawMethod = !isBatch && payload && typeof payload.method === 'string' ? payload.method : undefined;
@@ -2903,7 +2924,7 @@ export default {
       });
       if (isErr) console.error(logLine);
       else console.log(logLine);
-      return jsonResponse(body, status, request, true);
+      return jsonResponse(body, status, request, true, responseProtoHeaders);
     }
 
     return jsonResponse({ error: 'Not Found', hint: 'Use GET /health, GET /.well-known/mcp.json, or POST /mcp' }, 404);

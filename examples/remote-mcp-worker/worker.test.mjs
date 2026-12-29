@@ -1267,3 +1267,71 @@ test('Wave 52 cold-audit fixes: UTF-8 >64KiB & batch Unicode heavy-throttling, I
   assert.equal(seenHeavyKeys.length, 2, 'Aggregate >64KiB Unicode batch must also consume heavy limiter');
   assert.equal(seenHeavyKeys[1], 'heavy:2001:db8:abcd:12::/64');
 });
+
+test('Wave 55: /mcp responses echo negotiated or validated MCP-Protocol-Version header', async () => {
+  // 1. initialize requesting 2025-03-26 echoes 2025-03-26
+  const initOld = await worker.fetch(
+    new Request('https://mcp.example.com/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } }),
+    })
+  );
+  assert.equal(initOld.status, 200);
+  assert.equal(initOld.headers.get('mcp-protocol-version'), '2025-03-26');
+
+  // 2. initialize omitting protocolVersion negotiates 2025-06-18
+  const initDefault = await worker.fetch(
+    new Request('https://mcp.example.com/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'initialize', params: {} }),
+    })
+  );
+  assert.equal(initDefault.status, 200);
+  assert.equal(initDefault.headers.get('mcp-protocol-version'), '2025-06-18');
+
+  // 3. Regular RPC echoing explicit 2025-03-26 header
+  const pingOld = await worker.fetch(
+    new Request('https://mcp.example.com/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'MCP-Protocol-Version': '2025-03-26' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'ping' }),
+    })
+  );
+  assert.equal(pingOld.status, 200);
+  assert.equal(pingOld.headers.get('mcp-protocol-version'), '2025-03-26');
+
+  // 4. Notification (202 Accepted) echoes validated header
+  const notif = await worker.fetch(
+    new Request('https://mcp.example.com/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'MCP-Protocol-Version': '2025-06-18' },
+      body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+    })
+  );
+  assert.equal(notif.status, 202);
+  assert.equal(notif.headers.get('mcp-protocol-version'), '2025-06-18');
+
+  // 5. Unsupported protocol version 400 advertises server default protocol version
+  const badProto = await worker.fetch(
+    new Request('https://mcp.example.com/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'MCP-Protocol-Version': '1999-01-01' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'ping' }),
+    })
+  );
+  assert.equal(badProto.status, 400);
+  assert.equal(badProto.headers.get('mcp-protocol-version'), '2025-06-18');
+
+  // 6. Legacy unversioned JSON-RPC batch response emits 2025-03-26 (not 2025-06-18 which forbids batching)
+  const legacyBatch = await worker.fetch(
+    new Request('https://mcp.example.com/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify([{ jsonrpc: '2.0', id: 5, method: 'ping' }]),
+    })
+  );
+  assert.equal(legacyBatch.status, 200);
+  assert.equal(legacyBatch.headers.get('mcp-protocol-version'), '2025-03-26');
+});

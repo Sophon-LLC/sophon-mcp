@@ -635,18 +635,36 @@ test('Streamable HTTP transport serves /health, POST /mcp, and enforces P1-2 DNS
       ]),
     });
     assert.equal(batchRes.status, 200);
+    assert.equal(batchRes.headers.get('mcp-protocol-version'), '2025-03-26');
     const batchJson = await batchRes.json();
     assert.equal(Array.isArray(batchJson), true);
     assert.equal(batchJson.length, 1);
     assert.equal(batchJson[0].id, 21);
 
-    // MCP 2025-06-18 rejects JSON-RPC batching and unsupported protocol versions
+    // MCP 2025-06-18 rejects JSON-RPC batching and unsupported protocol versions, echoing negotiated header
+    const init20250326 = await fetch(`http://127.0.0.1:${port}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 210, method: 'initialize', params: { protocolVersion: '2025-03-26' } }),
+    });
+    assert.equal(init20250326.status, 200);
+    assert.equal(init20250326.headers.get('mcp-protocol-version'), '2025-03-26');
+
+    const notif20250326 = await fetch(`http://127.0.0.1:${port}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'MCP-Protocol-Version': '2025-03-26' },
+      body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+    });
+    assert.equal(notif20250326.status, 202);
+    assert.equal(notif20250326.headers.get('mcp-protocol-version'), '2025-03-26');
+
     const batch20250618 = await fetch(`http://127.0.0.1:${port}/mcp`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'MCP-Protocol-Version': '2025-06-18' },
       body: JSON.stringify([{ jsonrpc: '2.0', id: 22, method: 'ping' }]),
     });
     assert.equal(batch20250618.status, 400);
+    assert.equal(batch20250618.headers.get('mcp-protocol-version'), '2025-06-18');
 
     const badProto = await fetch(`http://127.0.0.1:${port}/mcp`, {
       method: 'POST',
@@ -654,6 +672,7 @@ test('Streamable HTTP transport serves /health, POST /mcp, and enforces P1-2 DNS
       body: JSON.stringify({ jsonrpc: '2.0', id: 23, method: 'ping' }),
     });
     assert.equal(badProto.status, 400);
+    assert.equal(badProto.headers.get('mcp-protocol-version'), '2025-06-18');
 
     // HTTP transport prompts instruct document_base64 instead of local file_path
     const httpPrompt = await fetch(`http://127.0.0.1:${port}/mcp`, {

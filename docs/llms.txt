@@ -13,7 +13,7 @@
 - Documentation (Read the Docs): https://sophon-mcp.readthedocs.io/en/latest/
 - Source Repository (MIT): https://github.com/Sophon-LLC/sophon-mcp
 - Glama Directory Listing (Official Badge): https://glama.ai/mcp/servers/Sophon-LLC/sophon-mcp
-- Zero-Dependency Python Stdlib CLI (12 CLIs, 100% 9/9 Node + Python OASIS SARIF 2.1.0 parity incl. `sophon-ooxml-diff`, 197 automated tests): https://github.com/Sophon-LLC/sophon-mcp/tree/main/python
+- Zero-Dependency Python Stdlib CLI (12 CLIs, 100% 9/9 Node + Python OASIS SARIF 2.1.0 parity incl. `sophon-ooxml-diff`, 231 Node+Python automated tests): https://github.com/Sophon-LLC/sophon-mcp/tree/main/python
 - Stateless Remote MCP (Cloudflare Workers): https://github.com/Sophon-LLC/sophon-mcp/tree/main/examples/remote-mcp-worker
 
 ## MCP Tools, Resources & Prompts (Read-Only, Zero Uploads)
