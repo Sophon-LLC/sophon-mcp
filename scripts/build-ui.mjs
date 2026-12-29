@@ -38,7 +38,7 @@ const htmlSuffix = existingHtml.slice(scriptCloseIdx);
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sophon-ui-build-'));
 try {
   fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ name: 'ui-build', private: true }) + '\n');
-  execFileSync('npm', ['install', '--no-audit', '--no-fund', '--silent', 'esbuild'], {
+  execFileSync('npm', ['install', '--no-audit', '--no-fund', '--silent', 'esbuild@0.28.2'], {
     cwd: tmpDir,
     stdio: 'inherit',
   });

@@ -12,7 +12,7 @@
 
 ```bash
 # 1. Inspect before cleanup (expect non-zero exit if risky)
-npx --yes --package=https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.14.3.tar.gz sophon-pdf-audit --fail-on medium draft-redacted.pdf
+npx --yes --package=https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.14.4.tar.gz sophon-pdf-audit --fail-on medium draft-redacted.pdf
 
 # 2. Strip metadata and rewrite incremental revisions with mat2 + qpdf
 # (Note: if black-box overlays still have underlying text, apply true content-stream redaction
@@ -21,7 +21,7 @@ mat2 --inplace draft-redacted.pdf
 qpdf --linearize draft-redacted.pdf clean-output.pdf
 
 # 3. Re-verify the output is clean
-npx --yes --package=https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.14.3.tar.gz sophon-pdf-audit --fail-on medium clean-output.pdf
+npx --yes --package=https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.14.4.tar.gz sophon-pdf-audit --fail-on medium clean-output.pdf
 pdftotext clean-output.pdf - | grep -i "CONFIDENTIAL" || echo "No plain-text match"
 ```
 
@@ -30,7 +30,7 @@ pdftotext clean-output.pdf - | grep -i "CONFIDENTIAL" || echo "No plain-text mat
 For Office Open XML files, `sophon-mcp` also ships a **copy-only deterministic OOXML sanitizer** (`sophon-ooxml-sanitize` / `sanitize_ooxml_for_sharing`) with built-in Before→After verification (source file never modified):
 
 ```bash
-npx --yes --package=https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.14.3.tar.gz sophon-ooxml-sanitize --preset external_share --redline-mode accept_all --out clean-copy.docx draft.docx
+npx --yes --package=https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.14.4.tar.gz sophon-ooxml-sanitize --preset external_share --redline-mode accept_all --out clean-copy.docx draft.docx
 ```
 
 ## Test Your Own Pipeline Against 25 Synthetic Fixtures

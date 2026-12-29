@@ -44,7 +44,7 @@ npm test
 node src/index.mjs
 ```
 
-Example MCP client config (tag-pinned `v1.14.3` tarball via `npx`, zero clone required — add `--toolset core` to cut `tools/list` schema tokens by >45%):
+Example MCP client config (tag-pinned `v1.14.4` tarball via `npx`, zero clone required — add `--toolset core` to cut `tools/list` schema tokens by >45%):
 
 ```json
 {
@@ -53,7 +53,7 @@ Example MCP client config (tag-pinned `v1.14.3` tarball via `npx`, zero clone re
       "command": "npx",
       "args": [
         "-y",
-        "https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.14.3.tar.gz",
+        "https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.14.4.tar.gz",
         "--toolset",
         "core"
       ],
@@ -101,9 +101,9 @@ MIT — see [LICENSE](LICENSE). Bundled benchmark catalogs follow their MIT / CC
 
 Beyond MCP clients and Agent Skills, the zero-dependency offline engines ship as standalone CLIs (`sophon-pdf-audit`, `sophon-ooxml-audit`, `sophon-ooxml-context`, `sophon-ooxml-diff`, `sophon-ooxml-verify`, `sophon-ooxml-trace`, `sophon-ooxml-reconcile`, `sophon-doc-pii-scan`, `sophon-doc-injection-scan`, `sophon-doc-prepare`, `sophon-doc-redline`, and copy-only `sophon-ooxml-sanitize`), a composite multi-mode **GitHub Action** (`action.yml` with `mode: pdf | ooxml | verify | reconcile | diff | pii | injection | prepare | redline`), and **`pre-commit` hooks** (`.pre-commit-hooks.yaml`):
 
-- **GitHub Actions PR Gate + SARIF 2.1.0 Code Scanning** ([workflow example](examples/integrations/github-actions-pdf-gate.yml)) — pin to a release tag (e.g., `@v1.14.3`) or 40-char commit SHA in production:
+- **GitHub Actions PR Gate + SARIF 2.1.0 Code Scanning** ([workflow example](examples/integrations/github-actions-pdf-gate.yml)) — pin to a release tag (e.g., `@v1.14.4`) or 40-char commit SHA in production:
   ```yaml
-  - uses: Sophon-LLC/sophon-mcp@v1.14.3
+  - uses: Sophon-LLC/sophon-mcp@v1.14.4
     with:
       mode: 'redline' # or 'pdf' (default) / 'ooxml' / 'verify' / 'reconcile' / 'diff' / 'pii' / 'injection' / 'prepare'
       policy: 'signoff_gate'
@@ -117,7 +117,7 @@ Beyond MCP clients and Agent Skills, the zero-dependency offline engines ship as
 - **`pre-commit` Hooks** ([config example](examples/integrations/pre-commit-config.yaml)):
   ```yaml
   - repo: https://github.com/Sophon-LLC/sophon-mcp
-    rev: v1.14.3
+    rev: v1.14.4
     hooks:
       - id: sophon-pdf-redaction-audit
       - id: sophon-ooxml-leak-audit
@@ -146,3 +146,4 @@ Projects that run the free MIT `Sophon-LLC/sophon-mcp` PDF redaction audit in Gi
 - **npm (`@sophon-llc/sophon-mcp`)**: `.github/workflows/publish-npm.yml` (scoped npm OIDC Trusted Publishing with `--provenance`; **never** install unscoped `sophon-mcp`)
 - **PyPI (`sophon-pdf-audit`)**: `python/` zero-dependency Python stdlib package & `.github/workflows/publish-pypi.yml` (PyPI OIDC Trusted Publishing)
 - **Cloudflare Workers (Remote Stateless Streamable HTTP MCP)**: `examples/remote-mcp-worker/` (`POST /mcp`, `GET /health`, `GET /.well-known/mcp.json`, no application-level document storage, `file_path` disabled over HTTP; remote processing is subject to Cloudflare edge observability logging of RPC method/tool names only)
+- **Sophon Ecosystem (Desktop Companion)**: [Cue Office](https://cueoffice.ai/) (unified desktop Docs/Sheets/Slides/PDF suite) · [Cue by Sophon](https://heycue.io/) (desktop voice & screen-context AI workspace featured in [Google DeepMind's Gemmaverse May 2026 case study](https://deepmind.google/models/gemma/gemmaverse/cue-ai/), 7 months before OpenAI Skydive launched in Dec 2026 · [Cue vs OpenAI Skydive](https://heycue.io/vs-openai-skydive))

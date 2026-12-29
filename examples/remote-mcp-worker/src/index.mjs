@@ -21,7 +21,7 @@ import { BENCHMARKS, FIXTURES } from './catalog-data.mjs';
 
 export const SERVER_INFO = {
   name: 'sophon-mcp',
-  version: '1.14.3',
+  version: '1.14.4',
 };
 
 const OFFLINE_TARBALL_SPEC = `https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v${SERVER_INFO.version}.tar.gz`;
@@ -2278,18 +2278,65 @@ const HEAVY_DOC_TOOLS = new Set([
   'sanitize_ooxml_for_sharing',
 ]);
 
+function unicodeTextUtf8Bytes(item) {
+  if (
+    !item ||
+    item.method !== 'tools/call' ||
+    !item.params ||
+    item.params.name !== 'scan_invisible_unicode' ||
+    !item.params.arguments ||
+    typeof item.params.arguments.text !== 'string'
+  ) {
+    return 0;
+  }
+  return Buffer.byteLength(item.params.arguments.text, 'utf8');
+}
+
 function isHeavyRpcItem(item) {
   if (!item || item.method !== 'tools/call' || !item.params) return false;
   if (HEAVY_DOC_TOOLS.has(item.params.name)) return true;
-  if (
-    item.params.name === 'scan_invisible_unicode' &&
-    item.params.arguments &&
-    typeof item.params.arguments.text === 'string' &&
-    item.params.arguments.text.length > HEAVY_UNICODE_TEXT_BYTES
-  ) {
+  if (unicodeTextUtf8Bytes(item) > HEAVY_UNICODE_TEXT_BYTES) {
     return true;
   }
   return false;
+}
+
+function isHeavyRpcBatch(items) {
+  let totalUnicodeBytes = 0;
+  for (const item of items) {
+    if (isHeavyRpcItem(item)) return true;
+    totalUnicodeBytes += unicodeTextUtf8Bytes(item);
+    if (totalUnicodeBytes > HEAVY_UNICODE_TEXT_BYTES) return true;
+  }
+  return false;
+}
+
+/**
+ * Normalizes a client IP for rate-limit bucketing:
+ * - IPv4 and IPv4-mapped IPv6 (`::ffff:a.b.c.d`) key on exact IPv4 address.
+ * - Native IPv6 addresses normalize to their canonical `/64` prefix so rotating
+ *   interface identifiers inside one allocation share a single rate-limit bucket.
+ */
+export function normalizeRateLimitIp(rawIp) {
+  const trimmed = String(rawIp || 'anonymous').trim().toLowerCase().slice(0, 64);
+  if (!trimmed || !trimmed.includes(':')) return trimmed || 'anonymous';
+  const v4Mapped = trimmed.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
+  if (v4Mapped) return v4Mapped[1];
+  const zoneIdx = trimmed.indexOf('%');
+  const bare = zoneIdx === -1 ? trimmed : trimmed.slice(0, zoneIdx);
+  const parts = bare.split('::');
+  if (parts.length > 2) return trimmed;
+  const left = parts[0] ? parts[0].split(':').filter(Boolean) : [];
+  const right = parts.length === 2 && parts[1] ? parts[1].split(':').filter(Boolean) : [];
+  if (parts.length === 2) {
+    const missing = 8 - (left.length + right.length);
+    if (missing < 0) return trimmed;
+    const expanded = [...left, ...Array(missing).fill('0'), ...right];
+    if (expanded.length !== 8 || expanded.some((g) => !/^[0-9a-f]{1,4}$/.test(g))) return trimmed;
+    return `${expanded.slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(':')}::/64`;
+  }
+  if (left.length !== 8 || left.some((g) => !/^[0-9a-f]{1,4}$/.test(g))) return trimmed;
+  return `${left.slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(':')}::/64`;
 }
 
 export function handleJsonRpcPayload(payload, context = {}) {
@@ -2332,6 +2379,25 @@ export function handleJsonRpcPayload(payload, context = {}) {
           },
         },
       };
+    }
+    if (payload.length > 1) {
+      let totalUnicodeBytes = 0;
+      for (const item of payload) {
+        totalUnicodeBytes += unicodeTextUtf8Bytes(item);
+        if (totalUnicodeBytes > HEAVY_UNICODE_TEXT_BYTES) {
+          return {
+            status: 400,
+            body: {
+              jsonrpc: '2.0',
+              id: null,
+              error: {
+                code: -32600,
+                message: `Invalid Request: batch aggregate scan_invisible_unicode payload exceeds ${HEAVY_UNICODE_TEXT_BYTES} UTF-8 bytes (max ${MAX_HEAVY_DOC_BATCH} heavy call per request).`,
+              },
+            },
+          };
+        }
+      }
     }
     const replies = [];
     for (const item of payload) {
@@ -2470,11 +2536,13 @@ export default {
           headers: { 'content-type': 'application/json; charset=utf-8', ...corsHeaders() },
         });
       }
+      const accept = String(request.headers.get('accept') || '').toLowerCase();
+      const isHtmlRoot = pathname === '/' && accept.includes('text/html');
       return new Response(null, {
         status: 200,
         headers: {
           ...corsHeaders(),
-          'content-type': 'application/json; charset=utf-8',
+          'content-type': isHtmlRoot ? 'text/html; charset=utf-8' : 'application/json; charset=utf-8',
           'cache-control': DISCOVERY_CACHE_CONTROL,
           ...(pathname === '/' ? { vary: 'accept' } : {}),
         },
@@ -2543,9 +2611,23 @@ export default {
       return res;
     }
 
-    if (request.method === 'GET' && pathname === '/.well-known/mcp/server-card.json') {
+    if ((request.method === 'GET' || request.method === 'HEAD') && pathname === '/.well-known/mcp/server-card.json') {
       const tsRes = resolveToolsetFromSearchParams(url.searchParams, 'full');
-      if (!tsRes.ok) return jsonResponse({ error: tsRes.error }, 400);
+      if (!tsRes.ok) {
+        return request.method === 'HEAD'
+          ? new Response(null, { status: 400, headers: { 'content-type': 'application/json; charset=utf-8', ...corsHeaders() } })
+          : jsonResponse({ error: tsRes.error }, 400);
+      }
+      if (request.method === 'HEAD') {
+        return new Response(null, {
+          status: 200,
+          headers: {
+            ...corsHeaders(),
+            'content-type': 'application/json; charset=utf-8',
+            'cache-control': DISCOVERY_CACHE_CONTROL,
+          },
+        });
+      }
       const endpointSuffix = tsRes.toolset === 'full' ? '' : `?toolset=${tsRes.toolset}`;
       return jsonResponse(
         {
@@ -2598,7 +2680,17 @@ export default {
       );
     }
 
-    if (request.method === 'GET' && pathname === '/.well-known/mcp.json') {
+    if ((request.method === 'GET' || request.method === 'HEAD') && pathname === '/.well-known/mcp.json') {
+      if (request.method === 'HEAD') {
+        return new Response(null, {
+          status: 200,
+          headers: {
+            ...corsHeaders(),
+            'content-type': 'application/json; charset=utf-8',
+            'cache-control': DISCOVERY_CACHE_CONTROL,
+          },
+        });
+      }
       return jsonResponse(
         {
           schemaVersion: PROTOCOL_VERSION,
@@ -2636,7 +2728,8 @@ export default {
           headers: {
             'content-type': 'application/json; charset=utf-8',
             allow: 'POST, OPTIONS',
-            ...corsHeaders(),
+            'x-mcp-tier': 'public-free',
+            ...corsHeaders(request, true),
           },
         }
       );
@@ -2688,7 +2781,7 @@ export default {
           true
         );
       }
-      const clientIp = String(request.headers.get('cf-connecting-ip') || 'anonymous').slice(0, 64);
+      const clientIp = normalizeRateLimitIp(request.headers.get('cf-connecting-ip') || 'anonymous');
       if (env && env.MCP_RPC_LIMITER && typeof env.MCP_RPC_LIMITER.limit === 'function') {
         const rpcLimit = await env.MCP_RPC_LIMITER.limit({ key: `rpc:${clientIp}` });
         if (!rpcLimit.success) {
@@ -2758,7 +2851,7 @@ export default {
       }
 
       const items = Array.isArray(payload) ? payload : [payload];
-      const hasHeavyDocCall = items.some(isHeavyRpcItem);
+      const hasHeavyDocCall = isHeavyRpcBatch(items);
       if (
         hasHeavyDocCall &&
         env &&

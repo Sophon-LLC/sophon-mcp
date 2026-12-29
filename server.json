@@ -3,7 +3,7 @@
   "name": "io.github.Sophon-LLC/sophon-mcp",
   "title": "Sophon MCP",
   "description": "Read-only MIT MCP: Safe OOXML sanitize, redline audit, LLM prep, firewall, PII, L0-L3.",
-  "version": "1.14.3",
+  "version": "1.14.4",
   "repository": {
     "url": "https://github.com/Sophon-LLC/sophon-mcp",
     "source": "github"
@@ -12,11 +12,11 @@
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/Sophon-LLC/sophon-mcp/releases/download/v1.14.3/sophon-mcp.mcpb",
+      "identifier": "https://github.com/Sophon-LLC/sophon-mcp/releases/download/v1.14.4/sophon-mcp.mcpb",
       "transport": {
         "type": "stdio"
       },
-      "fileSha256": "95cb6036df14b8a21864ec1e5a93cb0ddc537ab842f548a48371921562ba2472"
+      "fileSha256": "f16fd77c90430165e8490b48d311c3b1ad8dc0a28e8c2eb8300b44d67e837028"
     }
   ],
   "remotes": [

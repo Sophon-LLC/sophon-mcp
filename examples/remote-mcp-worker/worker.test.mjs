@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import zlib from 'node:zlib';
-import worker from './src/index.mjs';
+import worker, { normalizeRateLimitIp } from './src/index.mjs';
 import { encodeUnicodeTagPayload } from '../../src/unicode-scan.mjs';
 
 const FAKE_REDACTION_PDF = [
@@ -73,7 +73,7 @@ function makeTinyDocx(bodyXml) {
   return Buffer.concat([...localParts, cdBuf, eocd]);
 }
 
-test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return stateless discovery metadata for v1.14.3', async () => {
+test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return stateless discovery metadata for v1.14.4', async () => {
   const healthRes = await worker.fetch(new Request('https://mcp.example.com/health'));
   assert.equal(healthRes.status, 200);
   const health = await healthRes.json();
@@ -137,7 +137,7 @@ test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return state
   assert.ok(llmsTxt.includes('https://github.com/Sophon-LLC/agent-plugins'));
   assert.ok(llmsTxt.includes('30 req/60s/IP'));
   assert.ok(llmsTxt.includes('5 MiB'));
-  assert.ok(llmsTxt.includes('v1.14.3.tar.gz'));
+  assert.ok(llmsTxt.includes('v1.14.4.tar.gz'));
   assert.ok(!llmsTxt.includes('@sophon-llc/sophon-mcp'));
   const headLlms = await worker.fetch(new Request('https://mcp.example.com/llms.txt', { method: 'HEAD' }));
   assert.equal(headLlms.status, 200);
@@ -158,7 +158,7 @@ test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return state
   assert.equal(wellKnownRes.status, 200);
   const wk = await wellKnownRes.json();
   assert.equal(wk.name, 'io.github.Sophon-LLC/sophon-mcp');
-  assert.equal(wk.version, '1.14.3');
+  assert.equal(wk.version, '1.14.4');
   assert.equal(wk.endpoint, 'https://mcp.example.com/mcp');
   assert.equal(wk.serverCard, 'https://mcp.example.com/.well-known/mcp/server-card.json');
 
@@ -167,7 +167,7 @@ test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return state
   const card = await cardRes.json();
   assert.equal(card.version, '1.0');
   assert.equal(card.protocolVersion, '2025-06-18');
-  assert.equal(card.serverInfo.version, '1.14.3');
+  assert.equal(card.serverInfo.version, '1.14.4');
   assert.equal(card.transport.type, 'streamable-http');
   assert.equal(card.transport.endpoint, 'https://mcp.example.com/mcp');
   assert.equal(card.tools.length, 17);
@@ -217,7 +217,7 @@ test('OPTIONS /mcp and POST /mcp enforce strict browser CORS allowlist while dis
   const evilPostJson = await evilPost.json();
   assert.match(
     evilPostJson.error.message,
-    /https:\/\/github\.com\/Sophon-LLC\/sophon-mcp\/archive\/refs\/tags\/v1\.14\.3\.tar\.gz/
+    /https:\/\/github\.com\/Sophon-LLC\/sophon-mcp\/archive\/refs\/tags\/v1\.14\.4\.tar\.gz/
   );
   assert.ok(!evilPostJson.error.message.includes('@sophon-llc/sophon-mcp'));
 
@@ -943,7 +943,7 @@ test('Worker rejects credential query params on all GET/POST routes (including h
   assert.match(rpcDeniedJson.error.message, /https:\/\/cueoffice\.ai\/docs\/mcp#hosted-tiers/);
   assert.match(
     rpcDeniedJson.error.message,
-    /https:\/\/github\.com\/Sophon-LLC\/sophon-mcp\/archive\/refs\/tags\/v1\.14\.3\.tar\.gz/
+    /https:\/\/github\.com\/Sophon-LLC\/sophon-mcp\/archive\/refs\/tags\/v1\.14\.4\.tar\.gz/
   );
   assert.ok(!rpcDeniedJson.error.message.includes('@sophon-llc/sophon-mcp'));
 
@@ -971,7 +971,7 @@ test('Worker rejects credential query params on all GET/POST routes (including h
   assert.match(heavyDeniedJson.error.message, /https:\/\/cueoffice\.ai\/docs\/mcp#hosted-tiers/);
   assert.match(
     heavyDeniedJson.error.message,
-    /https:\/\/github\.com\/Sophon-LLC\/sophon-mcp\/archive\/refs\/tags\/v1\.14\.3\.tar\.gz/
+    /https:\/\/github\.com\/Sophon-LLC\/sophon-mcp\/archive\/refs\/tags\/v1\.14\.4\.tar\.gz/
   );
   assert.ok(!heavyDeniedJson.error.message.includes('@sophon-llc/sophon-mcp'));
 
@@ -1170,4 +1170,100 @@ test('Wave 49: Worker emits discovery edge caching, X-MCP-Tier, heavy >64KiB Uni
   assert.equal(bigUniOver2M.result.isError, true);
   assert.equal(bigUniOver2M.result.structuredContent.error_code, 'EDGE_FILE_SIZE_LIMIT_EXCEEDED');
   assert.equal(bigUniOver2M.result.structuredContent.max_bytes, 2 * 1024 * 1024);
+});
+
+test('Wave 52 cold-audit fixes: UTF-8 >64KiB & batch Unicode heavy-throttling, IPv6 /64 key normalization, HEAD .well-known discovery, and 405 /mcp CORS', async () => {
+  // P2-3: IPv6 /64 normalization & IPv4-mapped preservation
+  assert.equal(normalizeRateLimitIp('203.0.113.42'), '203.0.113.42');
+  assert.equal(normalizeRateLimitIp('::ffff:203.0.113.42'), '203.0.113.42');
+  assert.equal(normalizeRateLimitIp('2001:0db8:abcd:0012::1'), '2001:db8:abcd:12::/64');
+  assert.equal(normalizeRateLimitIp('2001:db8:abcd:12:ffff:1234:5678:9abc'), '2001:db8:abcd:12::/64');
+
+  // P2-1: HEAD on .well-known discovery endpoints returns 200 with cache headers + HEAD / respects Accept: text/html
+  for (const p of ['/.well-known/mcp/server-card.json', '/.well-known/mcp.json']) {
+    const res = await worker.fetch(new Request(`https://mcp.example.com${p}`, { method: 'HEAD' }));
+    assert.equal(res.status, 200, `HEAD ${p} should return 200`);
+    assert.equal(res.headers.get('cache-control'), 'public, max-age=300');
+    assert.match(res.headers.get('content-type') || '', /application\/json/);
+    assert.equal(await res.text(), '');
+  }
+  const headHtml = await worker.fetch(
+    new Request('https://mcp.example.com/', { method: 'HEAD', headers: { accept: 'text/html' } })
+  );
+  assert.equal(headHtml.status, 200);
+  assert.match(headHtml.headers.get('content-type') || '', /text\/html/);
+  assert.equal(headHtml.headers.get('vary'), 'accept');
+
+  // P2-2: 405 on /mcp uses MCP endpoint CORS policy + X-MCP-Tier (no wildcard ACAO or GET in ACAM)
+  const res405 = await worker.fetch(
+    new Request('https://mcp.example.com/mcp', {
+      method: 'GET',
+      headers: { origin: 'https://evil.example' },
+    })
+  );
+  assert.equal(res405.status, 405);
+  assert.equal(res405.headers.get('x-mcp-tier'), 'public-free');
+  assert.equal(res405.headers.get('access-control-allow-origin'), null);
+  assert.equal(res405.headers.get('access-control-allow-methods'), 'POST, OPTIONS');
+
+  // P1-1a: 3-byte UTF-8 chars (25,000 U+200B = 75,000 UTF-8 bytes > 64 KiB despite .length=25,000) hit heavy limiter
+  const seenHeavyKeys = [];
+  const seenRpcKeys = [];
+  const trackEnv = {
+    MCP_RPC_LIMITER: {
+      async limit({ key }) {
+        seenRpcKeys.push(key);
+        return { success: true };
+      },
+    },
+    MCP_HEAVY_DOC_LIMITER: {
+      async limit({ key }) {
+        seenHeavyKeys.push(key);
+        return { success: false };
+      },
+    },
+  };
+  const zwsp75k = '\u200b'.repeat(25000); // length=25000, UTF-8=75000 > 65536
+  const resUtf8Heavy = await worker.fetch(
+    new Request('https://mcp.example.com/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'cf-connecting-ip': '2001:db8:abcd:0012:1::99' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'scan_invisible_unicode', arguments: { text: zwsp75k } },
+      }),
+    }),
+    trackEnv
+  );
+  assert.equal(resUtf8Heavy.status, 429, '3-byte UTF-8 >64KiB must trigger heavy limiter');
+  assert.equal(seenRpcKeys[0], 'rpc:2001:db8:abcd:12::/64');
+  assert.equal(seenHeavyKeys[0], 'heavy:2001:db8:abcd:12::/64');
+
+  // P1-1b: Batch of multiple <64KiB Unicode calls exceeding aggregate 64 KiB hits heavy limiter & batch rejection
+  const allowEnv = {
+    MCP_RPC_LIMITER: { async limit() { return { success: true }; } },
+    MCP_HEAVY_DOC_LIMITER: {
+      async limit({ key }) {
+        seenHeavyKeys.push(key);
+        return { success: true };
+      },
+    },
+  };
+  const chunk40k = 'A'.repeat(40000);
+  const resBatchBypass = await worker.fetch(
+    new Request('https://mcp.example.com/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'cf-connecting-ip': '2001:db8:abcd:12:9999::1' },
+      body: JSON.stringify([
+        { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'scan_invisible_unicode', arguments: { text: chunk40k } } },
+        { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'scan_invisible_unicode', arguments: { text: chunk40k } } },
+      ]),
+    }),
+    allowEnv
+  );
+  assert.equal(resBatchBypass.status, 400, 'Aggregate >64KiB Unicode batch must be rejected fail-closed');
+  assert.equal(seenHeavyKeys.length, 2, 'Aggregate >64KiB Unicode batch must also consume heavy limiter');
+  assert.equal(seenHeavyKeys[1], 'heavy:2001:db8:abcd:12::/64');
 });

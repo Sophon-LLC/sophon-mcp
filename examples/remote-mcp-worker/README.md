@@ -54,4 +54,4 @@ cd examples/remote-mcp-worker
 npx wrangler deploy
 ```
 
-> **Note**: For confidential corporate or legal documents that must never leave your machine, use the local stdio MCP server (`npx -y https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.14.3.tar.gz --toolset core`) or local CLIs (`sophon-ooxml-sanitize`, `sophon-doc-redline`, `sophon-doc-prepare`, `sophon-doc-injection-scan`, `sophon-doc-pii-scan`, `sophon-ooxml-reconcile`, `sophon-ooxml-trace`, `sophon-ooxml-verify`, `sophon-ooxml-diff`, `sophon-ooxml-context`, `sophon-ooxml-audit`, `sophon-pdf-audit`) instead of a remote HTTP endpoint.
+> **Note**: For confidential corporate or legal documents that must never leave your machine, use the local stdio MCP server (`npx -y https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.14.4.tar.gz --toolset core`) or local CLIs (`sophon-ooxml-sanitize`, `sophon-doc-redline`, `sophon-doc-prepare`, `sophon-doc-injection-scan`, `sophon-doc-pii-scan`, `sophon-ooxml-reconcile`, `sophon-ooxml-trace`, `sophon-ooxml-verify`, `sophon-ooxml-diff`, `sophon-ooxml-context`, `sophon-ooxml-audit`, `sophon-pdf-audit`) instead of a remote HTTP endpoint.
