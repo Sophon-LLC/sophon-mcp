@@ -989,7 +989,15 @@ function buildFooter() {
   ap(ftr, sp('ftr-note', 'Cue Office · Zero-persistence static engine v' + APP_VERSION + ' (MIT) · Untrusted document data rendered read-only'));
   if (hostCaps.openLinks) {
     const oL = (url) => () => app.openLink({ url }).catch(() => {});
-    ap(ftr, ap(dv('ftr-links'), bt('link-btn', 'Browser Checker', oL('https://cueoffice.ai/tools/ooxml-security-checker')), bt('link-btn', 'Get Cue Office', oL('https://cueoffice.ai/'))));
+    ap(
+      ftr,
+      ap(
+        dv('ftr-links'),
+        bt('link-btn', 'Browser Checker', oL('https://cueoffice.ai/tools/ooxml-security-checker')),
+        bt('link-btn', 'Pro & Pricing', oL('https://cueoffice.ai/pricing?utm_source=mcp_app_ui&utm_medium=mcp_ui&utm_campaign=inspector_funnel&utm_content=inspector_pro')),
+        bt('link-btn', 'Docs & Quotas', oL('https://cueoffice.ai/docs/mcp#hosted-tiers'))
+      )
+    );
   }
   return ftr;
 }

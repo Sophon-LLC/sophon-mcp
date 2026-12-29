@@ -871,9 +871,12 @@ test('Wave 43 SEP-1865 UI SARIF 2.1.0 exporter covers all 9 rule families with Z
   assert.equal(redactBeaconUri('attachedTemplate: UNC://[redacted]'), 'attachedTemplate: UNC://[redacted]');
   assert.equal(redactBeaconUri('https://SOPHON_UNTRUSTED_DOCUMENT.evil.com/a'), 'https://_fence_.evil.com');
 
-  // 5. Verify compiled SEP-1865 UI HTML bundles SARIF download + copy UI cleanly under <140 KiB
+  // 5. Verify compiled SEP-1865 UI HTML bundles SARIF download + copy UI & Wave 50 Pro/Pricing CTA cleanly under <140 KiB
   assert.ok(Buffer.byteLength(INSPECTOR_APP_HTML, 'utf8') < 140 * 1024);
   assert.ok(INSPECTOR_APP_HTML.includes('Download SARIF 2.1.0'));
   assert.ok(INSPECTOR_APP_HTML.includes('Copy SARIF 2.1.0'));
   assert.ok(INSPECTOR_APP_HTML.includes('application/sarif+json;charset=utf-8'));
+  assert.ok(INSPECTOR_APP_HTML.includes('Pro & Pricing'));
+  assert.ok(INSPECTOR_APP_HTML.includes('https://cueoffice.ai/pricing?utm_source=mcp_app_ui&utm_medium=mcp_ui&utm_campaign=inspector_funnel&utm_content=inspector_pro'));
+  assert.ok(INSPECTOR_APP_HTML.includes('https://cueoffice.ai/docs/mcp#hosted-tiers'));
 });
