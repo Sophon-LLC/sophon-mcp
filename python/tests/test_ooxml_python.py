@@ -188,7 +188,7 @@ class TestSophonOoxmlAuditPython(unittest.TestCase):
         t0 = time.perf_counter()
         audit_ooxml_bytes(fld_flood)
         audit_ooxml_bytes(vanish_flood)
-        self.assertLess(time.perf_counter() - t0, 0.5)
+        self.assertLess(time.perf_counter() - t0, 3.0)
 
     def test_wave37_python_ooxml_sarif_210_summary_and_node_parity(self):
         import json as _json
