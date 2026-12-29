@@ -77,6 +77,63 @@ const MAX_REQUEST_BYTES = 10 * 1024 * 1024; // 10 MiB ceiling for JSON wrapping 
 const MAX_EDGE_DECODED_BYTES = 5 * 1024 * 1024;
 const MAX_EDGE_DIFF_BYTES = 3 * 1024 * 1024;
 const MAX_UNICODE_TEXT_BYTES = 2 * 1024 * 1024;
+const HEAVY_UNICODE_TEXT_BYTES = 64 * 1024; // >64 KiB text scans count toward MCP_HEAVY_DOC_LIMITER
+
+const PRICING_BASE_URL = 'https://cueoffice.ai/pricing';
+const HOSTED_TIERS_URL = 'https://cueoffice.ai/docs/mcp#hosted-tiers';
+const TOOLS_HUB_URL = 'https://cueoffice.ai/tools';
+const DISCOVERY_CACHE_CONTROL = 'public, max-age=300';
+
+const ALLOWED_UPGRADE_TAGS = new Set([
+  'rate_limit',
+  'heavy_doc_rate_limit',
+  'payload_limit',
+  'edge_file_size',
+  'discovery_tier',
+  'inspector_home',
+]);
+
+function buildPricingUpgradeUrl(contentTag = 'discovery_tier', medium = 'mcp_error') {
+  const safeTag = ALLOWED_UPGRADE_TAGS.has(contentTag) ? contentTag : 'discovery_tier';
+  const safeMedium = medium === 'mcp_discovery' ? 'mcp_discovery' : 'mcp_error';
+  return `${PRICING_BASE_URL}?utm_source=mcp_worker&utm_medium=${safeMedium}&utm_campaign=hosted_tiers&utm_content=${safeTag}`;
+}
+
+function buildQuotaErrorData(errorCode, contentTag, extra = {}) {
+  return {
+    error_code: errorCode,
+    tier: 'public_free',
+    upgrade_url: buildPricingUpgradeUrl(contentTag, 'mcp_error'),
+    hosted_tiers_url: HOSTED_TIERS_URL,
+    browser_zero_upload_url: TOOLS_HUB_URL,
+    local_unlimited_cmd: OFFLINE_STDIO_CMD,
+    ...extra,
+  };
+}
+
+const HOSTED_TIER_SUMMARY = Object.freeze({
+  public_free_edge: {
+    auth: 'none',
+    rpc_per_60s: 30,
+    heavy_doc_per_60s: 10,
+    max_decoded_bytes: MAX_EDGE_DECODED_BYTES,
+    persistence: 'none',
+  },
+  local_mit_unlimited: {
+    command: OFFLINE_STDIO_CMD,
+    browser_zero_upload_url: TOOLS_HUB_URL,
+    cost: 'free_mit',
+  },
+  pro_desktop_and_team: {
+    pricing_url: buildPricingUpgradeUrl('discovery_tier', 'mcp_discovery'),
+    includes: ['visual_editing', 'save_export', 'scanned_pdf_ocr', 'cue_ai_sidebar'],
+  },
+  agent_api_prepaid_credits: {
+    status: 'planned_phase_2',
+    docs_url: HOSTED_TIERS_URL,
+    contact: 'feedback@sophoninc.com',
+  },
+});
 
 const OUTBOUND_AUDIT_GUIDE_MD = `# Sophon Outbound Document & Agent Security Audit Playbook
 
@@ -724,11 +781,15 @@ function corsHeaders(request = null, isMcpEndpoint = false) {
   const base = {
     'access-control-allow-methods': isMcpEndpoint ? 'POST, OPTIONS' : 'GET, POST, HEAD, OPTIONS',
     'access-control-allow-headers': 'content-type, accept, mcp-session-id, mcp-protocol-version',
-    'access-control-expose-headers': 'mcp-session-id, mcp-protocol-version, retry-after, x-ratelimit-limit, x-ratelimit-window',
+    'access-control-expose-headers':
+      'mcp-session-id, mcp-protocol-version, retry-after, x-ratelimit-limit, x-ratelimit-window, x-mcp-tier',
     'strict-transport-security': 'max-age=31536000; includeSubDomains',
     'x-content-type-options': 'nosniff',
     'cache-control': 'no-store',
   };
+  if (isMcpEndpoint) {
+    base['x-mcp-tier'] = 'public-free';
+  }
   if (!isMcpEndpoint) {
     base['access-control-allow-origin'] = '*';
     return base;
@@ -817,6 +878,7 @@ MCP App UI:   ${escapeHtml(INSPECTOR_APP_URI)} (${escapeHtml(INSPECTOR_APP_MIME)
       <a href="https://cueoffice.ai/tools">Zero-Upload Browser Tools</a>
       <a href="https://cueoffice.ai/docs/security">Security Architecture</a>
       <a href="https://cueoffice.ai/docs/mcp#hosted-tiers">Quotas &amp; Pro Tiers</a>
+      <a href="${escapeHtml(buildPricingUpgradeUrl('discovery_tier', 'mcp_discovery'))}">Pricing (Pro &amp; Team)</a>
       <a href="https://cueoffice.ai/docs/mcp">Developer Docs</a>
       <a href="https://github.com/Sophon-LLC/cue-office-antigravity">Antigravity Plugin</a>
       <a href="https://github.com/Sophon-LLC/agent-plugins">16 MIT Skills</a>
@@ -868,7 +930,9 @@ function renderLlmsTxt(origin) {
     `- Health & Quota JSON: ${origin}/health`,
     '',
     '## Edge Quotas & Unlimited Offline Alternative',
-    `- Anonymous public edge limits: 30 req/60s/IP RPC, 10 req/60s/IP heavy document calls, max ${MAX_JSONRPC_BATCH} ops/batch on 2025-03-26 (max ${MAX_HEAVY_DOC_BATCH} heavy doc call/batch; batching removed in 2025-06-18), 5 MiB (${MAX_EDGE_DECODED_BYTES} bytes) decoded payload ceiling, 10 MiB (${MAX_REQUEST_BYTES} bytes) HTTP request ceiling.`,
+    `- Anonymous public edge limits: 30 req/60s/IP RPC, 10 req/60s/IP heavy document calls (plus >64 KiB Unicode scans), max ${MAX_JSONRPC_BATCH} ops/batch on 2025-03-26 (max ${MAX_HEAVY_DOC_BATCH} heavy doc call/batch; batching removed in 2025-06-18), 5 MiB (${MAX_EDGE_DECODED_BYTES} bytes) decoded payload ceiling, 10 MiB (${MAX_REQUEST_BYTES} bytes) HTTP request ceiling.`,
+    `- Machine-readable quota errors: HTTP 429 (RATE_LIMIT_EXCEEDED / HEAVY_DOC_RATE_LIMIT_EXCEEDED), HTTP 413 (PAYLOAD_LIMIT_EXCEEDED), and oversized tool inputs (EDGE_FILE_SIZE_LIMIT_EXCEEDED) return structured upgrade_url, hosted_tiers_url, browser_zero_upload_url, and local_unlimited_cmd fields for AI agents.`,
+    `- Cue Office Desktop Pro & Team Plans (visual editing, export, scanned PDF OCR, Cue AI): ${buildPricingUpgradeUrl('discovery_tier', 'mcp_discovery')} · Agent API & Prepaid Credits Roadmap: ${HOSTED_TIERS_URL}`,
     `- Unlimited offline local stdio MCP (zero network upload, no git required): \`${OFFLINE_STDIO_CMD}\``,
     `- Zero-upload 15-locale browser checkers (CSP connect-src 'none', client-side 9/9 SARIF 2.1.0 export): https://cueoffice.ai/tools`,
     `- Interactive SEP-1865 & ChatGPT Apps SDK UI (${INSPECTOR_APP_URI}, <140 KiB, client-side 9/9 OASIS SARIF 2.1.0 export — 4-surface Browser RAM + UI + Node + Python parity)`,
@@ -911,11 +975,15 @@ function okTool(payload) {
   };
 }
 
-function errTool(message) {
-  return {
+function errTool(message, structuredContent = undefined) {
+  const out = {
     isError: true,
     content: [{ type: 'text', text: message }],
   };
+  if (structuredContent && typeof structuredContent === 'object') {
+    out.structuredContent = structuredContent;
+  }
+  return out;
 }
 
 function isPlainObject(val) {
@@ -958,11 +1026,21 @@ function readOptBool(args, key) {
 
 function decodeBase64Bounded(b64, maxBytes, label) {
   if (b64.length > Math.ceil((maxBytes * 4) / 3) + 64) {
-    return { error: `${label} base64 exceeds ${maxBytes} byte edge transport limit.` };
+    return {
+      error: `${label} base64 exceeds ${maxBytes} byte edge transport limit. Run locally via ${OFFLINE_STDIO_CMD} or zero-upload browser tools at ${TOOLS_HUB_URL} (Pro & Agent tiers: ${HOSTED_TIERS_URL}).`,
+      errorData: buildQuotaErrorData('EDGE_FILE_SIZE_LIMIT_EXCEEDED', 'edge_file_size', {
+        max_bytes: maxBytes,
+      }),
+    };
   }
   const buf = Buffer.from(b64, 'base64');
   if (buf.length > maxBytes) {
-    return { error: `Decoded ${label} payload exceeds ${maxBytes} byte edge limit.` };
+    return {
+      error: `Decoded ${label} payload exceeds ${maxBytes} byte edge limit. Run locally via ${OFFLINE_STDIO_CMD} or zero-upload browser tools at ${TOOLS_HUB_URL} (Pro & Agent tiers: ${HOSTED_TIERS_URL}).`,
+      errorData: buildQuotaErrorData('EDGE_FILE_SIZE_LIMIT_EXCEEDED', 'edge_file_size', {
+        max_bytes: maxBytes,
+      }),
+    };
   }
   return { buffer: buf };
 }
@@ -1180,7 +1258,7 @@ function handleToolCall(name, args = {}) {
     }
     try {
       const dec = decodeBase64Bounded(args.pdf_base64, MAX_EDGE_DECODED_BYTES, 'PDF');
-      if (dec.error) return errTool(dec.error);
+      if (dec.error) return errTool(dec.error, dec.errorData);
       const report = auditPdfBuffer(dec.buffer, { canary: canaryRes.value || undefined });
       return okTool(report);
     } catch (err) {
@@ -1199,7 +1277,7 @@ function handleToolCall(name, args = {}) {
     }
     try {
       const dec = decodeBase64Bounded(args.ooxml_base64, MAX_EDGE_DECODED_BYTES, 'OOXML');
-      if (dec.error) return errTool(dec.error);
+      if (dec.error) return errTool(dec.error, dec.errorData);
       const report = auditOoxmlBuffer(dec.buffer, { canary: canaryRes.value || undefined });
       return okTool(report);
     } catch (err) {
@@ -1226,7 +1304,7 @@ function handleToolCall(name, args = {}) {
     }
     try {
       const dec = decodeBase64Bounded(args.ooxml_base64, MAX_EDGE_DECODED_BYTES, 'OOXML');
-      if (dec.error) return errTool(dec.error);
+      if (dec.error) return errTool(dec.error, dec.errorData);
       const report = extractOoxmlContext(dec.buffer, {
         level: levelRes.value || undefined,
         anchor: anchorRes.value || undefined,
@@ -1262,9 +1340,9 @@ function handleToolCall(name, args = {}) {
     if (!stripRes.ok) return errTool(stripRes.error);
     try {
       const beforeDec = decodeBase64Bounded(args.before_base64, MAX_EDGE_DIFF_BYTES, 'before OOXML diff');
-      if (beforeDec.error) return errTool(beforeDec.error);
+      if (beforeDec.error) return errTool(beforeDec.error, beforeDec.errorData);
       const afterDec = decodeBase64Bounded(args.after_base64, MAX_EDGE_DIFF_BYTES, 'after OOXML diff');
-      if (afterDec.error) return errTool(afterDec.error);
+      if (afterDec.error) return errTool(afterDec.error, afterDec.errorData);
       const report = diffOoxmlBuffers(beforeDec.buffer, afterDec.buffer, {
         max_tokens: tokRes.value,
         include_hidden: Boolean(hidRes.value),
@@ -1298,7 +1376,7 @@ function handleToolCall(name, args = {}) {
     if (!stripRes.ok) return errTool(stripRes.error);
     try {
       const dec = decodeBase64Bounded(args.ooxml_base64, MAX_EDGE_DECODED_BYTES, 'OOXML');
-      if (dec.error) return errTool(dec.error);
+      if (dec.error) return errTool(dec.error, dec.errorData);
       const report = verifyOoxmlBuffer(dec.buffer, {
         max_tokens: tokRes.value,
         max_words_per_slide: wordsRes.value,
@@ -1340,7 +1418,7 @@ function handleToolCall(name, args = {}) {
     }
     try {
       const dec = decodeBase64Bounded(args.ooxml_base64, MAX_EDGE_DECODED_BYTES, 'OOXML');
-      if (dec.error) return errTool(dec.error);
+      if (dec.error) return errTool(dec.error, dec.errorData);
       const report = traceOoxmlBuffer(dec.buffer, {
         target: targetRes.value || undefined,
         direction: normDir || undefined,
@@ -1382,9 +1460,9 @@ function handleToolCall(name, args = {}) {
     if (!stripRes.ok) return errTool(stripRes.error);
     try {
       const srcDec = decodeBase64Bounded(args.source_base64, MAX_EDGE_DIFF_BYTES, 'source OOXML reconcile');
-      if (srcDec.error) return errTool(srcDec.error);
+      if (srcDec.error) return errTool(srcDec.error, srcDec.errorData);
       const tgtDec = decodeBase64Bounded(args.target_base64, MAX_EDGE_DIFF_BYTES, 'target OOXML reconcile');
-      if (tgtDec.error) return errTool(tgtDec.error);
+      if (tgtDec.error) return errTool(tgtDec.error, tgtDec.errorData);
       const report = reconcileOoxmlBuffers(srcDec.buffer, tgtDec.buffer, {
         tolerance_pct: tolRes.value,
         max_tokens: tokRes.value,
@@ -1415,7 +1493,7 @@ function handleToolCall(name, args = {}) {
     if (!stripRes.ok) return errTool(stripRes.error);
     try {
       const dec = decodeBase64Bounded(args.document_base64, MAX_EDGE_DECODED_BYTES, 'document PII scan');
-      if (dec.error) return errTool(dec.error);
+      if (dec.error) return errTool(dec.error, dec.errorData);
       const report = scanDocumentPiiBuffer(dec.buffer, {
         max_tokens: tokRes.value,
         include_hidden: Boolean(hidRes.value),
@@ -1452,7 +1530,7 @@ function handleToolCall(name, args = {}) {
     if (!hidRes.ok) return errTool(hidRes.error);
     try {
       const dec = decodeBase64Bounded(args.document_base64, MAX_EDGE_DECODED_BYTES, 'document prompt-injection scan');
-      if (dec.error) return errTool(dec.error);
+      if (dec.error) return errTool(dec.error, dec.errorData);
       const report = scanDocumentPromptInjectionBuffer(dec.buffer, {
         max_tokens: tokRes.value,
         include_hidden: Boolean(hidRes.value),
@@ -1506,7 +1584,7 @@ function handleToolCall(name, args = {}) {
     if (!ocrRes.ok) return errTool(ocrRes.error);
     try {
       const dec = decodeBase64Bounded(args.document_base64, MAX_EDGE_DECODED_BYTES, 'safe LLM document preparation');
-      if (dec.error) return errTool(dec.error);
+      if (dec.error) return errTool(dec.error, dec.errorData);
       const report = prepareDocumentForLlmBuffer(dec.buffer, {
         policy: args.policy || 'rag_ingest',
         max_tokens: tokRes.value,
@@ -1561,7 +1639,7 @@ function handleToolCall(name, args = {}) {
     if (!resComRes.ok) return errTool(resComRes.error);
     try {
       const dec = decodeBase64Bounded(args.document_base64, MAX_EDGE_DECODED_BYTES, 'redline & comment audit');
-      if (dec.error) return errTool(dec.error);
+      if (dec.error) return errTool(dec.error, dec.errorData);
       const report = auditDocumentRevisionsBuffer(dec.buffer, {
         policy: args.policy || 'review_audit',
         include_previews: prevRes.value !== undefined ? prevRes.value : true,
@@ -1644,7 +1722,7 @@ function handleToolCall(name, args = {}) {
 
     try {
       const dec = decodeBase64Bounded(args.ooxml_base64, MAX_EDGE_DECODED_BYTES, 'OOXML sanitization');
-      if (dec.error) return errTool(dec.error);
+      if (dec.error) return errTool(dec.error, dec.errorData);
       const dryRun = Boolean(dryRunRes.value);
       const includeB64 = Boolean(incB64Res.value);
       const res = sanitizeOoxmlBuffer(dec.buffer, {
@@ -1662,7 +1740,11 @@ function handleToolCall(name, args = {}) {
       const emitB64 = Boolean(includeB64 && !dryRun && sanitizedBuf);
       if (emitB64 && sanitizedBuf.length > MAX_EDGE_DECODED_BYTES) {
         return errTool(
-          `Sanitized OOXML copy (${sanitizedBuf.length} bytes) exceeds ${MAX_EDGE_DECODED_BYTES} byte remote edge response limit; re-run with dry_run=true or use local CLI (npx -y --package=${OFFLINE_TARBALL_SPEC} sophon-ooxml-sanitize --out).`
+          `Sanitized OOXML copy (${sanitizedBuf.length} bytes) exceeds ${MAX_EDGE_DECODED_BYTES} byte remote edge response limit; re-run with dry_run=true or use local CLI (npx -y --package=${OFFLINE_TARBALL_SPEC} sophon-ooxml-sanitize --out).`,
+          buildQuotaErrorData('EDGE_FILE_SIZE_LIMIT_EXCEEDED', 'edge_file_size', {
+            max_bytes: MAX_EDGE_DECODED_BYTES,
+            actual_bytes: sanitizedBuf.length,
+          })
         );
       }
       payload.sanitized_base64_included = emitB64;
@@ -1685,7 +1767,12 @@ function handleToolCall(name, args = {}) {
       return errTool('Provide text (UTF-8 string, max 2 MiB).');
     }
     if (Buffer.byteLength(args.text, 'utf8') > MAX_UNICODE_TEXT_BYTES) {
-      return errTool('text exceeds 2 MiB scan limit.');
+      return errTool(
+        `text exceeds 2 MiB scan limit. Run locally via ${OFFLINE_STDIO_CMD} (Pro & Agent tiers: ${HOSTED_TIERS_URL}).`,
+        buildQuotaErrorData('EDGE_FILE_SIZE_LIMIT_EXCEEDED', 'edge_file_size', {
+          max_bytes: MAX_UNICODE_TEXT_BYTES,
+        })
+      );
     }
     return okTool(scanUnicodeText(args.text, { include_cleaned: Boolean(cleanRes.value) }));
   }
@@ -1700,6 +1787,8 @@ function handleToolCall(name, args = {}) {
       tools_hub_url: 'https://cueoffice.ai/tools',
       docs_url: 'https://cueoffice.ai/docs/mcp',
       security_docs_url: 'https://cueoffice.ai/docs/security',
+      pricing_url: buildPricingUpgradeUrl('inspector_home', 'mcp_discovery'),
+      hosted_tiers_url: HOSTED_TIERS_URL,
       tools: TOOLS.map((t) => ({ name: t.name, title: t.title })),
     });
   }
@@ -2189,6 +2278,20 @@ const HEAVY_DOC_TOOLS = new Set([
   'sanitize_ooxml_for_sharing',
 ]);
 
+function isHeavyRpcItem(item) {
+  if (!item || item.method !== 'tools/call' || !item.params) return false;
+  if (HEAVY_DOC_TOOLS.has(item.params.name)) return true;
+  if (
+    item.params.name === 'scan_invisible_unicode' &&
+    item.params.arguments &&
+    typeof item.params.arguments.text === 'string' &&
+    item.params.arguments.text.length > HEAVY_UNICODE_TEXT_BYTES
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function handleJsonRpcPayload(payload, context = {}) {
   if (Array.isArray(payload)) {
     if (context && context.protocolVersion === '2025-06-18') {
@@ -2216,9 +2319,7 @@ export function handleJsonRpcPayload(payload, context = {}) {
         body: { jsonrpc: '2.0', id: null, error: { code: -32600, message: `Invalid Request: batch exceeds max ${MAX_JSONRPC_BATCH} items` } },
       };
     }
-    const heavyCount = payload.filter(
-      (item) => item && item.method === 'tools/call' && item.params && HEAVY_DOC_TOOLS.has(item.params.name)
-    ).length;
+    const heavyCount = payload.filter(isHeavyRpcItem).length;
     if (heavyCount > MAX_HEAVY_DOC_BATCH) {
       return {
         status: 400,
@@ -2247,12 +2348,19 @@ export function handleJsonRpcPayload(payload, context = {}) {
  * Stream-bounded request body reader to prevent unbounded memory buffering in edge Workers.
  */
 async function readBoundedText(request, maxBytes) {
-  const declared = Number(request.headers.get('content-length') || 0);
-  if (declared > maxBytes) {
-    return { tooLarge: true, text: '' };
+  const rawLen = request.headers.get('content-length');
+  if (rawLen !== null && rawLen !== '') {
+    const trimmedLen = String(rawLen).trim();
+    const declared = Number(trimmedLen);
+    if (!/^\d+$/.test(trimmedLen) || !Number.isSafeInteger(declared)) {
+      return { invalidLength: true, tooLarge: false, text: '' };
+    }
+    if (declared > maxBytes) {
+      return { invalidLength: false, tooLarge: true, text: '' };
+    }
   }
   if (!request.body) {
-    return { tooLarge: false, text: '' };
+    return { invalidLength: false, tooLarge: false, text: '' };
   }
   const reader = request.body.getReader();
   const chunks = [];
@@ -2264,7 +2372,7 @@ async function readBoundedText(request, maxBytes) {
       total += value.byteLength;
       if (total > maxBytes) {
         await reader.cancel();
-        return { tooLarge: true, text: '' };
+        return { invalidLength: false, tooLarge: true, text: '' };
       }
       chunks.push(value);
     }
@@ -2277,7 +2385,7 @@ async function readBoundedText(request, maxBytes) {
     merged.set(c, offset);
     offset += c.byteLength;
   }
-  return { tooLarge: false, text: new TextDecoder().decode(merged) };
+  return { invalidLength: false, tooLarge: false, text: new TextDecoder().decode(merged) };
 }
 
 export default {
@@ -2365,9 +2473,10 @@ export default {
       return new Response(null, {
         status: 200,
         headers: {
-          'content-type': 'application/json; charset=utf-8',
-          ...(pathname === '/' ? { vary: 'accept' } : {}),
           ...corsHeaders(),
+          'content-type': 'application/json; charset=utf-8',
+          'cache-control': DISCOVERY_CACHE_CONTROL,
+          ...(pathname === '/' ? { vary: 'accept' } : {}),
         },
       });
     }
@@ -2378,12 +2487,13 @@ export default {
         return new Response(renderStatusHtml(url.origin), {
           status: 200,
           headers: {
+            ...corsHeaders(),
             'content-type': 'text/html; charset=utf-8',
+            'cache-control': DISCOVERY_CACHE_CONTROL,
             vary: 'accept',
             'content-security-policy':
               "default-src 'none'; style-src 'unsafe-inline'; img-src https://cueoffice.ai data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
             'referrer-policy': 'no-referrer',
-            ...corsHeaders(),
           },
         });
       }
@@ -2393,33 +2503,42 @@ export default {
       const tsRes = resolveToolsetFromSearchParams(url.searchParams, 'full');
       if (!tsRes.ok) return jsonResponse({ error: tsRes.error }, 400);
       const endpointSuffix = tsRes.toolset === 'full' ? '' : `?toolset=${tsRes.toolset}`;
-      const res = jsonResponse({
-        ok: true,
-        server: SERVER_INFO,
-        protocolVersion: PROTOCOL_VERSION,
-        supportedProtocolVersions: SUPPORTED_PROTOCOL_VERSIONS,
-        transport: 'streamable-http',
-        stateless: true,
-        persistence: 'none',
-        mcpEndpoint: `${url.origin}/mcp${endpointSuffix}`,
-        recommendedEndpoint: `${url.origin}/mcp?toolset=core`,
-        toolset: tsRes.toolset,
-        toolsets: TOOLSET_SUMMARY,
-        rateLimits: {
-          rpcPer60s: 30,
-          heavyDocPer60s: 10,
-          maxRequestBytes: MAX_REQUEST_BYTES,
-          maxDecodedBytes: MAX_EDGE_DECODED_BYTES,
-          maxSanitizedBytes: MAX_EDGE_DECODED_BYTES,
+      const res = jsonResponse(
+        {
+          ok: true,
+          server: SERVER_INFO,
+          protocolVersion: PROTOCOL_VERSION,
+          supportedProtocolVersions: SUPPORTED_PROTOCOL_VERSIONS,
+          transport: 'streamable-http',
+          stateless: true,
+          persistence: 'none',
+          mcpEndpoint: `${url.origin}/mcp${endpointSuffix}`,
+          recommendedEndpoint: `${url.origin}/mcp?toolset=core`,
+          toolset: tsRes.toolset,
+          toolsets: TOOLSET_SUMMARY,
+          rateLimits: {
+            rpcPer60s: 30,
+            heavyDocPer60s: 10,
+            heavyUnicodeThresholdBytes: HEAVY_UNICODE_TEXT_BYTES,
+            maxRequestBytes: MAX_REQUEST_BYTES,
+            maxDecodedBytes: MAX_EDGE_DECODED_BYTES,
+            maxSanitizedBytes: MAX_EDGE_DECODED_BYTES,
+          },
+          tiers: HOSTED_TIER_SUMMARY,
+          pricingUrl: buildPricingUpgradeUrl('discovery_tier', 'mcp_discovery'),
+          docsUrl: HOSTED_TIERS_URL,
+          securityDocsUrl: 'https://cueoffice.ai/docs/security',
+          toolsHubUrl: TOOLS_HUB_URL,
+          llmsTxtUrl: `${url.origin}/llms.txt`,
+          tools: tsRes.tools.map((t) => t.name),
+          resources: RESOURCES.map((r) => r.uri),
+          prompts: PROMPTS.map((p) => p.name),
         },
-        docsUrl: 'https://cueoffice.ai/docs/mcp#hosted-tiers',
-        securityDocsUrl: 'https://cueoffice.ai/docs/security',
-        toolsHubUrl: 'https://cueoffice.ai/tools',
-        llmsTxtUrl: `${url.origin}/llms.txt`,
-        tools: tsRes.tools.map((t) => t.name),
-        resources: RESOURCES.map((r) => r.uri),
-        prompts: PROMPTS.map((p) => p.name),
-      });
+        200,
+        null,
+        false,
+        { 'cache-control': DISCOVERY_CACHE_CONTROL }
+      );
       if (pathname === '/') res.headers.set('vary', 'accept');
       return res;
     }
@@ -2428,66 +2547,82 @@ export default {
       const tsRes = resolveToolsetFromSearchParams(url.searchParams, 'full');
       if (!tsRes.ok) return jsonResponse({ error: tsRes.error }, 400);
       const endpointSuffix = tsRes.toolset === 'full' ? '' : `?toolset=${tsRes.toolset}`;
-      return jsonResponse({
-        version: '1.0',
-        protocolVersion: PROTOCOL_VERSION,
-        name: 'io.github.Sophon-LLC/sophon-mcp',
-        title: 'Sophon MCP (Stateless Remote Worker)',
-        serverInfo: {
+      return jsonResponse(
+        {
+          version: '1.0',
+          protocolVersion: PROTOCOL_VERSION,
           name: 'io.github.Sophon-LLC/sophon-mcp',
-          title: 'Sophon MCP',
-          version: SERVER_INFO.version,
-          description:
-            'Read-only, zero-persistence MIT MCP server for Copy-Only Deterministic OOXML Sanitization (sanitize_ooxml_for_sharing), Document Redline, Track-Changes & Review-Comment Auditing (audit_document_revisions_and_comments, SOPHON-REDLINE-001..006), Safe LLM Document Ingestion & Unified Pre-Flight Gate (prepare_document_for_llm), Layer-Aware OOXML & PDF Prompt-Injection Firewalling (SOPHON-INJ-001..006, Zero-Reinjection Defanged), Layer-Aware OOXML & PDF PII/Secret Scanning (SOPHON-PII-001..008, Zero-Echo Masked), PDF redaction & metadata auditing (with ISO 32000-1 /ToUnicode CMap decoding), OOXML (.docx/.xlsx/.pptx) security auditing, L0-L2 progressive context, L3 semantic diffing, deterministic OOXML quality & formula-graph verification, OOXML lineage & impact tracing, cross-document OOXML numeric & chart reconciliation, invisible Unicode scanning, OOXML fidelity fixtures, and 17 source-audited voice-agent benchmarks.',
-          documentationUrl: 'https://cueoffice.ai/docs/mcp',
+          title: 'Sophon MCP (Stateless Remote Worker)',
+          serverInfo: {
+            name: 'io.github.Sophon-LLC/sophon-mcp',
+            title: 'Sophon MCP',
+            version: SERVER_INFO.version,
+            description:
+              'Read-only, zero-persistence MIT MCP server for Copy-Only Deterministic OOXML Sanitization (sanitize_ooxml_for_sharing), Document Redline, Track-Changes & Review-Comment Auditing (audit_document_revisions_and_comments, SOPHON-REDLINE-001..006), Safe LLM Document Ingestion & Unified Pre-Flight Gate (prepare_document_for_llm), Layer-Aware OOXML & PDF Prompt-Injection Firewalling (SOPHON-INJ-001..006, Zero-Reinjection Defanged), Layer-Aware OOXML & PDF PII/Secret Scanning (SOPHON-PII-001..008, Zero-Echo Masked), PDF redaction & metadata auditing (with ISO 32000-1 /ToUnicode CMap decoding), OOXML (.docx/.xlsx/.pptx) security auditing, L0-L2 progressive context, L3 semantic diffing, deterministic OOXML quality & formula-graph verification, OOXML lineage & impact tracing, cross-document OOXML numeric & chart reconciliation, invisible Unicode scanning, OOXML fidelity fixtures, and 17 source-audited voice-agent benchmarks.',
+            documentationUrl: 'https://cueoffice.ai/docs/mcp',
+            pricingUrl: buildPricingUpgradeUrl('discovery_tier', 'mcp_discovery'),
+          },
+          transport: {
+            type: 'streamable-http',
+            endpoint: `${url.origin}/mcp${endpointSuffix}`,
+          },
+          toolset: tsRes.toolset,
+          toolsets: TOOLSET_SUMMARY,
+          tiers: HOSTED_TIER_SUMMARY,
+          capabilities: {
+            tools: { listChanged: false },
+            resources: { subscribe: false, listChanged: false },
+            prompts: { listChanged: false },
+          },
+          tools: tsRes.tools.map((t) => ({
+            name: t.name,
+            title: t.title,
+            description: t.description,
+            inputSchema: t.inputSchema,
+            annotations: t.annotations,
+            ...(t._meta ? { _meta: t._meta } : {}),
+          })),
+          resources: RESOURCES,
+          prompts: PROMPTS,
+          mcpApps: {
+            protocol: 'sep-1865',
+            resourceUri: INSPECTOR_APP_URI,
+            mimeType: INSPECTOR_APP_MIME,
+          },
+          repository: 'https://github.com/Sophon-LLC/sophon-mcp',
         },
-        transport: {
-          type: 'streamable-http',
-          endpoint: `${url.origin}/mcp${endpointSuffix}`,
-        },
-        toolset: tsRes.toolset,
-        toolsets: TOOLSET_SUMMARY,
-        capabilities: {
-          tools: { listChanged: false },
-          resources: { subscribe: false, listChanged: false },
-          prompts: { listChanged: false },
-        },
-        tools: tsRes.tools.map((t) => ({
-          name: t.name,
-          title: t.title,
-          description: t.description,
-          inputSchema: t.inputSchema,
-          annotations: t.annotations,
-          ...(t._meta ? { _meta: t._meta } : {}),
-        })),
-        resources: RESOURCES,
-        prompts: PROMPTS,
-        mcpApps: {
-          protocol: 'sep-1865',
-          resourceUri: INSPECTOR_APP_URI,
-          mimeType: INSPECTOR_APP_MIME,
-        },
-        repository: 'https://github.com/Sophon-LLC/sophon-mcp',
-      });
+        200,
+        null,
+        false,
+        { 'cache-control': DISCOVERY_CACHE_CONTROL }
+      );
     }
 
     if (request.method === 'GET' && pathname === '/.well-known/mcp.json') {
-      return jsonResponse({
-        schemaVersion: PROTOCOL_VERSION,
-        name: 'io.github.Sophon-LLC/sophon-mcp',
-        title: 'Sophon PDF, OOXML & Unicode Security Audit + Voice-Agent Benchmarks MCP',
-        version: SERVER_INFO.version,
-        serverCard: `${url.origin}/.well-known/mcp/server-card.json`,
-        endpoint: `${url.origin}/mcp`,
-        transport: 'streamable-http',
-        authentication: { type: 'none' },
-        repository: 'https://github.com/Sophon-LLC/sophon-mcp',
-        publisher: {
-          name: 'Sophon LLC',
-          url: 'https://sophoninc.com/',
+      return jsonResponse(
+        {
+          schemaVersion: PROTOCOL_VERSION,
+          name: 'io.github.Sophon-LLC/sophon-mcp',
+          title: 'Sophon PDF, OOXML & Unicode Security Audit + Voice-Agent Benchmarks MCP',
+          version: SERVER_INFO.version,
+          serverCard: `${url.origin}/.well-known/mcp/server-card.json`,
+          endpoint: `${url.origin}/mcp`,
+          transport: 'streamable-http',
+          authentication: { type: 'none' },
+          pricingUrl: buildPricingUpgradeUrl('discovery_tier', 'mcp_discovery'),
+          hostedTiersUrl: HOSTED_TIERS_URL,
+          repository: 'https://github.com/Sophon-LLC/sophon-mcp',
+          publisher: {
+            name: 'Sophon LLC',
+            url: 'https://sophoninc.com/',
+          },
+          tools: TOOLS.map((t) => ({ name: t.name, title: t.title, description: t.description })),
         },
-        tools: TOOLS.map((t) => ({ name: t.name, title: t.title, description: t.description })),
-      });
+        200,
+        null,
+        false,
+        { 'cache-control': DISCOVERY_CACHE_CONTROL }
+      );
     }
 
     if (pathname === '/mcp' && request.method !== 'POST') {
@@ -2563,7 +2698,12 @@ export default {
               id: null,
               error: {
                 code: -32000,
-                message: `Rate limit exceeded for anonymous remote /mcp (30 req/60s). For unlimited offline processing with zero latency, run locally via ${OFFLINE_STDIO_CMD} (quotas & Pro tiers: https://cueoffice.ai/docs/mcp#hosted-tiers).`,
+                message: `Rate limit exceeded for anonymous remote /mcp (30 req/60s). For unlimited offline processing with zero latency, run locally via ${OFFLINE_STDIO_CMD} (quotas & Pro tiers: ${HOSTED_TIERS_URL}).`,
+                data: buildQuotaErrorData('RATE_LIMIT_EXCEEDED', 'rate_limit', {
+                  limit: 30,
+                  window_seconds: 60,
+                  retry_after_seconds: 60,
+                }),
               },
             },
             429,
@@ -2573,13 +2713,31 @@ export default {
           );
         }
       }
-      const { tooLarge, text } = await readBoundedText(request, MAX_REQUEST_BYTES);
+      const { invalidLength, tooLarge, text } = await readBoundedText(request, MAX_REQUEST_BYTES);
+      if (invalidLength) {
+        return jsonResponse(
+          {
+            jsonrpc: '2.0',
+            id: null,
+            error: { code: -32600, message: 'Invalid Content-Length header' },
+          },
+          400,
+          request,
+          true
+        );
+      }
       if (tooLarge) {
         return jsonResponse(
           {
             jsonrpc: '2.0',
             id: null,
-            error: { code: -32600, message: `Payload exceeds ${MAX_REQUEST_BYTES} byte limit` },
+            error: {
+              code: -32600,
+              message: `Payload exceeds ${MAX_REQUEST_BYTES} byte limit. For larger files with zero upload, use ${TOOLS_HUB_URL} or run locally via ${OFFLINE_STDIO_CMD} (quotas & Pro tiers: ${HOSTED_TIERS_URL}).`,
+              data: buildQuotaErrorData('PAYLOAD_LIMIT_EXCEEDED', 'payload_limit', {
+                max_bytes: MAX_REQUEST_BYTES,
+              }),
+            },
           },
           413,
           request,
@@ -2600,9 +2758,7 @@ export default {
       }
 
       const items = Array.isArray(payload) ? payload : [payload];
-      const hasHeavyDocCall = items.some(
-        (item) => item && item.method === 'tools/call' && item.params && HEAVY_DOC_TOOLS.has(item.params.name)
-      );
+      const hasHeavyDocCall = items.some(isHeavyRpcItem);
       if (
         hasHeavyDocCall &&
         env &&
@@ -2617,7 +2773,12 @@ export default {
               id: null,
               error: {
                 code: -32000,
-                message: `Heavy document inspection rate limit exceeded for anonymous remote /mcp (10 req/60s). For unlimited offline document audits and sanitization, run locally via ${OFFLINE_STDIO_CMD} (quotas & Pro tiers: https://cueoffice.ai/docs/mcp#hosted-tiers).`,
+                message: `Heavy document inspection rate limit exceeded for anonymous remote /mcp (10 req/60s). For unlimited offline document audits and sanitization, run locally via ${OFFLINE_STDIO_CMD} (quotas & Pro tiers: ${HOSTED_TIERS_URL}).`,
+                data: buildQuotaErrorData('HEAVY_DOC_RATE_LIMIT_EXCEEDED', 'heavy_doc_rate_limit', {
+                  limit: 10,
+                  window_seconds: 60,
+                  retry_after_seconds: 60,
+                }),
               },
             },
             429,

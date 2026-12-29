@@ -987,3 +987,187 @@ test('Worker rejects credential query params on all GET/POST routes (including h
     'Oversized sanitized output error must recommend live pinned tarball sophon-ooxml-sanitize CLI'
   );
 });
+
+test('Wave 49: Worker emits discovery edge caching, X-MCP-Tier, heavy >64KiB Unicode throttling, malformed Content-Length guard, and machine-readable Agent upgrade_url contract', async () => {
+  // 1. Discovery routes emit Cache-Control: public, max-age=300 and pricing/tiers metadata; POST /mcp stays no-store + X-MCP-Tier
+  for (const path of ['/health', '/', '/.well-known/mcp.json', '/.well-known/mcp/server-card.json']) {
+    const res = await worker.fetch(new Request(`https://mcp.example.com${path}`, { headers: { accept: '*/*' } }));
+    assert.equal(res.status, 200, `${path} should return 200`);
+    assert.equal(res.headers.get('cache-control'), 'public, max-age=300', `${path} must emit edge discovery cache header`);
+  }
+  const htmlRes = await worker.fetch(
+    new Request('https://mcp.example.com/', { headers: { accept: 'text/html' } })
+  );
+  assert.equal(htmlRes.headers.get('cache-control'), 'public, max-age=300');
+  const htmlTxt = await htmlRes.text();
+  assert.ok(htmlTxt.includes('https://cueoffice.ai/pricing?utm_source=mcp_worker'));
+
+  const health = await worker.fetch(new Request('https://mcp.example.com/health')).then((r) => r.json());
+  assert.equal(health.rateLimits.heavyUnicodeThresholdBytes, 65536);
+  assert.match(health.pricingUrl, /^https:\/\/cueoffice\.ai\/pricing\?utm_source=mcp_worker&utm_medium=mcp_discovery/);
+  assert.equal(health.tiers.public_free_edge.rpc_per_60s, 30);
+  assert.equal(health.tiers.agent_api_prepaid_credits.status, 'planned_phase_2');
+
+  const card = await worker.fetch(new Request('https://mcp.example.com/.well-known/mcp/server-card.json')).then((r) => r.json());
+  assert.match(card.serverInfo.pricingUrl, /^https:\/\/cueoffice\.ai\/pricing\?utm_source=mcp_worker/);
+  assert.equal(card.tiers.local_mit_unlimited.cost, 'free_mit');
+
+  const pingRes = await worker.fetch(
+    new Request('https://mcp.example.com/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+    })
+  );
+  assert.equal(pingRes.status, 200);
+  assert.equal(pingRes.headers.get('cache-control'), 'no-store');
+  assert.equal(pingRes.headers.get('x-mcp-tier'), 'public-free');
+  assert.match(pingRes.headers.get('access-control-expose-headers') || '', /x-mcp-tier/i);
+
+  const openUi = await worker
+    .fetch(
+      new Request('https://mcp.example.com/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'open_cue_office_inspector', arguments: {} } }),
+      })
+    )
+    .then((r) => r.json());
+  assert.match(openUi.result.structuredContent.pricing_url, /^https:\/\/cueoffice\.ai\/pricing\?utm_source=mcp_worker/);
+  assert.equal(openUi.result.structuredContent.hosted_tiers_url, 'https://cueoffice.ai/docs/mcp#hosted-tiers');
+
+  // 2. Machine-readable upgrade contract on 429 RPC, 429 Heavy Doc, 413 Payload Too Large, and tool-level file size caps
+  const rpc429 = await worker
+    .fetch(
+      new Request('https://mcp.example.com/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'cf-connecting-ip': '203.0.113.10' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'ping' }),
+      }),
+      { MCP_RPC_LIMITER: { limit: async () => ({ success: false }) } }
+    )
+    .then((r) => r.json());
+  assert.equal(rpc429.error.data.error_code, 'RATE_LIMIT_EXCEEDED');
+  assert.equal(rpc429.error.data.tier, 'public_free');
+  assert.equal(rpc429.error.data.limit, 30);
+  assert.equal(rpc429.error.data.retry_after_seconds, 60);
+  assert.match(rpc429.error.data.upgrade_url, /utm_content=rate_limit$/);
+  assert.equal(rpc429.error.data.hosted_tiers_url, 'https://cueoffice.ai/docs/mcp#hosted-tiers');
+
+  const huge413Res = await worker.fetch(
+    new Request('https://mcp.example.com/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'content-length': '20000000' },
+      body: '{}',
+    })
+  );
+  assert.equal(huge413Res.status, 413);
+  const huge413 = await huge413Res.json();
+  assert.equal(huge413.error.data.error_code, 'PAYLOAD_LIMIT_EXCEEDED');
+  assert.equal(huge413.error.data.max_bytes, 10 * 1024 * 1024);
+  assert.match(huge413.error.data.upgrade_url, /utm_content=payload_limit$/);
+
+  // 3. Invalid Content-Length headers rejected with 400
+  for (const badLen of ['-1', 'not-a-number', '12.5']) {
+    const badRes = await worker.fetch(
+      new Request('https://mcp.example.com/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'content-length': badLen },
+        body: '{}',
+      })
+    );
+    assert.equal(badRes.status, 400, `Expected 400 for content-length=${badLen}`);
+  }
+
+  // 4. Heavy >64KiB scan_invisible_unicode triggers MCP_HEAVY_DOC_LIMITER & batch cap, while short text does not
+  const shortUni = await worker.fetch(
+    new Request('https://mcp.example.com/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'cf-connecting-ip': '203.0.113.11' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: { name: 'scan_invisible_unicode', arguments: { text: 'hello' } },
+      }),
+    }),
+    {
+      MCP_RPC_LIMITER: { limit: async () => ({ success: true }) },
+      MCP_HEAVY_DOC_LIMITER: { limit: async () => ({ success: false }) },
+    }
+  );
+  assert.equal(shortUni.status, 200, 'Short scan_invisible_unicode should not consume heavy doc quota');
+
+  const bigUni70k = 'A'.repeat(70000);
+  const heavyUni = await worker.fetch(
+    new Request('https://mcp.example.com/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'cf-connecting-ip': '203.0.113.11' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 5,
+        method: 'tools/call',
+        params: { name: 'scan_invisible_unicode', arguments: { text: bigUni70k } },
+      }),
+    }),
+    {
+      MCP_RPC_LIMITER: { limit: async () => ({ success: true }) },
+      MCP_HEAVY_DOC_LIMITER: { limit: async () => ({ success: false }) },
+    }
+  );
+  assert.equal(heavyUni.status, 429, '>64 KiB scan_invisible_unicode must trigger MCP_HEAVY_DOC_LIMITER');
+  const heavyUniJson = await heavyUni.json();
+  assert.equal(heavyUniJson.error.data.error_code, 'HEAVY_DOC_RATE_LIMIT_EXCEEDED');
+  assert.match(heavyUniJson.error.data.upgrade_url, /utm_content=heavy_doc_rate_limit$/);
+
+  const twoHeavyUniBatch = await worker.fetch(
+    new Request('https://mcp.example.com/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'MCP-Protocol-Version': '2025-03-26' },
+      body: JSON.stringify([
+        { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'scan_invisible_unicode', arguments: { text: bigUni70k } } },
+        { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'scan_invisible_unicode', arguments: { text: bigUni70k } } },
+      ]),
+    })
+  );
+  assert.equal(twoHeavyUniBatch.status, 400);
+
+  // 5. Oversized tool-level payload (>5 MiB base64 / >2 MiB unicode) returns structured upgrade contract
+  const hugeB64 = 'A'.repeat(Math.ceil((5 * 1024 * 1024 * 4) / 3) + 128);
+  const bigToolJson = await worker
+    .fetch(
+      new Request('https://mcp.example.com/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 8,
+          method: 'tools/call',
+          params: { name: 'audit_ooxml_locally', arguments: { ooxml_base64: hugeB64 } },
+        }),
+      })
+    )
+    .then((r) => r.json());
+  assert.equal(bigToolJson.result.isError, true);
+  assert.equal(bigToolJson.result.structuredContent.error_code, 'EDGE_FILE_SIZE_LIMIT_EXCEEDED');
+  assert.equal(bigToolJson.result.structuredContent.max_bytes, 5 * 1024 * 1024);
+  assert.match(bigToolJson.result.structuredContent.upgrade_url, /utm_content=edge_file_size$/);
+
+  const bigUniOver2M = await worker
+    .fetch(
+      new Request('https://mcp.example.com/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 9,
+          method: 'tools/call',
+          params: { name: 'scan_invisible_unicode', arguments: { text: 'B'.repeat(2 * 1024 * 1024 + 64) } },
+        }),
+      })
+    )
+    .then((r) => r.json());
+  assert.equal(bigUniOver2M.result.isError, true);
+  assert.equal(bigUniOver2M.result.structuredContent.error_code, 'EDGE_FILE_SIZE_LIMIT_EXCEEDED');
+  assert.equal(bigUniOver2M.result.structuredContent.max_bytes, 2 * 1024 * 1024);
+});

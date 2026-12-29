@@ -4,12 +4,31 @@ Deploy `Sophon-LLC/sophon-mcp` as a zero-persistence, stateless **Streamable HTT
 
 > **Hosted Production Endpoint (Sophon LLC, zero persistence):** `https://mcp.cueoffice.ai/mcp` (recommended Core profile: `https://mcp.cueoffice.ai/mcp?toolset=core` · SEP-1649 Server Card: `https://mcp.cueoffice.ai/.well-known/mcp/server-card.json` · Security Architecture: `https://cueoffice.ai/docs/security`)
 
-## Security & Privacy Guarantees
+## Security, Anti-Abuse & Agent Upgrade Contract
 
 - **Zero persistence**: No KV, R2, D1, or disk writes; base64 PDF/OOXML bytes are inspected in transient Worker memory only (`<= 5 MiB` decoded single file, `<= 3 MiB` per diff input, `<= 10 MiB` stream-bounded request body).
 - **No filesystem access**: `file_path`, `before_file_path`, and `after_file_path` are strictly disabled over HTTP (`isError: true`); only base64/text payloads are accepted.
 - **Zero third-party runtime dependencies**: Reuses `src/pdf-audit.mjs` directly with Cloudflare's built-in `nodejs_compat` (`node:zlib` + `node:buffer`).
+- **Dual-layer rate limiting & edge discovery caching**: Worker rate limiters cap anonymous `/mcp` traffic (`30 req/60s/IP` RPC, `10 req/60s/IP` heavy document tools and `>64 KiB` Unicode scans, `MAX_HEAVY_DOC_BATCH = 1`, `limits.cpu_ms: 500`), while public discovery routes (`/`, `/health`, `/.well-known/mcp*`) emit `Cache-Control: public, max-age=300` (`/robots.txt`, `/llms.txt`: `max-age=3600`) and `POST /mcp` enforces `Cache-Control: no-store` plus `X-MCP-Tier: public-free`.
+- **Machine-readable Agent upgrade contract**: HTTP `429` (`RATE_LIMIT_EXCEEDED` / `HEAVY_DOC_RATE_LIMIT_EXCEEDED`), HTTP `413` (`PAYLOAD_LIMIT_EXCEEDED`), and oversized tool calls (`EDGE_FILE_SIZE_LIMIT_EXCEEDED`) return structured `upgrade_url`, `hosted_tiers_url`, `browser_zero_upload_url`, and `local_unlimited_cmd` metadata so AI hosts can cleanly route users to Cue Office Pro, upcoming Agent API Prepaid Credits, or unlimited local stdio CLI.
 - **Observability enabled**: `wrangler.jsonc` ships with structured JSON logs and traces enabled (`compatibility_date: 2026-12-27`, sampled logs 5% / traces 1%).
+
+### Recommended Cloudflare Zone WAF Guardrails (Pre-Worker Billing Shield)
+
+To drop scanner 404s, invalid HTTP methods, and burst floods **before** the Worker is invoked (zero billable Worker invocations), apply these host-scoped rules on the `cueoffice.ai` zone (Cloudflare Free plan includes 5 Custom WAF rules + 1 Rate-Limiting rule):
+
+1. **Custom WAF Rule (`http_request_firewall_custom`) — Allowlisted paths only (`action: block`):**
+   ```text
+   (http.host eq "mcp.cueoffice.ai" and not http.request.uri.path in {"/" "/mcp" "/health" "/robots.txt" "/llms.txt" "/.well-known/mcp.json" "/.well-known/mcp/server-card.json"})
+   ```
+2. **Custom WAF Rule (`http_request_firewall_custom`) — Disallowed methods (`action: block`, preserves MCP `GET`/`DELETE` -> `405` on `/mcp`):**
+   ```text
+   (http.host eq "mcp.cueoffice.ai" and ((http.request.uri.path eq "/mcp" and not http.request.method in {"POST" "OPTIONS" "GET" "DELETE"}) or (http.request.uri.path ne "/mcp" and not http.request.method in {"GET" "HEAD" "OPTIONS"})))
+   ```
+3. **Edge Rate-Limiting Rule (`http_ratelimit`) — Burst shield (`action: block`, `characteristics: ["cf.colo.id", "ip.src"]`, `period: 10`, `requests_per_period: 25`, `mitigation_timeout: 10`):**
+   ```text
+   (http.host eq "mcp.cueoffice.ai" and http.request.uri.path eq "/mcp" and http.request.method eq "POST")
+   ```
 
 ## Endpoints
 
