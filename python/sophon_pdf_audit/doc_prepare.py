@@ -58,7 +58,7 @@ _MIN_MAX_TOKENS = 256
 _MAX_MAX_TOKENS = 16000
 _MAX_LEDGER_ENTRIES = 250
 _RE_COMPLETE_SOPHON_TOKEN = re.compile(
-    r"\[(?:REDACTED:[^\]]+|STRIPPED_INJECTION:[^\]]+|HTML_COMMENT_OPEN|HTML_COMMENT_CLOSE|SOPHON_FENCE_TOKEN|DEFANGED_DELIMITER|defanged-uri:[^\]]+|heading)\]|\[img:|\[html-img|UNC://\[redacted\]"
+    r"[A-Za-z][A-Za-z0-9+.-]{0,31}://\[redacted\](?:/\.\.\.)?|\[(?:REDACTED:[^\]]+|STRIPPED_INJECTION:[^\]]+|HTML_COMMENT_OPEN|HTML_COMMENT_CLOSE|HTML_TAG_DEFANGED|SOPHON_FENCE_TOKEN|DEFANGED_DELIMITER|defanged-uri:[^\]]+|heading|html-img|redacted)\]|\[img:"
 )
 _DOC_EXT_RE = re.compile(r"\.(docx|xlsx|pptx|docm|xlsm|pptm|pdf)$", re.IGNORECASE)
 _SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "dist", "build", ".next"}
@@ -162,10 +162,19 @@ def _sanitize_and_mask_unit_text(
     text, invisible_stripped, truncated_oversize = normalize_visible_text_for_prepare(raw_text)
     unit_inj_count = 0
     unit_pii_count = 0
+    unit_obs_inj_total = 0
+    unit_obs_inj_high = 0
+    unit_obs_inj_med = 0
 
     if text:
         all_inj_spans = collect_injection_spans_for_prepare(text)
         all_pii_spans = collect_pii_spans_for_prepare(text)
+        unit_obs_inj_total = len(all_inj_spans)
+        for sp in all_inj_spans:
+            if sp["severity"] == "high":
+                unit_obs_inj_high += 1
+            elif sp["severity"] == "medium":
+                unit_obs_inj_med += 1
 
         if observed is not None:
             for sp in all_inj_spans:
@@ -294,9 +303,240 @@ def _sanitize_and_mask_unit_text(
                         }
                     )
 
-    before_defang = text
-    text = defang_residual_fence_and_urls_for_prepare(text)
-    residual_defanged = text != before_defang
+    def _converge_post_redaction_injections() -> bool:
+        nonlocal text, unit_inj_count, unit_obs_inj_total, unit_obs_inj_high, unit_obs_inj_med
+        if not text:
+            return False
+        if not strip_injections:
+            revealed = collect_injection_spans_for_prepare(text)
+            if observed is not None:
+                rev_high = 0
+                rev_med = 0
+                for sp in revealed:
+                    if sp["severity"] == "high":
+                        rev_high += 1
+                    elif sp["severity"] == "medium":
+                        rev_med += 1
+                dh = max(0, rev_high - unit_obs_inj_high)
+                dm = max(0, rev_med - unit_obs_inj_med)
+                dt = max(dh + dm, len(revealed) - unit_obs_inj_total)
+                if dh > 0 or dm > 0 or dt > 0:
+                    observed["inj_high"] += dh
+                    observed["inj_medium"] += dm
+                    observed["inj_total"] += dt
+                    unit_obs_inj_high += dh
+                    unit_obs_inj_med += dm
+                    unit_obs_inj_total += dt
+            return False
+        changed = False
+        for _pass in range(32):
+            post_inj = collect_injection_spans_for_prepare(text)
+            if not post_inj:
+                break
+            post_inj.sort(key=lambda sp: (sp["start"], -(sp["end"] - sp["start"]), sp["rule_id"]))
+            merged: list[dict[str, Any]] = []
+            for sp in post_inj:
+                if merged and sp["start"] < merged[-1]["end"]:
+                    if sp["end"] > merged[-1]["end"]:
+                        merged[-1]["end"] = sp["end"]
+                else:
+                    merged.append(dict(sp))
+            out_p: list[str] = []
+            cursor_p = 0
+            for sp in merged:
+                if sp["start"] > cursor_p:
+                    out_p.append(text[cursor_p : sp["start"]])
+                inj_counter["count"] += 1
+                placeholder = f"[STRIPPED_INJECTION:{sp['rule_id']}#{inj_counter['count']}]"
+                out_p.append(placeholder)
+                unit_inj_count += 1
+                if observed is not None:
+                    observed["inj_total"] += 1
+                    if sp["severity"] == "high":
+                        observed["inj_high"] += 1
+                    elif sp["severity"] == "medium":
+                        observed["inj_medium"] += 1
+                if len(ledger) < _MAX_LEDGER_ENTRIES:
+                    ledger.append(
+                        {
+                            "id": f"RED-{len(ledger) + 1:03d}",
+                            "action": "injection_neutralized",
+                            "rule_id": sp["rule_id"],
+                            "kind": sp["kind"],
+                            "severity": sp["severity"],
+                            "layer": layer,
+                            "anchor": anchor,
+                            "placeholder": placeholder,
+                            "masked_preview": placeholder,
+                        }
+                    )
+                cursor_p = sp["end"]
+            if cursor_p < len(text):
+                out_p.append(text[cursor_p:])
+            next_text = "".join(out_p)
+            if next_text == text:
+                break
+            text = next_text
+            changed = True
+        residual_inj = collect_injection_spans_for_prepare(text)
+        if residual_inj:
+            residual_inj.sort(key=lambda sp: (0 if sp["severity"] == "high" else 1, sp["start"], sp["rule_id"]))
+            primary = residual_inj[0]
+            inj_counter["count"] += 1
+            placeholder = f"[STRIPPED_INJECTION:{primary['rule_id']}#{inj_counter['count']}]"
+            text = placeholder
+            unit_inj_count += 1
+            changed = True
+            if observed is not None:
+                observed["inj_total"] += 1
+                if primary["severity"] == "high":
+                    observed["inj_high"] += 1
+                elif primary["severity"] == "medium":
+                    observed["inj_medium"] += 1
+            if len(ledger) < _MAX_LEDGER_ENTRIES:
+                ledger.append(
+                    {
+                        "id": f"RED-{len(ledger) + 1:03d}",
+                        "action": "injection_neutralized",
+                        "rule_id": primary["rule_id"],
+                        "kind": primary["kind"],
+                        "severity": primary["severity"],
+                        "layer": layer,
+                        "anchor": anchor,
+                        "placeholder": placeholder,
+                        "masked_preview": placeholder,
+                    }
+                )
+        return changed
+
+    residual_defanged = False
+
+    def _apply_post_pii() -> bool:
+        nonlocal text, unit_pii_count
+        if not mask_pii or not text:
+            return False
+        post_text, post_spans = mask_visible_text_pii_for_prepare(text, pii_counter)
+        if not post_spans:
+            return False
+        text = post_text
+        unit_pii_count += len(post_spans)
+        for p in post_spans:
+            if observed is not None:
+                observed["pii_total"] += 1
+                if p["severity"] == "high":
+                    observed["pii_high"] += 1
+                elif p["severity"] == "medium":
+                    observed["pii_medium"] += 1
+                else:
+                    observed["pii_low"] += 1
+            if len(ledger) < _MAX_LEDGER_ENTRIES:
+                ledger.append(
+                    {
+                        "id": f"RED-{len(ledger) + 1:03d}",
+                        "action": "pii_masked",
+                        "rule_id": p["rule_id"],
+                        "kind": p["kind"],
+                        "severity": p["severity"],
+                        "layer": layer,
+                        "anchor": anchor,
+                        "placeholder": p["placeholder"],
+                        "masked_preview": p["masked_preview"],
+                    }
+                )
+        return True
+
+    inj_dirty = unit_pii_count > 0 or unit_inj_count > 0
+    pii_dirty = False
+    for _j_pass in range(16):
+        j_changed = False
+        if inj_dirty:
+            inj_dirty = False
+            if _converge_post_redaction_injections():
+                pii_dirty = True
+                j_changed = True
+        if pii_dirty:
+            pii_dirty = False
+            if _apply_post_pii():
+                inj_dirty = True
+                j_changed = True
+        before_defang = text
+        text = defang_residual_fence_and_urls_for_prepare(text)
+        if text != before_defang:
+            residual_defanged = True
+            pii_dirty = True
+            inj_dirty = True
+            j_changed = True
+        if not j_changed and not inj_dirty and not pii_dirty:
+            break
+    if text and (inj_dirty or pii_dirty):
+        if _apply_post_pii():
+            bd = text
+            text = defang_residual_fence_and_urls_for_prepare(text)
+            if text != bd:
+                residual_defanged = True
+        if _converge_post_redaction_injections():
+            bd = text
+            text = defang_residual_fence_and_urls_for_prepare(text)
+            if text != bd:
+                residual_defanged = True
+        if mask_pii and text:
+            rem_pii = collect_pii_spans_for_prepare(text)
+            if rem_pii:
+                primary_pii = rem_pii[0]
+                pii_counter["count"] += 1
+                ph = f"[REDACTED:{primary_pii['rule_id']}#{pii_counter['count']}]"
+                text = ph
+                unit_pii_count += 1
+                if observed is not None:
+                    observed["pii_total"] += 1
+                    if primary_pii["severity"] == "high":
+                        observed["pii_high"] += 1
+                    elif primary_pii["severity"] == "medium":
+                        observed["pii_medium"] += 1
+                    else:
+                        observed["pii_low"] += 1
+                if len(ledger) < _MAX_LEDGER_ENTRIES:
+                    ledger.append(
+                        {
+                            "id": f"RED-{len(ledger) + 1:03d}",
+                            "action": "pii_masked",
+                            "rule_id": primary_pii["rule_id"],
+                            "kind": primary_pii["kind"],
+                            "severity": primary_pii["severity"],
+                            "layer": layer,
+                            "anchor": anchor,
+                            "placeholder": ph,
+                            "masked_preview": primary_pii.get("masked_preview") or ph,
+                        }
+                    )
+        if strip_injections and text:
+            rem_inj = collect_injection_spans_for_prepare(text)
+            if rem_inj:
+                primary_inj = rem_inj[0]
+                inj_counter["count"] += 1
+                ph_inj = f"[STRIPPED_INJECTION:{primary_inj['rule_id']}#{inj_counter['count']}]"
+                text = ph_inj
+                unit_inj_count += 1
+                if observed is not None:
+                    observed["inj_total"] += 1
+                    if primary_inj["severity"] == "high":
+                        observed["inj_high"] += 1
+                    elif primary_inj["severity"] == "medium":
+                        observed["inj_medium"] += 1
+                if len(ledger) < _MAX_LEDGER_ENTRIES:
+                    ledger.append(
+                        {
+                            "id": f"RED-{len(ledger) + 1:03d}",
+                            "action": "injection_stripped",
+                            "rule_id": primary_inj["rule_id"],
+                            "kind": primary_inj["kind"],
+                            "severity": primary_inj["severity"],
+                            "layer": layer,
+                            "anchor": anchor,
+                            "placeholder": ph_inj,
+                            "masked_preview": ph_inj,
+                        }
+                    )
 
     return {
         "text": text,

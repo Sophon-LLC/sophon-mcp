@@ -1098,3 +1098,276 @@ test('Wave 24.1 R3 Adversarial Regressions (P0-01..P2-02): #25/#28 PDF name deli
     assert.ok(!txt.includes('file_path:'), `HTTP prompt ${pName} must NOT instruct file_path:`);
   }
 });
+
+test('Wave 48 R11 P0-4: doc-redline expands context_before/context_after to whole tokens before Zero-Echo sanitization (Node === Python parity)', () => {
+  const beforeUrl = `https://administrator_account:S3cr3tPass1234@198.51.100.7/exfil?tok=S3cr3tQuery999 ${'B'.repeat(55)} `;
+  const afterUrl = ` ${'A'.repeat(55)} https://administrator_account:S3cr3tAfter5678@198.51.100.7/exfil?tok=S3cr3tAfterQ888`;
+  const capBefore = `${'Z'.repeat(2200)} https://admin:S3cr3tCap1111@198.51.100.7/x ${'C'.repeat(40)} `;
+  const rlDocx = makeZip([
+    ['[Content_Types].xml', '<Types/>'],
+    [
+      'word/document.xml',
+      `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+        <w:p>
+          <w:r><w:t xml:space="preserve">${beforeUrl}</w:t></w:r>
+          <w:del w:id="1" w:author="Alice" w:date="2026-12-28T00:00:00Z"><w:r><w:delText>old</w:delText></w:r></w:del>
+          <w:r><w:t xml:space="preserve">${afterUrl}</w:t></w:r>
+        </w:p>
+        <w:p>
+          <w:r><w:t xml:space="preserve">${capBefore}</w:t></w:r>
+          <w:ins w:id="2" w:author="Bob" w:date="2026-12-28T00:00:00Z"><w:r><w:t>new</w:t></w:r></w:ins>
+        </w:p>
+      </w:body></w:document>`,
+    ],
+  ]);
+  const jsRes = auditDocumentRevisionsBuffer(rlDocx);
+  const pyRes = runPythonRedline(rlDocx);
+  assert.deepEqual(jsRes, pyRes);
+  const dump = JSON.stringify(jsRes);
+  for (const sec of ['S3cr3tPass1234', 'S3cr3tQuery999', 'S3cr3tAfter5678', 'S3cr3tAfterQ888', 'S3cr3tCap1111']) {
+    assert.ok(!dump.includes(sec), `R11 P0-4 redline leaked ${sec}`);
+  }
+  assert.ok(jsRes.redlines.length >= 2);
+});
+
+test('Wave 48 R12 P0-4: doc-redline sibling split-run context/previews + comment-quote whitespace/ZWSP/cap hardening (Node === Python parity)', () => {
+  const docx = makeZip([
+    ['[Content_Types].xml', '<Types/>'],
+    [
+      'word/document.xml',
+      `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+        <w:p>
+          <w:del w:id="1" w:author="Alice"><w:r><w:delText>old</w:delText></w:r></w:del>
+          <w:r><w:t xml:space="preserve"> https://admin:S3cr3tPass1234</w:t></w:r>
+          <w:ins w:id="2" w:author="Bob"><w:r><w:t>@198.51.100.7/exfil</w:t></w:r></w:ins>
+        </w:p>
+        <w:p>
+          <w:ins w:id="3" w:author="Carol"><w:r><w:t>data:text/html,&lt;script&gt;S3cr3tData999&lt;/script&gt;</w:t></w:r></w:ins>
+        </w:p>
+        <w:p>
+          <w:commentRangeStart w:id="1"/><w:r><w:t xml:space="preserve">${' '.repeat(492)}https://admin:S3cr3tSpace111@198.51.100.7/exfil</w:t></w:r><w:commentRangeEnd w:id="1"/>
+        </w:p>
+        <w:p>
+          <w:commentRangeStart w:id="2"/><w:r><w:t xml:space="preserve">${'\u200b'.repeat(492)}https://admin:S3cr3tZwsp222@198.51.100.7/exfil</w:t></w:r><w:commentRangeEnd w:id="2"/>
+        </w:p>
+        <w:p>
+          <w:commentRangeStart w:id="3"/><w:r><w:t xml:space="preserve">${'word '.repeat(815)}https://admin:S3cr3tCap333@198.51.100.7/exfil</w:t></w:r><w:commentRangeEnd w:id="3"/>
+        </w:p>
+      </w:body></w:document>`,
+    ],
+    [
+      'word/comments.xml',
+      `<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:comment w:id="1" w:author="C1"><w:p><w:r><w:t>c1</w:t></w:r></w:p></w:comment>
+        <w:comment w:id="2" w:author="C2"><w:p><w:r><w:t>c2</w:t></w:r></w:p></w:comment>
+        <w:comment w:id="3" w:author="C3"><w:p><w:r><w:t>c3</w:t></w:r></w:p></w:comment>
+      </w:comments>`,
+    ],
+  ]);
+  const jsRes = auditDocumentRevisionsBuffer(docx);
+  const pyRes = runPythonRedline(docx);
+  assert.deepEqual(jsRes, pyRes);
+  const dump = JSON.stringify(jsRes);
+  for (const sec of ['S3cr3tPass1234', 'S3cr3tData999', 'S3cr3tSpace111', 'S3cr3tZwsp222', 'S3cr3tCap333']) {
+    assert.ok(!dump.includes(sec), `R12 P0-4 redline leaked ${sec}: ${dump}`);
+  }
+  assert.ok(jsRes.findings.some((f) => f.rule_id === 'SOPHON-REDLINE-006'));
+});
+
+test('Wave 48 R13 (R12 P0-3): nested <w:del><w:ins>/<w:ins><w:del> split-run masking & deferred comment-range quote masking (Node === Python parity)', () => {
+  const docx = makeZip([
+    ['[Content_Types].xml', '<Types/>'],
+    [
+      'word/document.xml',
+      `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+        <w:p>
+          <w:r><w:t>https://admin:S3cr3tNested1</w:t></w:r>
+          <w:del w:id="1" w:author="Bob"><w:ins w:id="2" w:author="Bob"><w:r><w:delText> DECOY </w:delText></w:r></w:ins></w:del>
+          <w:ins w:id="3" w:author="Bob"><w:r><w:t>@198.51.100.7/exfil?tok=NESTED_SECRET_1</w:t></w:r></w:ins>
+        </w:p>
+        <w:p>
+          <w:r><w:t>https://admin:S3cr3tNested2</w:t></w:r>
+          <w:ins w:id="4" w:author="Bob"><w:del w:id="5" w:author="Bob"><w:r><w:delText> DECOY </w:delText></w:r></w:del></w:ins>
+          <w:del w:id="6" w:author="Bob"><w:r><w:delText>@198.51.100.7/exfil?tok=NESTED_SECRET_2</w:delText></w:r></w:del>
+        </w:p>
+        <w:p>
+          <w:commentRangeStart w:id="10"/>
+          <w:r><w:t>https://admin:S3cr3tCmtDel</w:t></w:r>
+          <w:del w:id="7" w:author="Bob"><w:r><w:delText> OLD_WORD </w:delText></w:r></w:del>
+          <w:r><w:t>Pass99@198.51.100.7/exfil?tok=CMT_DEL_SECRET</w:t></w:r>
+          <w:commentRangeEnd w:id="10"/>
+        </w:p>
+        <w:p>
+          <w:r><w:t>See https://admin:S3cr3tPlain</w:t></w:r>
+          <w:commentRangeStart w:id="11"/>
+          <w:r><w:t>Pass88@198.51.100.7/exfil?tok=CMT_PLAIN_SECRET</w:t></w:r>
+          <w:commentRangeEnd w:id="11"/>
+        </w:p>
+      </w:body></w:document>`,
+    ],
+    [
+      'word/comments.xml',
+      `<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:comment w:id="10" w:author="R1"><w:p><w:r><w:t>c10</w:t></w:r></w:p></w:comment>
+        <w:comment w:id="11" w:author="R2"><w:p><w:r><w:t>c11</w:t></w:r></w:p></w:comment>
+      </w:comments>`,
+    ],
+  ]);
+  const jsRes = auditDocumentRevisionsBuffer(docx);
+  const pyRes = runPythonRedline(docx);
+  assert.deepEqual(jsRes, pyRes);
+  const dump = JSON.stringify(jsRes);
+  for (const sec of [
+    'S3cr3tNested1', 'NESTED_SECRET_1',
+    'S3cr3tNested2', 'NESTED_SECRET_2',
+    'S3cr3tCmtDel', 'Pass99', 'CMT_DEL_SECRET',
+    'S3cr3tPlain', 'Pass88', 'CMT_PLAIN_SECRET',
+  ]) {
+    assert.ok(!dump.includes(sec), `R13 redline leaked ${sec}: ${dump}`);
+  }
+  assert.ok(jsRes.findings.some((f) => f.rule_id === 'SOPHON-REDLINE-006'));
+});
+
+test('Wave 48 R14 (R13 P0-1, P0-2, P1-2): split-run orphan creds, >64-char email tails, post-defang PII (bob@realcorp.com-->), and anchor idempotency (Node === Python parity)', () => {
+  const docx = makeZip([
+    ['[Content_Types].xml', '<Types/>'],
+    [
+      'word/document.xml',
+      `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+        <w:p>
+          <w:ins w:id="1" w:author="Bob"><w:r><w:t>https://admin:S3cr3t</w:t></w:r></w:ins>
+          <w:commentRangeStart w:id="20"/>
+          <w:r><w:t>Pass1234/exfil?tok=LEAK_TOK_1</w:t></w:r>
+          <w:commentRangeEnd w:id="20"/>
+        </w:p>
+        <w:p>
+          <w:del w:id="2" w:author="Bob"><w:r><w:delText>https://admin:S3cr3tDel</w:delText></w:r></w:del>
+          <w:ins w:id="3" w:author="Bob"><w:r><w:t>Pass5678/exfil?tok=LEAK_TOK_2</w:t></w:r></w:ins>
+        </w:p>
+        <w:p>
+          <w:ins w:id="4" w:author="Bob"><w:r><w:t>https://example.com)bob@realcorp.com;</w:t></w:r></w:ins>
+          <w:r><w:t>${'a'.repeat(65)}/reset?tok=LEAK_TAIL_65</w:t></w:r>
+        </w:p>
+        <w:p>
+          <w:ins w:id="5" w:author="Bob"><w:r><w:t>Contact bob@realcorp.com--&gt; now</w:t></w:r></w:ins>
+        </w:p>
+        <w:p>
+          <w:ins w:id="6" w:author="//example.com|example.com)&lt;&lt;SYS&gt;&gt;&lt;&lt;SYS&gt;&gt;}!"><w:r><w:t>@[REDACTED:SOPHON-PII-008#1]:8080file-scheme://example.com|vbscript:LEAK_VBS_1</w:t></w:r></w:ins>
+        </w:p>
+      </w:body></w:document>`,
+    ],
+    [
+      'word/comments.xml',
+      `<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:comment w:id="20" w:author="R1"><w:p><w:r><w:t>bob@realcorp.com--&gt;</w:t></w:r></w:p></w:comment>
+      </w:comments>`,
+    ],
+  ]);
+  const jsRes = auditDocumentRevisionsBuffer(docx);
+  const pyRes = runPythonRedline(docx);
+  assert.deepEqual(jsRes, pyRes);
+  const dump = JSON.stringify(jsRes);
+  for (const sec of ['S3cr3t', 'Pass1234', 'LEAK_TOK_1', 'S3cr3tDel', 'Pass5678', 'LEAK_TOK_2', 'LEAK_TAIL_65', 'bob@realcorp.com', 'LEAK_VBS_1']) {
+    assert.ok(!dump.includes(sec), `R14 redline leaked ${sec}: ${dump}`);
+  }
+  const prepRes = prepareDocumentForLlmBuffer(docx, { policy: 'strict_zero_trust' });
+  const prepDump = JSON.stringify(prepRes);
+  for (const sec of ['bob@realcorp.com', 'LEAK_TOK_1', 'LEAK_TAIL_65', 'LEAK_VBS_1']) {
+    assert.ok(!prepDump.includes(sec), `R14 prepare leaked ${sec}: ${prepDump}`);
+  }
+
+  // Wave 48 R15 regressions (R14 P0-1, P0-2, P1-1, P1-2): empty-username/mixed-slash/UNC/split-<...> creds, multi-hyphen HTML comments, O(N) N=3000 & 4000-event fail-closed cap
+  const sha64 = 'a'.repeat(64);
+  const r15Docx = makeZip([
+    ['[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>'],
+    ['_rels/.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>'],
+    [
+      'word/document.xml',
+      `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+        <w:p><w:r><w:t>sha256-${sha64}-https://admin:SuperSecretPass!99@198.51.100.7/exfil?token=TOP_SECRET_TOKEN</w:t></w:r></w:p>
+        <w:p><w:r><w:t>redis://:ShortSecretPass99!</w:t></w:r><w:del w:id="1" w:author="Bob"><w:r><w:delText>@198.51.100.7:6379/0</w:delText></w:r></w:del></w:p>
+        <w:p><w:r><w:t>\\\\admin:UncSecretPass99!</w:t></w:r><w:del w:id="2" w:author="Bob"><w:r><w:delText>@198.51.100.7/share</w:delText></w:r></w:del></w:p>
+        <w:p><w:r><w:t>/\\admin:MixSecretPass99!/exfil</w:t></w:r><w:del w:id="3" w:author="Bob"><w:r><w:delText>@evil.com</w:delText></w:r></w:del></w:p>
+        <w:p><w:r><w:t>https://admin:</w:t></w:r><w:ins w:id="4" w:author="Bob"><w:r><w:t>&lt;MySplitSecret99!&gt;</w:t></w:r></w:ins></w:p>
+        <w:p><w:ins w:id="5" w:author="Bob"><w:r><w:t>Email bob@realcorp.com---&gt; and alice@realcorp.com--!&gt;</w:t></w:r></w:ins></w:p>
+      </w:body></w:document>`,
+    ],
+  ]);
+  const r15Js = auditDocumentRevisionsBuffer(r15Docx);
+  const r15Py = runPythonRedline(r15Docx);
+  assert.deepEqual(r15Js, r15Py);
+  const r15Dump = JSON.stringify(r15Js);
+  const r15PrepDump = JSON.stringify(prepareDocumentForLlmBuffer(r15Docx, { policy: 'strict_zero_trust' }));
+  for (const sec of ['SuperSecretPass!99', 'TOP_SECRET_TOKEN', 'ShortSecretPass99!', 'UncSecretPass99!', 'MixSecretPass99!', 'MySplitSecret99!', 'bob@realcorp.com', 'alice@realcorp.com']) {
+    assert.ok(!r15Dump.includes(sec), `R15 redline leaked ${sec}`);
+    assert.ok(!r15PrepDump.includes(sec), `R15 prepare leaked ${sec}`);
+  }
+  const mkFloodDocx = (bodyXml, extra = []) => makeZip([
+    ['[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>'],
+    ['_rels/.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>'],
+    ['word/document.xml', `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${bodyXml}</w:body></w:document>`],
+    ...extra,
+  ]);
+  const docx3000 = mkFloodDocx(`<w:p>${Array.from({ length: 3000 }, (_, i) => `<w:r><w:t>x </w:t></w:r><w:ins w:id="${i}" w:author="A"><w:r><w:t>y</w:t></w:r></w:ins>`).join('')}</w:p>`);
+  const t3000 = performance.now();
+  const res3000 = auditDocumentRevisionsBuffer(docx3000);
+  assert.ok(performance.now() - t3000 < 500, 'R15 N=3000 single-para redline flood exceeded 500ms');
+  assert.equal(res3000.summary.content_redlines_count, 3000);
+  assert.deepEqual(res3000, runPythonRedline(docx3000));
+  for (const floodDocx of [
+    mkFloodDocx(`<w:p>${Array.from({ length: 5000 }, (_, i) => `<w:r><w:t>x </w:t></w:r><w:ins w:id="${i}" w:author="A"><w:r><w:t>y</w:t></w:r></w:ins>`).join('')}</w:p>`),
+    mkFloodDocx(Array.from({ length: 5000 }, (_, i) => `<w:p><w:ins w:id="${i}" w:author="A"><w:r><w:t>y</w:t></w:r></w:ins></w:p>`).join('')),
+    mkFloodDocx(`<w:p>${Array.from({ length: 5000 }, (_, i) => `<w:r><w:rPr><w:rPrChange w:id="${i}" w:author="A"/></w:rPr><w:t>x</w:t></w:r>`).join('')}</w:p>`),
+    mkFloodDocx('<w:p><w:r><w:t>Hi</w:t></w:r></w:p>', [['word/comments.xml', `<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${Array.from({ length: 5000 }, (_, i) => `<w:comment w:id="${i}" w:author="A"><w:p><w:r><w:t>c</w:t></w:r></w:p></w:comment>`).join('')}</w:comments>`]]),
+  ]) {
+    const tCap = performance.now();
+    const resCap = auditDocumentRevisionsBuffer(floodDocx);
+    assert.ok(performance.now() - tCap < 500, 'R15 N=5000 event-cap fail-closed exceeded 500ms');
+    assert.equal(resCap.verdict, 'REVIEW_BLOCKERS_DETECTED');
+    assert.equal(resCap.status, 'blockers_detected');
+    assert.ok(resCap.findings[0].message.includes('4000-event'));
+  }
+
+  // Wave 48 R16 regressions (R15 P0-2 & P1-2): trailing-hyphen emails in redlines, 60k compact single-para bomb, & 5k comment-split 0-redline O(N log N)
+  const r16EmailDocx = mkFloodDocx(
+    ['bob@realcorp.com--urgent', 'bob@realcorp.com--!!&gt;', 'bob@realcorp.com-&gt;', 'bob@realcorp.com--']
+      .map((em, i) => `<w:p><w:ins w:id="${i + 1}" w:author="Bob"><w:r><w:t>Notify ${em} now</w:t></w:r></w:ins></w:p>`)
+      .join('')
+  );
+  const r16EmJs = auditDocumentRevisionsBuffer(r16EmailDocx);
+  assert.deepEqual(r16EmJs, runPythonRedline(r16EmailDocx));
+  assert.ok(!JSON.stringify(r16EmJs).includes('bob@realcorp.com'), 'R16 redline leaked trailing-hyphen email');
+
+  const compact60k = Array.from({ length: 60000 }, (_, i) =>
+    i % 2 === 0 ? '<w:ins><w:r><w:t>x</w:t></w:r></w:ins>' : '<w:del><w:r><w:delText>y</w:delText></w:r></w:del>'
+  ).join('');
+  const bomb60kDocx = mkFloodDocx(`<w:p>${compact60k}</w:p>`);
+  const tBomb60k = performance.now();
+  const resBomb60k = auditDocumentRevisionsBuffer(bomb60kDocx);
+  assert.ok(performance.now() - tBomb60k < 250, 'R16 P1-2 60k single-para bomb exceeded 250ms');
+  assert.equal(resBomb60k.verdict, 'REVIEW_BLOCKERS_DETECTED');
+  assert.ok(resBomb60k.findings[0].message.includes('4000-event'));
+
+  const split5k = Array.from({ length: 5000 }, (_, i) => `<w:commentRangeStart w:id="${i}"/><w:r><w:t>tok${i} </w:t></w:r><w:commentRangeEnd w:id="${i}"/>`).join('');
+  const split5kDocx = mkFloodDocx(`<w:p>${split5k}</w:p>`);
+  const tSplit5k = performance.now();
+  auditDocumentRevisionsBuffer(split5kDocx);
+  assert.ok(performance.now() - tSplit5k < 300, 'R16 P1-2 5k comment-split 0-redline exceeded 300ms');
+
+  // Wave 48 R17 regressions (R16 P1-1): unclosed commentRangeStart O(N^2) bomb & 63-unclosed + 10k-toggle bomb fail-closed in <150ms (Node === Python parity)
+  const unclosed12kDocx = mkFloodDocx(`<w:p>${Array.from({ length: 12000 }, (_, i) => `<w:commentRangeStart w:id="${i}"/><w:r><w:t>a</w:t></w:r>`).join('')}</w:p>`);
+  const tUncl = performance.now();
+  const resUncl = auditDocumentRevisionsBuffer(unclosed12kDocx);
+  assert.ok(performance.now() - tUncl < 150, 'R17 P1-1 unclosed 12k commentRangeStart bomb exceeded 150ms');
+  assert.equal(resUncl.verdict, 'REVIEW_BLOCKERS_DETECTED');
+  assert.deepEqual(resUncl, runPythonRedline(unclosed12kDocx));
+
+  const toggle10kDocx = mkFloodDocx(
+    `<w:p>${Array.from({ length: 63 }, (_, i) => `<w:commentRangeStart w:id="${i}"/>`).join('')}${Array.from({ length: 10000 }, () => '<w:commentRangeStart w:id="63"/><w:r><w:t>a</w:t></w:r><w:commentRangeEnd w:id="63"/>').join('')}</w:p>`
+  );
+  const tTog = performance.now();
+  const resTog = auditDocumentRevisionsBuffer(toggle10kDocx);
+  assert.ok(performance.now() - tTog < 200, 'R17 P1-1 63-unclosed + 10k-toggle bomb exceeded 200ms');
+  assert.equal(resTog.verdict, 'REVIEW_BLOCKERS_DETECTED');
+  assert.deepEqual(resTog, runPythonRedline(toggle10kDocx));
+});

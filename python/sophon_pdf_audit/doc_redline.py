@@ -31,6 +31,7 @@ from .core import (
 )
 from .doc_injection import (
     collect_injection_spans_for_prepare,
+    collect_orphan_cred_spans_for_prepare,
     defang_anchor,
     defang_residual_fence_and_urls_for_prepare,
     defang_untrusted_text,
@@ -166,7 +167,7 @@ _FORMATTING_CHANGE_TAGS = {
 _NON_TEXT_CHILD_TAGS = {"drawing", "pict", "object", "tbl", "oleobject"}
 
 _RE_COMPLETE_SOPHON_TOKEN = re.compile(
-    r"\[(?:REDACTED:[^\]]+|STRIPPED_INJECTION:[^\]]+|HTML_COMMENT_OPEN|HTML_COMMENT_CLOSE|HTML_TAG_DEFANGED|SOPHON_FENCE_TOKEN|DEFANGED_DELIMITER|defanged-uri:[^\]]+|heading)\]|\[img:|\[html-img|UNC://\[redacted\]"
+    r"[A-Za-z][A-Za-z0-9+.-]{0,31}://\[redacted\](?:/\.\.\.)?|\[(?:REDACTED:[^\]]+|STRIPPED_INJECTION:[^\]]+|HTML_COMMENT_OPEN|HTML_COMMENT_CLOSE|HTML_TAG_DEFANGED|SOPHON_FENCE_TOKEN|DEFANGED_DELIMITER|defanged-uri:[^\]]+|heading|html-img|redacted)\]|\[img:"
 )
 _RE_REDLINE_FENCE = re.compile(r"(?:BEGIN|END)_SOPHON_REDLINE_REPORT", re.IGNORECASE | re.ASCII)
 _RE_HTML_EXFIL_TAG = re.compile(
@@ -379,9 +380,12 @@ def _defang_redline_anchor(
     ic = inj_counter if inj_counter is not None else {"count": 0}
     pc = pii_counter if pii_counter is not None else {"count": 0}
     a, _, _ = _sanitize_redline_field(s, ic, pc, rec, 160)
-    a = re.sub(r"[`|]", "_", a)
-    a = re.sub(r"[\r\n]+", " ", a)
-    a = re.sub(r" {2,}", " ", a).strip()
+    cleaned = re.sub(r" {2,}", " ", re.sub(r"[\r\n]+", " ", re.sub(r"[`|]", "_", a))).strip()
+    if cleaned != a:
+        a2, _, _ = _sanitize_redline_field(cleaned, ic, pc, rec, 160)
+        a = re.sub(r" {2,}", " ", re.sub(r"[\r\n]+", " ", re.sub(r"[`|]", "_", a2))).strip()
+    else:
+        a = cleaned
     return a or "document"
 
 
@@ -437,12 +441,27 @@ def _truncate_by_token_budget(text: str, max_tokens: int) -> str:
     return f"{safe_prefix.rstrip()}{suffix}"
 
 
+def _safe_tail_preserve_tokens(text: str, max_cp: int) -> str:
+    if not text or len(text) <= max_cp:
+        return text
+    start = len(text) - max_cp
+    if "[" in text:
+        for m in _RE_COMPLETE_SOPHON_TOKEN.finditer(text):
+            if m.start() < start < m.end():
+                start = m.end()
+                break
+            if m.start() >= start:
+                break
+    return text[start:].lstrip()
+
+
 def _sanitize_redline_field(
     raw_text: Any,
     inj_counter: dict[str, int],
     pii_counter: dict[str, int],
     record_security_finding: Callable[[str, list[str]], None] | None,
     max_cp: int = _MAX_FIELD_CP,
+    from_tail: bool = False,
 ) -> tuple[str, bool, list[str]]:
     raw = "" if raw_text is None else str(raw_text)
     if not raw:
@@ -465,7 +484,9 @@ def _sanitize_redline_field(
         security_kinds.append("invisible_zero_width_cluster")
         bump_sev("high")
 
-    text, _inv_stripped, _trunc_over = normalize_visible_text_for_prepare(raw)
+    norm_raw, _inv_stripped, _trunc_over = normalize_visible_text_for_prepare(raw)
+    norm_text = re.sub(r" {2,}", " ", re.sub(r"[\r\n]+", " ", norm_raw)).strip() if norm_raw else ""
+    text = norm_text
 
     if text:
         inj_spans = collect_injection_spans_for_prepare(text)
@@ -529,20 +550,117 @@ def _sanitize_redline_field(
                 bump_sev("critical" if p["severity"] == "high" else "high")
 
     if text:
-        defanged = defang_residual_fence_and_urls_for_prepare(text)
-        defanged = _RE_REDLINE_FENCE.sub("[SOPHON_FENCE_TOKEN]", defanged)
-        defanged = _RE_HTML_EXFIL_TAG.sub("[HTML_TAG_DEFANGED]", defanged)
-        if defanged != text:
-            text = defanged
-            if not any(k.startswith("injection:") for k in security_kinds):
-                security_kinds.append("defanged_fence_or_uri")
-                bump_sev("high")
+        def _apply_redline_defang(inp: str) -> str:
+            d = _RE_REDLINE_FENCE.sub("[SOPHON_FENCE_TOKEN]", inp)
+            d = defang_residual_fence_and_urls_for_prepare(d)
+            d = _RE_HTML_EXFIL_TAG.sub("[HTML_TAG_DEFANGED]", d)
+            return re.sub(r" {2,}", " ", re.sub(r"[\r\n]+", " ", d)).strip()
+
+        def _converge_redline_inj() -> bool:
+            nonlocal text
+            if not text:
+                return False
+            changed = False
+            for _ in range(32):
+                post_inj = collect_injection_spans_for_prepare(text)
+                if not post_inj:
+                    break
+                post_inj.sort(key=lambda sp: (sp["start"], -(sp["end"] - sp["start"]), sp["rule_id"]))
+                merged_inj: list[dict[str, Any]] = []
+                for sp in post_inj:
+                    if merged_inj and sp["start"] < merged_inj[-1]["end"]:
+                        if sp["end"] > merged_inj[-1]["end"]:
+                            merged_inj[-1]["end"] = sp["end"]
+                    else:
+                        merged_inj.append({"start": sp["start"], "end": sp["end"], "rule_id": sp["rule_id"]})
+                out2: list[str] = []
+                cur2 = 0
+                for sp in merged_inj:
+                    if sp["start"] > cur2:
+                        out2.append(text[cur2 : sp["start"]])
+                    inj_counter["count"] += 1
+                    out2.append(f"[STRIPPED_INJECTION:{sp['rule_id']}#{inj_counter['count']}]")
+                    security_kinds.append(f"injection:{sp['rule_id']}")
+                    bump_sev("critical")
+                    cur2 = sp["end"]
+                if cur2 < len(text):
+                    out2.append(text[cur2:])
+                next_text = "".join(out2)
+                if next_text == text:
+                    break
+                text = next_text
+                changed = True
+            rem_inj = collect_injection_spans_for_prepare(text)
+            if rem_inj:
+                rem_inj.sort(key=lambda sp: (0 if sp["severity"] == "high" else 1, sp["start"], sp["rule_id"]))
+                inj_counter["count"] += 1
+                text = f"[STRIPPED_INJECTION:{rem_inj[0]['rule_id']}#{inj_counter['count']}]"
+                security_kinds.append(f"injection:{rem_inj[0]['rule_id']}")
+                bump_sev("critical")
+                changed = True
+            return changed
+
+        def _apply_redline_pii() -> bool:
+            nonlocal text
+            if not text:
+                return False
+            post_text, post_spans = mask_visible_text_pii_for_prepare(text, pii_counter)
+            if not post_spans:
+                return False
+            text = post_text
+            for p in post_spans:
+                security_kinds.append(f"pii:{p['rule_id']}")
+                bump_sev("critical" if p["severity"] == "high" else "high")
+            return True
+
+        inj_dirty = text != norm_text
+        pii_dirty = False
+        for _ in range(16):
+            j_changed = False
+            defanged = _apply_redline_defang(text)
+            if defanged != text:
+                text = defanged
+                if not any(k.startswith("injection:") for k in security_kinds):
+                    security_kinds.append("defanged_fence_or_uri")
+                    bump_sev("high")
+                pii_dirty = True
+                inj_dirty = True
+                j_changed = True
+            if pii_dirty:
+                pii_dirty = False
+                if _apply_redline_pii():
+                    inj_dirty = True
+                    j_changed = True
+            if inj_dirty:
+                inj_dirty = False
+                if _converge_redline_inj():
+                    pii_dirty = True
+                    j_changed = True
+            if not j_changed and not inj_dirty and not pii_dirty:
+                break
+        if text and (inj_dirty or pii_dirty):
+            if _apply_redline_pii():
+                text = _apply_redline_defang(text)
+            if _converge_redline_inj():
+                text = _apply_redline_defang(text)
+            rem_pii = collect_pii_spans_for_prepare(text)
+            if rem_pii:
+                pii_counter["count"] += 1
+                text = f"[REDACTED:{rem_pii[0]['rule_id']}#{pii_counter['count']}]"
+                security_kinds.append(f"pii:{rem_pii[0]['rule_id']}")
+                bump_sev("critical" if rem_pii[0]["severity"] == "high" else "high")
+            rem_inj = collect_injection_spans_for_prepare(text)
+            if rem_inj:
+                inj_counter["count"] += 1
+                text = f"[STRIPPED_INJECTION:{rem_inj[0]['rule_id']}#{inj_counter['count']}]"
+                security_kinds.append(f"injection:{rem_inj[0]['rule_id']}")
+                bump_sev("critical")
 
     if text:
         text = re.sub(r" {2,}", " ", re.sub(r"[\r\n]+", " ", text)).strip()
 
     if max_cp > 0:
-        text = _safe_truncate_preserve_tokens(text, max_cp)
+        text = _safe_tail_preserve_tokens(text, max_cp) if from_tail else _safe_truncate_preserve_tokens(text, max_cp)
 
     dedup_kinds = sorted(set(security_kinds))
     if dedup_kinds and record_security_finding is not None:
@@ -1211,6 +1329,200 @@ def _parse_rels_map(rels_xml: str | None, state: dict[str, Any] | None = None) -
     return out
 
 
+_REDLINE_ZERO_WIDTH_ALL = frozenset({
+    0x00AD, 0x034F, 0x180E, 0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0x2060, 0x2061, 0x2062, 0x2063, 0x2064, 0xFEFF,
+})
+_REDLINE_BIDI_CONTROLS = frozenset({
+    0x061C, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069,
+})
+_MAX_RAW_COMMENT_QUOTE_CP = 4096
+_MAX_STORED_COMMENT_INV_CP = 16
+
+
+def _is_redline_stealth_cp(cp: int) -> bool:
+    return (
+        (0xE0000 <= cp <= 0xE007F)
+        or (0xFE00 <= cp <= 0xFE0F)
+        or (0xE0100 <= cp <= 0xE01EF)
+        or cp in _REDLINE_ZERO_WIDTH_ALL
+        or cp in _REDLINE_BIDI_CONTROLS
+        or (0x80 <= cp <= 0x9F)
+        or (cp < 0x20 and cp not in (0x09, 0x0A, 0x0D))
+        or cp == 0x7F
+    )
+
+
+def _is_redline_ws_cp(cp: int) -> bool:
+    return (
+        cp in (0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20, 0x00A0, 0x1680, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000)
+        or (0x2000 <= cp <= 0x200A)
+    )
+
+
+def _strip_stealth_with_offsets(raw: str) -> tuple[str, list[int]]:
+    chars: list[str] = []
+    raw_idx: list[int] = []
+    for idx, ch in enumerate(raw):
+        if not _is_redline_stealth_cp(ord(ch)):
+            chars.append(ch)
+            raw_idx.append(idx)
+    return "".join(chars), raw_idx
+
+
+def _mask_cross_segment_secrets(norm_segs: list[dict[str, Any]], anchor_base: str, state: dict[str, Any]) -> bool:
+    if len(norm_segs) < 2:
+        return False
+    stripped: list[tuple[str, list[int]] | None] = [
+        None if (s.get("non_text") or not s.get("text")) else _strip_stealth_with_offsets(s["text"])
+        for s in norm_segs
+    ]
+    views: list[list[int]] = []
+    seen_sig: set[tuple[int, ...]] = set()
+
+    def add_view(indices: list[int]) -> None:
+        if len(indices) < 2:
+            return
+        sig = tuple(indices)
+        if sig in seen_sig:
+            return
+        seen_sig.add(sig)
+        views.append(indices)
+
+    add_view([
+        i
+        for i, s in enumerate(norm_segs)
+        if not s.get("non_text")
+        and stripped[i]
+        and stripped[i][0]
+        and (s["in_accept"] if "in_accept" in s else (s["type"] == "plain" or (not s.get("nested") and s["type"] in ("ins", "moveTo"))))
+    ])
+    add_view([
+        i
+        for i, s in enumerate(norm_segs)
+        if not s.get("non_text")
+        and stripped[i]
+        and stripped[i][0]
+        and (s["in_reject"] if "in_reject" in s else (s["type"] == "plain" or (not s.get("nested") and s["type"] in ("del", "moveFrom"))))
+    ])
+    add_view([i for i, s in enumerate(norm_segs) if not s.get("non_text") and stripped[i] and stripped[i][0] and s["type"] == "plain"])
+    add_view([i for i, s in enumerate(norm_segs) if not s.get("non_text") and stripped[i] and stripped[i][0]])
+
+    seg_masks: dict[int, list[tuple[int, int]]] = {}
+    hit_kinds: set[str] = set()
+    max_sev: str | None = None
+    sev_rank = {"low": 1, "medium": 2, "high": 3, "critical": 4}
+
+    def bump_sev(sev: str) -> None:
+        nonlocal max_sev
+        if max_sev is None or sev_rank.get(sev, 0) > sev_rank.get(max_sev, 0):
+            max_sev = sev
+
+    for idxs in views:
+        pieces: list[str] = []
+        bounds: list[tuple[int, int, int]] = []
+        off = 0
+        for seg_idx in idxs:
+            st_pair = stripped[seg_idx]
+            assert st_pair is not None
+            c = st_pair[0]
+            pieces.append(c)
+            bounds.append((seg_idx, off, off + len(c)))
+            off += len(c)
+        view_text = "".join(pieces)
+        if not view_text:
+            continue
+        pii_spans = collect_pii_spans_for_prepare(view_text)
+        orphan_spans = collect_orphan_cred_spans_for_prepare(view_text)
+        inj_spans = collect_injection_spans_for_prepare(view_text)
+        if not pii_spans and not orphan_spans and not inj_spans:
+            continue
+        all_spans: list[tuple[int, int, str, str]] = []
+        for sp in pii_spans:
+            all_spans.append((sp["start"], sp["end"], f"pii:{sp['rule_id']}", "critical" if sp["severity"] == "high" else "high"))
+        for sp in orphan_spans:
+            all_spans.append((sp["start"], sp["end"], f"pii:{sp['rule_id']}", "critical"))
+        for sp in inj_spans:
+            all_spans.append((sp["start"], sp["end"], f"injection:{sp['rule_id']}", "critical"))
+        for sp_start, sp_end, sp_kind, sp_sev in all_spans:
+            lo = 0
+            hi = len(bounds)
+            while lo < hi:
+                mid = (lo + hi) >> 1
+                if bounds[mid][2] <= sp_start:
+                    lo = mid + 1
+                else:
+                    hi = mid
+            touched: list[tuple[int, int, int]] = []
+            for bi in range(lo, len(bounds)):
+                b = bounds[bi]
+                if b[1] >= sp_end:
+                    break
+                touched.append(b)
+            if len(touched) < 2:
+                continue
+            hit_kinds.add(sp_kind)
+            bump_sev(sp_sev)
+            for seg_idx, b_start, b_end in touched:
+                ls = max(sp_start, b_start) - b_start
+                le = min(sp_end, b_end) - b_start
+                if le <= ls:
+                    continue
+                st_pair = stripped[seg_idx]
+                assert st_pair is not None
+                raw_idx = st_pair[1]
+                rs = raw_idx[ls]
+                re_end = raw_idx[le - 1] + 1
+                seg_masks.setdefault(seg_idx, []).append((rs, re_end))
+
+    if not seg_masks:
+        return False
+    for seg_idx, raw_ranges in seg_masks.items():
+        raw_ranges.sort()
+        merged: list[list[int]] = []
+        for a, b in raw_ranges:
+            if merged and a <= merged[-1][1]:
+                if b > merged[-1][1]:
+                    merged[-1][1] = b
+            else:
+                merged.append([a, b])
+        raw = norm_segs[seg_idx]["text"]
+        out_parts: list[str] = []
+        cur = 0
+        for a, b in merged:
+            sl = raw[a:b]
+            uni_counts, _ = _scan_unicode(sl)
+            if uni_counts.get("unicode_tag", 0) > 0 or uni_counts.get("bidi_control", 0) > 0:
+                hit_kinds.add("invisible_unicode_stealth")
+                bump_sev("critical")
+            elif uni_counts.get("zero_width", 0) >= 3:
+                hit_kinds.add("invisible_zero_width_cluster")
+                bump_sev("high")
+            if a > cur:
+                out_parts.append(raw[cur:a])
+            state["seam_mask_seq"] += 1
+            out_parts.append(f"[REDACTED:SOPHON-REDLINE-006#{state['seam_mask_seq']}]")
+            cur = b
+        if cur < len(raw):
+            out_parts.append(raw[cur:])
+        norm_segs[seg_idx]["text"] = "".join(out_parts)
+    state["seam_security_hits"].append(
+        {"anchor": anchor_base, "severity": max_sev or "critical", "kinds": sorted(hit_kinds)}
+    )
+    return True
+
+
+def _finalize_comment_quotes(state: dict[str, Any]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for cid, st in state["comment_quote_state"].items():
+        q = "".join(st["parts"])
+        if st["hit_cap"] and q and not q.endswith(" "):
+            last_sp = q.rfind(" ")
+            trimmed = q[:last_sp] if last_sp >= 0 else ""
+            q = trimmed or st["inv_prefix"]
+        out[cid] = q
+    return out
+
+
 def _collapse_ws_preserve_ends(raw: str) -> str:
     if not raw:
         return ""
@@ -1224,30 +1536,90 @@ def _parse_docx_part(part_path: str, raw_xml: str, state: dict[str, Any]) -> Non
 
     para_stack: list[dict[str, Any]] = []
     change_stack: list[dict[str, Any]] = []
-    active_comment_ids: list[str] = []
+    active_comment_set: dict[str, None] = {}
+    active_comment_snap: tuple[list[str], str] | None = None
+    comment_snap_ver = 0
+    total_segment_comment_refs = 0
+
+    def get_active_comment_snap() -> tuple[list[str], str] | None:
+        nonlocal active_comment_snap, comment_snap_ver
+        if not active_comment_set:
+            return None
+        if active_comment_snap is None:
+            comment_snap_ver += 1
+            active_comment_snap = (list(active_comment_set.keys()), str(comment_snap_ver))
+        return active_comment_snap
+
     in_text = False
     in_del_text = False
     in_del_instr_text = False
     in_instr_text = False
     p_counter = 0
 
-    def append_comment_quote(chunk: str) -> None:
-        if not chunk or not active_comment_ids:
+    def append_comment_quote(chunk: str, cids: list[str] | None = None) -> None:
+        if cids is None:
+            snap = get_active_comment_snap()
+            ids = snap[0] if snap is not None else None
+        else:
+            ids = cids
+        if not chunk or not ids:
             return
-        for cid in active_comment_ids:
-            existing = state["comment_quotes"].get(cid, "")
-            if len(existing) < _MAX_ANCHOR_QUOTE_CP * 2:
-                take = _MAX_ANCHOR_QUOTE_CP * 2 - len(existing)
-                state["comment_quotes"][cid] = existing + chunk[:take]
+        q_state = state["comment_quote_state"]
+        for cid in ids:
+            st = q_state.get(cid)
+            if st is None:
+                st = {"parts": [], "visible_cps": 0, "inv_cps": 0, "inv_prefix": "", "last_was_ws": True, "hit_cap": False}
+                q_state[cid] = st
+            if st["hit_cap"]:
+                continue
+            for ch in chunk:
+                cp = ord(ch)
+                if _is_redline_stealth_cp(cp):
+                    if st["inv_cps"] < _MAX_STORED_COMMENT_INV_CP:
+                        st["parts"].append(ch)
+                        st["inv_prefix"] += ch
+                        st["inv_cps"] += 1
+                    continue
+                if _is_redline_ws_cp(cp):
+                    if not st["last_was_ws"] and st["visible_cps"] > 0:
+                        if st["visible_cps"] >= _MAX_RAW_COMMENT_QUOTE_CP:
+                            st["hit_cap"] = True
+                            break
+                        st["parts"].append(" ")
+                        st["visible_cps"] += 1
+                        st["last_was_ws"] = True
+                    continue
+                if st["visible_cps"] >= _MAX_RAW_COMMENT_QUOTE_CP:
+                    st["hit_cap"] = True
+                    break
+                st["parts"].append(ch)
+                st["visible_cps"] += 1
+                st["last_was_ws"] = False
 
     def has_ancestor_kind(kinds: tuple[str, ...]) -> bool:
         return any(c["kind"] in kinds for c in change_stack)
 
-    def emit_change_text_to_para(chg: dict[str, Any], chunk_text: str) -> None:
-        if not chunk_text:
+    def emit_change_text_to_para(
+        chg: dict[str, Any], chunk_text: str, snap: tuple[list[str], str] | None = None, use_default_snap: bool = True
+    ) -> None:
+        nonlocal total_segment_comment_refs
+        if not chunk_text or state.get("event_cap_exceeded"):
             return
+        c_snap = get_active_comment_snap() if use_default_snap else snap
         if para_stack:
-            para_stack[-1]["segments"].append(
+            p = para_stack[-1]
+            prev = p["segments"][-1] if p["segments"] else None
+            if prev is None or prev["type"] != chg["kind"]:
+                p["non_coalesced_changes"] += 1
+                if len(state["raw_redlines"]) + (p["non_coalesced_changes"] // 2) > 4000:
+                    state["event_cap_exceeded"] = True
+                    return
+            if c_snap is not None:
+                total_segment_comment_refs += len(c_snap[0])
+                if total_segment_comment_refs > 200000:
+                    state["event_cap_exceeded"] = True
+                    return
+            p["segments"].append(
                 {
                     "type": chg["kind"],
                     "id": chg["id"],
@@ -1255,13 +1627,19 @@ def _parse_docx_part(part_path: str, raw_xml: str, state: dict[str, Any]) -> Non
                     "date": chg["date"],
                     "text": chunk_text,
                     "nested": chg["nested"],
+                    "in_accept": chg.get("in_accept", True),
+                    "in_reject": chg.get("in_reject", True),
+                    "comment_ids": c_snap[0] if c_snap is not None else None,
+                    "comment_key": c_snap[1] if c_snap is not None else "",
                 }
             )
 
     def append_text(chunk: str, is_del_tag: bool) -> None:
-        if not chunk:
+        nonlocal total_segment_comment_refs
+        if not chunk or state.get("event_cap_exceeded"):
             return
-        append_comment_quote(chunk)
+        if not para_stack:
+            append_comment_quote(chunk, None)
         if change_stack:
             change_stack[-1]["text_parts"].append(chunk)
             if para_stack:
@@ -1275,26 +1653,48 @@ def _parse_docx_part(part_path: str, raw_xml: str, state: dict[str, Any]) -> Non
             return
         if para_stack:
             p = para_stack[-1]
-            p["segments"].append({"type": "plain", "text": chunk})
+            c_snap = get_active_comment_snap()
+            if c_snap is not None:
+                total_segment_comment_refs += len(c_snap[0])
+                if total_segment_comment_refs > 200000:
+                    state["event_cap_exceeded"] = True
+                    return
+            p["segments"].append(
+                {
+                    "type": "plain",
+                    "text": chunk,
+                    "in_accept": True,
+                    "in_reject": True,
+                    "comment_ids": c_snap[0] if c_snap is not None else None,
+                    "comment_key": c_snap[1] if c_snap is not None else "",
+                }
+            )
             p["accept_parts"].append(chunk)
             p["reject_parts"].append(chunk)
 
-    def finalize_paragraph(p: dict[str, Any]) -> None:
+    def finalize_paragraph(p: dict[str, Any]) -> tuple[str, str] | None:
+        if state.get("event_cap_exceeded"):
+            return None
+        if p.get("leading_comment_ids"):
+            append_comment_quote(" ", p["leading_comment_ids"])
         segs = p["segments"]
-        if not any(s["type"] != "plain" for s in segs):
-            return
+        has_changes = any(s["type"] != "plain" for s in segs)
         anchor_base = f"{part_path}#para:{p['index']}"
 
         norm_segs: list[dict[str, Any]] = []
         for s in segs:
             prev = norm_segs[-1] if norm_segs else None
-            if s["type"] == "plain" and prev is not None and prev["type"] == "plain":
+            same_comment = prev is not None and (prev.get("comment_key") or "") == (s.get("comment_key") or "")
+            if s["type"] == "plain" and prev is not None and prev["type"] == "plain" and same_comment:
                 prev["text"] += s["text"]
             elif (
                 s["type"] in ("ins", "del", "moveTo", "moveFrom")
                 and prev is not None
                 and prev["type"] == s["type"]
+                and same_comment
                 and bool(prev.get("nested")) == bool(s.get("nested"))
+                and bool(prev.get("in_accept", True)) == bool(s.get("in_accept", True))
+                and bool(prev.get("in_reject", True)) == bool(s.get("in_reject", True))
                 and not s.get("non_text")
                 and not prev.get("non_text")
             ):
@@ -1306,37 +1706,154 @@ def _parse_docx_part(part_path: str, raw_xml: str, state: dict[str, Any]) -> Non
             else:
                 norm_segs.append(dict(s))
 
+        if has_changes:
+            est_events = 0
+            ei = 0
+            n_ns = len(norm_segs)
+            while ei < n_ns:
+                ec = norm_segs[ei]
+                if ec["type"] == "plain":
+                    ei += 1
+                    continue
+                eni = ei + 1
+                while eni < n_ns and norm_segs[eni]["type"] == "plain" and norm_segs[eni]["text"].strip() == "":
+                    eni += 1
+                en = norm_segs[eni] if eni < n_ns else None
+                if (
+                    en is not None
+                    and not ec.get("nested")
+                    and not en.get("nested")
+                    and not ec.get("non_text")
+                    and not en.get("non_text")
+                    and ((ec["type"] == "del" and en["type"] == "ins") or (ec["type"] == "ins" and en["type"] == "del"))
+                ):
+                    if ec.get("text", "").strip() or en.get("text", "").strip():
+                        est_events += 1
+                    ei = eni + 1
+                else:
+                    if len(ec.get("text", "")) > 0 or ec.get("non_text"):
+                        est_events += 1
+                    ei += 1
+                if len(state["raw_redlines"]) + est_events > 4000:
+                    state["event_cap_exceeded"] = True
+                    return None
+
+        has_comment_split = len(norm_segs) >= 2 and any(s.get("comment_ids") for s in norm_segs)
+        had_cross_mask = _mask_cross_segment_secrets(norm_segs, anchor_base, state) if (has_changes or has_comment_split) else False
+
+        for seg in norm_segs:
+            if seg.get("comment_ids") and seg.get("text"):
+                append_comment_quote(seg["text"], seg["comment_ids"])
+        if not has_changes:
+            return None
+
+        _MAX_RAW_CONTEXT_CP = 2048
+
+        def _build_ctx_index(include_ins: bool) -> tuple[str, list[int], list[bool], list[int], list[int]]:
+            parts: list[str] = []
+            seg_start = [0] * (len(norm_segs) + 1)
+            cur_len = 0
+            last_space = False
+            prev_included = False
+            for k, s in enumerate(norm_segs):
+                seg_start[k] = cur_len
+                if (s["type"] == "plain" or (include_ins and s["type"] == "ins" and not s.get("nested"))) and s.get("text"):
+                    t = _collapse_ws_preserve_ends(s["text"])
+                    if t:
+                        if prev_included and last_space and t[0] == " ":
+                            t = t[1:]
+                        if t:
+                            parts.append(t)
+                            cur_len += len(t)
+                            last_space = t[-1] == " "
+                        prev_included = True
+                else:
+                    prev_included = False
+            seg_start[len(norm_segs)] = cur_len
+            joined = "".join(parts)
+            n_j = len(joined)
+            is_ws = [ch.isspace() for ch in joined]
+            prev_ws = [-1] * (n_j + 1)
+            next_ws = [-1] * (n_j + 1)
+            last_w = -1
+            for k in range(n_j):
+                prev_ws[k] = last_w
+                if is_ws[k]:
+                    last_w = k
+            prev_ws[n_j] = last_w
+            nxt_w = -1
+            for k in range(n_j - 1, -1, -1):
+                if is_ws[k]:
+                    nxt_w = k
+                next_ws[k] = nxt_w
+            return (joined, seg_start, is_ws, prev_ws, next_ws)
+
+        plain_ctx_idx = _build_ctx_index(False)
+        nested_ctx_idx: list[Any] = [None]
+
+        def _get_ctx_idx(for_nested: bool) -> tuple[str, list[int], list[bool], list[int], list[int]]:
+            if not for_nested:
+                return plain_ctx_idx
+            if nested_ctx_idx[0] is None:
+                nested_ctx_idx[0] = _build_ctx_index(True)
+            return nested_ctx_idx[0]
+
         def prefix_at(idx: int, for_nested: bool) -> str:
-            acc = ""
-            j = idx - 1
-            while j >= 0 and len(acc) < _MAX_CONTEXT_CP * 2:
-                s = norm_segs[j]
-                if (s["type"] == "plain" or (for_nested and s["type"] == "ins" and not s.get("nested"))) and s.get("text"):
-                    acc = _collapse_ws_preserve_ends(s["text"]) + acc
-                j -= 1
-            acc = _collapse_ws_preserve_ends(acc)
-            return acc[-_MAX_CONTEXT_CP:] if len(acc) > _MAX_CONTEXT_CP else acc
+            joined, seg_start, is_ws, prev_ws, next_ws = _get_ctx_idx(for_nested)
+            hi = seg_start[idx]
+            if hi <= 0:
+                return ""
+            lo = max(0, hi - _MAX_RAW_CONTEXT_CP)
+            hit_cap = lo > 0
+            if hi - lo <= _MAX_CONTEXT_CP:
+                return joined[lo:hi]
+            target = hi - _MAX_CONTEXT_CP
+            ws = prev_ws[target]
+            if ws >= lo:
+                return joined[ws + 1 : hi]
+            if not hit_cap:
+                return joined[:hi]
+            w1 = next_ws[lo]
+            if w1 == -1 or w1 >= hi:
+                return ""
+            drop = w1
+            while drop < hi and is_ws[drop]:
+                drop += 1
+            return joined[drop:hi]
 
         def suffix_at(idx: int, for_nested: bool) -> str:
-            acc = ""
-            j = idx + 1
-            while j < len(norm_segs) and len(acc) < _MAX_CONTEXT_CP * 2:
-                s = norm_segs[j]
-                if (s["type"] == "plain" or (for_nested and s["type"] == "ins" and not s.get("nested"))) and s.get("text"):
-                    acc += _collapse_ws_preserve_ends(s["text"])
-                j += 1
-            acc = _collapse_ws_preserve_ends(acc)
-            return acc[:_MAX_CONTEXT_CP]
+            joined, seg_start, _is_ws, prev_ws, next_ws = _get_ctx_idx(for_nested)
+            lo = seg_start[idx + 1]
+            n_j = len(joined)
+            if lo >= n_j:
+                return ""
+            hi = min(n_j, lo + _MAX_RAW_CONTEXT_CP)
+            hit_cap = hi < n_j
+            if hi - lo <= _MAX_CONTEXT_CP:
+                return joined[lo:hi]
+            target = lo + _MAX_CONTEXT_CP
+            ws = next_ws[target]
+            if ws != -1 and ws < hi:
+                return joined[lo:ws]
+            if not hit_cap:
+                return joined[lo:hi]
+            w_last = prev_ws[hi]
+            if w_last < lo:
+                return ""
+            return joined[lo : w_last + 1]
 
         idx = 0
         while idx < len(norm_segs):
+            if len(state["raw_redlines"]) > 4000:
+                state["event_cap_exceeded"] = True
+                break
             cur = norm_segs[idx]
             if cur["type"] == "plain":
                 idx += 1
                 continue
 
             next_idx = idx + 1
-            if next_idx < len(norm_segs) and norm_segs[next_idx]["type"] == "plain" and norm_segs[next_idx]["text"].strip() == "":
+            while next_idx < len(norm_segs) and norm_segs[next_idx]["type"] == "plain" and norm_segs[next_idx]["text"].strip() == "":
                 next_idx += 1
             nxt = norm_segs[next_idx] if next_idx < len(norm_segs) else None
             can_pair = (
@@ -1414,32 +1931,84 @@ def _parse_docx_part(part_path: str, raw_xml: str, state: dict[str, Any]) -> Non
 
         acc_text = "".join(p["accept_parts"]).strip()
         rej_text = "".join(p["reject_parts"]).strip()
+        if had_cross_mask:
+            masked_acc = "".join(
+                s["text"]
+                for s in norm_segs
+                if not s.get("non_text")
+                and s.get("text")
+                and (
+                    s["in_accept"]
+                    if "in_accept" in s
+                    else (s["type"] == "plain" or (not s.get("nested") and s["type"] in ("ins", "moveTo")))
+                )
+            )
+            masked_rej = "".join(
+                s["text"]
+                for s in norm_segs
+                if not s.get("non_text")
+                and s.get("text")
+                and (
+                    s["in_reject"]
+                    if "in_reject" in s
+                    else (s["type"] == "plain" or (not s.get("nested") and s["type"] in ("del", "moveFrom")))
+                )
+            )
+            extra_acc = (" " + " ".join(p["textbox_accept_parts"])) if p.get("textbox_accept_parts") else ""
+            extra_rej = (" " + " ".join(p["textbox_reject_parts"])) if p.get("textbox_reject_parts") else ""
+            acc_text = (masked_acc + extra_acc).strip()
+            rej_text = (masked_rej + extra_rej).strip()
         if (acc_text or rej_text) and acc_text != rej_text and len(state["raw_previews"]) < _MAX_PREVIEW_PARAS:
             state["raw_previews"].append(
                 {"anchor": anchor_base, "accept_all": acc_text, "reject_all": rej_text}
             )
+        return (acc_text, rej_text)
 
     def on_open(local: str, attrs: dict[str, str], self_closing: bool) -> None:
-        nonlocal p_counter, in_text, in_del_text, in_del_instr_text, in_instr_text
+        nonlocal p_counter, in_text, in_del_text, in_del_instr_text, in_instr_text, active_comment_snap
+        if state.get("event_cap_exceeded"):
+            return
         tag = local.lower()
         if tag == "p":
-            if active_comment_ids:
-                for cid in active_comment_ids:
-                    existing = state["comment_quotes"].get(cid, "")
-                    if existing and not existing[-1].isspace() and len(existing) < _MAX_ANCHOR_QUOTE_CP * 2:
-                        state["comment_quotes"][cid] = existing + " "
-            para_stack.append({"index": p_counter, "segments": [], "accept_parts": [], "reject_parts": []})
+            lead_snap = get_active_comment_snap()
+            para_stack.append({
+                "index": p_counter,
+                "segments": [],
+                "non_coalesced_changes": 0,
+                "accept_parts": [],
+                "reject_parts": [],
+                "textbox_accept_parts": [],
+                "textbox_reject_parts": [],
+                "leading_comment_ids": lead_snap[0] if lead_snap is not None else [],
+            })
             p_counter += 1
             return
         if tag == "commentrangestart":
+            if change_stack:
+                parent = change_stack[-1]
+                flushed = "".join(parent["text_parts"])
+                parent["text_parts"] = []
+                if flushed:
+                    emit_change_text_to_para(parent, flushed, get_active_comment_snap(), False)
             cid = _get_attr(attrs, "w:id", "id")
-            if cid and cid not in active_comment_ids:
-                active_comment_ids.append(cid)
+            if cid and cid not in active_comment_set:
+                active_comment_set[cid] = None
+                active_comment_snap = None
+                if len(active_comment_set) > 64:
+                    state["event_cap_exceeded"] = True
+                    return
             return
         if tag == "commentrangeend":
+            if change_stack:
+                parent = change_stack[-1]
+                flushed = "".join(parent["text_parts"])
+                parent["text_parts"] = []
+                if flushed:
+                    emit_change_text_to_para(parent, flushed, get_active_comment_snap(), False)
             cid = _get_attr(attrs, "w:id", "id")
-            if cid in active_comment_ids:
-                active_comment_ids.remove(cid)
+            if cid and cid in active_comment_set:
+                del active_comment_set[cid]
+                active_comment_snap = None
             return
         if tag in ("ins", "del", "movefrom", "moveto"):
             norm_kind = "moveFrom" if tag == "movefrom" else "moveTo" if tag == "moveto" else tag
@@ -1462,6 +2031,8 @@ def _parse_docx_part(part_path: str, raw_xml: str, state: dict[str, Any]) -> Non
                         "nested": len(change_stack) > 0,
                     }
                 )
+                if len(state["raw_redlines"]) > 4000:
+                    state["event_cap_exceeded"] = True
                 return
             if change_stack:
                 parent = change_stack[-1]
@@ -1469,6 +2040,8 @@ def _parse_docx_part(part_path: str, raw_xml: str, state: dict[str, Any]) -> Non
                 parent["text_parts"] = []
                 if flushed:
                     emit_change_text_to_para(parent, flushed)
+            next_in_accept = not has_ancestor_kind(("del", "moveFrom")) and norm_kind not in ("del", "moveFrom")
+            next_in_reject = not has_ancestor_kind(("ins", "moveTo")) and norm_kind not in ("ins", "moveTo")
             change_stack.append(
                 {
                     "kind": norm_kind,
@@ -1477,6 +2050,8 @@ def _parse_docx_part(part_path: str, raw_xml: str, state: dict[str, Any]) -> Non
                     "date": _get_attr(attrs, "w:date", "date"),
                     "text_parts": [],
                     "nested": len(change_stack) > 0,
+                    "in_accept": next_in_accept,
+                    "in_reject": next_in_reject,
                     "has_non_text_child": False,
                 }
             )
@@ -1501,6 +2076,8 @@ def _parse_docx_part(part_path: str, raw_xml: str, state: dict[str, Any]) -> Non
                     "nested": len(change_stack) > 0,
                 }
             )
+            if len(state["raw_redlines"]) > 4000:
+                state["event_cap_exceeded"] = True
             return
         if tag == "fldsimple" and change_stack:
             instr = _get_attr(attrs, "w:instr", "instr")
@@ -1520,6 +2097,8 @@ def _parse_docx_part(part_path: str, raw_xml: str, state: dict[str, Any]) -> Non
                     "date": _get_attr(attrs, "w:date", "date"),
                 }
             )
+            if len(state["raw_formatting_changes"]) > 4000:
+                state["event_cap_exceeded"] = True
             return
         if change_stack and tag in _NON_TEXT_CHILD_TAGS:
             change_stack[-1]["has_non_text_child"] = True
@@ -1538,6 +2117,8 @@ def _parse_docx_part(part_path: str, raw_xml: str, state: dict[str, Any]) -> Non
 
     def on_close(local: str) -> None:
         nonlocal in_text, in_del_text, in_del_instr_text, in_instr_text
+        if state.get("event_cap_exceeded"):
+            return
         tag = local.lower()
         if tag == "t":
             in_text = False
@@ -1555,7 +2136,12 @@ def _parse_docx_part(part_path: str, raw_xml: str, state: dict[str, Any]) -> Non
                     if joined:
                         emit_change_text_to_para(popped, joined)
                     elif popped["has_non_text_child"]:
-                        para_stack[-1]["segments"].append(
+                        cur_p = para_stack[-1]
+                        cur_p["non_coalesced_changes"] += 1
+                        if len(state["raw_redlines"]) + (cur_p["non_coalesced_changes"] // 2) > 4000:
+                            state["event_cap_exceeded"] = True
+                            return
+                        cur_p["segments"].append(
                             {
                                 "type": popped["kind"],
                                 "id": popped["id"],
@@ -1590,20 +2176,26 @@ def _parse_docx_part(part_path: str, raw_xml: str, state: dict[str, Any]) -> Non
                             "nested": bool(popped["nested"]),
                         }
                     )
+                    if len(state["raw_redlines"]) > 4000:
+                        state["event_cap_exceeded"] = True
         elif tag == "p":
             if para_stack:
                 popped_p = para_stack.pop()
+                masked_preview = finalize_paragraph(popped_p)
                 if para_stack:
                     parent_p = para_stack[-1]
-                    inner_acc = "".join(popped_p["accept_parts"]).strip()
-                    inner_rej = "".join(popped_p["reject_parts"]).strip()
+                    inner_acc = (masked_preview[0] if masked_preview is not None else "".join(popped_p["accept_parts"])).strip()
+                    inner_rej = (masked_preview[1] if masked_preview is not None else "".join(popped_p["reject_parts"])).strip()
                     if inner_acc:
                         parent_p["accept_parts"].append(f" {inner_acc}" if parent_p["accept_parts"] else inner_acc)
+                        parent_p["textbox_accept_parts"].append(inner_acc)
                     if inner_rej:
                         parent_p["reject_parts"].append(f" {inner_rej}" if parent_p["reject_parts"] else inner_rej)
-                finalize_paragraph(popped_p)
+                        parent_p["textbox_reject_parts"].append(inner_rej)
 
     def on_text(chunk: str) -> None:
+        if state.get("event_cap_exceeded"):
+            return
         if in_del_instr_text:
             append_text(decode_xml_entities(chunk), True)
             return
@@ -1615,7 +2207,7 @@ def _parse_docx_part(part_path: str, raw_xml: str, state: dict[str, Any]) -> Non
             append_text(decode_xml_entities(chunk), in_del_text)
 
     scan_xml_linear(clean, on_open=on_open, on_close=on_close, on_text=on_text)
-    while para_stack:
+    while para_stack and not state.get("event_cap_exceeded"):
         finalize_paragraph(para_stack.pop())
 
 
@@ -1652,6 +2244,8 @@ def _parse_docx_comments(
 
     def on_open_c(local: str, attrs: dict[str, str], self_closing: bool) -> None:
         nonlocal cur, in_text
+        if state.get("event_cap_exceeded"):
+            return
         tag = local.lower()
         if tag == "comment" and not self_closing:
             cur = {
@@ -1678,18 +2272,26 @@ def _parse_docx_comments(
 
     def on_close_c(local: str) -> None:
         nonlocal cur, in_text
+        if state.get("event_cap_exceeded"):
+            return
         tag = local.lower()
         if tag in ("t", "deltext"):
             in_text = False
         elif tag == "comment" and cur is not None:
             raw_comments.append(cur)
             cur = None
+            if len(raw_comments) > 4000:
+                state["event_cap_exceeded"] = True
 
     def on_text_c(chunk: str) -> None:
+        if state.get("event_cap_exceeded"):
+            return
         if cur is not None and in_text:
             cur["text_parts"].append(decode_xml_entities(chunk))
 
     scan_xml_linear(clean, on_open=on_open_c, on_close=on_close_c, on_text=on_text_c)
+    if state.get("event_cap_exceeded"):
+        return []
 
     para_id_to_idx: dict[str, int] = {}
     for idx, c in enumerate(raw_comments):
@@ -2854,7 +3456,9 @@ def audit_document_revisions_bytes(
         "raw_formatting_changes": [],
         "raw_comments": [],
         "raw_previews": [],
-        "comment_quotes": {},
+        "comment_quote_state": {},
+        "seam_security_hits": [],
+        "seam_mask_seq": 0,
         "pdf_eof_marker_count": 0,
         "pdf_incremental_revisions": 0,
         "pdf_uninspected_streams": 0,
@@ -2902,10 +3506,11 @@ def audit_document_revisions_bytes(
             )
             for part_path, xml in docx_parts:
                 _parse_docx_part(part_path, xml, state)
-                if state["xml_cap_exceeded"]:
+                if state["xml_cap_exceeded"] or state.get("event_cap_exceeded"):
                     break
-            if not state["xml_cap_exceeded"]:
-                state["raw_comments"].extend(_parse_docx_comments(xml_texts, state["comment_quotes"], state))
+            if not state["xml_cap_exceeded"] and not state.get("event_cap_exceeded"):
+                finalized_quotes = _finalize_comment_quotes(state)
+                state["raw_comments"].extend(_parse_docx_comments(xml_texts, finalized_quotes, state))
         elif fmt == "xlsx":
             _parse_xlsx_redlines_and_comments(xml_texts, state)
         elif fmt == "pptx":
@@ -2918,6 +3523,19 @@ def audit_document_revisions_bytes(
                 etag,
                 pol,
                 f"OOXML XML part exceeds {_MAX_XML_SCAN_BYTES}-byte offline scan cap; fail-closed.",
+            )
+        if (
+            state.get("event_cap_exceeded")
+            or len(state["raw_redlines"]) > 4000
+            or len(state["raw_formatting_changes"]) > 4000
+            or len(state["raw_comments"]) > 4000
+        ):
+            return _build_fail_closed_result(
+                fmt,
+                len(raw),
+                etag,
+                pol,
+                "Document exceeds 4000-event offline redline/comment scan cap; fail-closed.",
             )
 
     inj_counter = {"count": 0}
@@ -2975,13 +3593,45 @@ def audit_document_revisions_bytes(
 
         return _rec
 
+    clean_field_cache: dict[tuple[int, bool, str], str] = {}
+    clean_clause_cache: set[str] = set()
+    clean_anchor_cache: dict[str, str] = {}
+
+    def sanitize_field_cached(raw_val: str, rec: Callable[[str, list[str]], None], max_cp: int, keep_tail: bool = False) -> str:
+        if not raw_val:
+            return ""
+        ck = (max_cp, keep_tail, raw_val)
+        cached = clean_field_cache.get(ck)
+        if cached is not None:
+            return cached
+        p_b = pii_counter["count"]
+        i_b = inj_counter["count"]
+        s_b = sensitive_or_injection_hits
+        res, _, _ = _sanitize_redline_field(raw_val, inj_counter, pii_counter, rec, max_cp, keep_tail)
+        if pii_counter["count"] == p_b and inj_counter["count"] == i_b and sensitive_or_injection_hits == s_b and len(clean_field_cache) < 1024:
+            clean_field_cache[ck] = res
+        return res
+
     def sanitize_anchor_tracked(raw_anchor: str, source_label: str) -> str:
-        return _defang_redline_anchor(
+        cached = clean_anchor_cache.get(raw_anchor)
+        if cached is not None:
+            return cached
+        p_b = pii_counter["count"]
+        i_b = inj_counter["count"]
+        s_b = sensitive_or_injection_hits
+        res = _defang_redline_anchor(
             raw_anchor,
             inj_counter,
             pii_counter,
             make_sec_recorder("document:anchor", f"{source_label} anchor"),
         )
+        if pii_counter["count"] == p_b and inj_counter["count"] == i_b and sensitive_or_injection_hits == s_b and len(clean_anchor_cache) < 1024:
+            clean_anchor_cache[raw_anchor] = res
+        return res
+
+    for hit in state["seam_security_hits"]:
+        h_anchor = sanitize_anchor_tracked(hit["anchor"], "split-run redline")
+        make_sec_recorder(h_anchor, "split-run redline")(hit["severity"], hit["kinds"])
 
     redlines: list[dict[str, Any]] = []
     material_numeric_shifts_count = 0
@@ -2991,22 +3641,20 @@ def audit_document_revisions_bytes(
         anchor = sanitize_anchor_tracked(raw_rl["anchor"], f"tracked {raw_rl['kind']}")
         rec = make_sec_recorder(anchor, f"tracked {raw_rl['kind']}")
 
-        s_author, _, _ = _sanitize_redline_field(raw_rl["author"], inj_counter, pii_counter, rec, 80)
-        s_sec_author = ""
-        if raw_rl.get("secondary_author"):
-            s_sec_author, _, _ = _sanitize_redline_field(raw_rl["secondary_author"], inj_counter, pii_counter, rec, 80)
-        s_date = _normalize_sanitized_date(raw_rl.get("date", ""), inj_counter, pii_counter, rec)
-        s_before, _, _ = _sanitize_redline_field(raw_rl["before_text"], inj_counter, pii_counter, rec, _MAX_FIELD_CP)
-        s_after, _, _ = _sanitize_redline_field(raw_rl["after_text"], inj_counter, pii_counter, rec, _MAX_FIELD_CP)
-        s_ctx_before, _, _ = _sanitize_redline_field(raw_rl["context_before"], inj_counter, pii_counter, rec, _MAX_CONTEXT_CP)
-        s_ctx_after, _, _ = _sanitize_redline_field(raw_rl["context_after"], inj_counter, pii_counter, rec, _MAX_CONTEXT_CP)
+        s_author = sanitize_field_cached(raw_rl["author"], rec, 80)
+        s_sec_author = sanitize_field_cached(raw_rl["secondary_author"], rec, 80) if raw_rl.get("secondary_author") else ""
+        s_date = _normalize_sanitized_date(raw_rl.get("date", ""), inj_counter, pii_counter, rec) if raw_rl.get("date") else ""
+        s_before = sanitize_field_cached(raw_rl["before_text"], rec, _MAX_FIELD_CP)
+        s_after = sanitize_field_cached(raw_rl["after_text"], rec, _MAX_FIELD_CP)
+        s_ctx_before = sanitize_field_cached(raw_rl["context_before"], rec, _MAX_CONTEXT_CP, True)
+        s_ctx_after = sanitize_field_cached(raw_rl["context_after"], rec, _MAX_CONTEXT_CP, False)
 
         safe_before_clause = _join_clause(raw_rl["context_before"], s_ctx_before, raw_rl["before_text"], s_before, raw_rl["context_after"], s_ctx_after)
         safe_after_clause = _join_clause(raw_rl["context_before"], s_ctx_before, raw_rl["after_text"], s_after, raw_rl["context_after"], s_ctx_after)
 
         boundary_sanitized = False
         for clause_str, side_name in ((safe_before_clause, "before"), (safe_after_clause, "after")):
-            if not clause_str:
+            if not clause_str or clause_str in clean_clause_cache:
                 continue
             cross_pii = collect_pii_spans_for_prepare(clause_str)
             cross_inj = collect_injection_spans_for_prepare(clause_str)
@@ -3033,6 +3681,8 @@ def audit_document_revisions_bytes(
                         pii_counter["count"] += 1
                         s_after = f"[REDACTED:SOPHON-REDLINE-006#{pii_counter['count']}]"
                 boundary_sanitized = True
+            elif len(clean_clause_cache) < 1024:
+                clean_clause_cache.add(clause_str)
         if boundary_sanitized:
             s_ctx_before = ""
             s_ctx_after = ""
@@ -3123,8 +3773,8 @@ def audit_document_revisions_bytes(
     for raw_fc in state["raw_formatting_changes"]:
         anchor = sanitize_anchor_tracked(raw_fc["anchor"], f"formatting change ({raw_fc['change_element']})")
         rec = make_sec_recorder(anchor, f"formatting change ({raw_fc['change_element']})")
-        s_author, _, _ = _sanitize_redline_field(raw_fc["author"], inj_counter, pii_counter, rec, 80)
-        s_date = _normalize_sanitized_date(raw_fc.get("date", ""), inj_counter, pii_counter, rec)
+        s_author = sanitize_field_cached(raw_fc["author"], rec, 80)
+        s_date = _normalize_sanitized_date(raw_fc.get("date", ""), inj_counter, pii_counter, rec) if raw_fc.get("date") else ""
         track_author(s_author, "formatting_changes")
         if len(formatting_changes) < _MAX_REDLINE_EVENTS:
             formatting_changes.append(

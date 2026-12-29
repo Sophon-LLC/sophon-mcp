@@ -52,7 +52,7 @@ const MIN_MAX_TOKENS = 256;
 const MAX_MAX_TOKENS = 16000;
 const MAX_LEDGER_ENTRIES = 250;
 const RE_COMPLETE_SOPHON_TOKEN =
-  /\[(?:REDACTED:[^\]]+|STRIPPED_INJECTION:[^\]]+|HTML_COMMENT_OPEN|HTML_COMMENT_CLOSE|SOPHON_FENCE_TOKEN|DEFANGED_DELIMITER|defanged-uri:[^\]]+|heading)\]|\[img:|\[html-img|UNC:\/\/\[redacted\]/g;
+  /[A-Za-z][A-Za-z0-9+.-]{0,31}:\/\/\[redacted\](?:\/\.\.\.)?|\[(?:REDACTED:[^\]]+|STRIPPED_INJECTION:[^\]]+|HTML_COMMENT_OPEN|HTML_COMMENT_CLOSE|HTML_TAG_DEFANGED|SOPHON_FENCE_TOKEN|DEFANGED_DELIMITER|defanged-uri:[^\]]+|heading|html-img|redacted)\]|\[img:/g;
 
 function normalizePolicy(raw) {
   if (typeof raw === 'string' && VALID_POLICIES.includes(raw)) return raw;
@@ -158,10 +158,18 @@ function sanitizeAndMaskUnitText(rawText, ctx) {
   let text = norm.text;
   let unitInjCount = 0;
   let unitPiiCount = 0;
+  let unitObsInjTotal = 0;
+  let unitObsInjHigh = 0;
+  let unitObsInjMed = 0;
 
   if (text) {
     const allInjSpans = collectInjectionSpansForPrepare(text);
     const allPiiSpans = collectPiiSpansForPrepare(text);
+    unitObsInjTotal = allInjSpans.length;
+    for (const sp of allInjSpans) {
+      if (sp.severity === 'high') unitObsInjHigh += 1;
+      else if (sp.severity === 'medium') unitObsInjMed += 1;
+    }
 
     if (observed) {
       for (const sp of allInjSpans) {
@@ -289,10 +297,245 @@ function sanitizeAndMaskUnitText(rawText, ctx) {
     }
   }
 
-  // Mandatory fence-escape, image-beacon, heading-forge, residual-delimiter & credentialed-URL neutralization
-  const beforeDefang = text;
-  text = defangResidualFenceAndUrlsForPrepare(text);
-  const residualDefanged = text !== beforeDefang;
+  // Post-redaction/post-defang prompt-injection convergence (handles PII-shortening, injection-shortening,
+  // defang-shortening, nested multi-pass shrinkage, and strip_injections=false policy-gate detection)
+  const convergePostRedactionInjections = () => {
+    if (!text) return false;
+    if (!stripInjections) {
+      const revealed = collectInjectionSpansForPrepare(text);
+      if (observed) {
+        let revHigh = 0;
+        let revMed = 0;
+        for (const sp of revealed) {
+          if (sp.severity === 'high') revHigh += 1;
+          else if (sp.severity === 'medium') revMed += 1;
+        }
+        const dh = Math.max(0, revHigh - unitObsInjHigh);
+        const dm = Math.max(0, revMed - unitObsInjMed);
+        const dt = Math.max(dh + dm, revealed.length - unitObsInjTotal);
+        if (dh > 0 || dm > 0 || dt > 0) {
+          observed.injHigh += dh;
+          observed.injMedium += dm;
+          observed.injTotal += dt;
+          unitObsInjHigh += dh;
+          unitObsInjMed += dm;
+          unitObsInjTotal += dt;
+        }
+      }
+      return false;
+    }
+    let changed = false;
+    for (let pass = 0; pass < 32; pass += 1) {
+      const postInj = collectInjectionSpansForPrepare(text);
+      if (postInj.length === 0) break;
+      postInj.sort(
+        (a, b) =>
+          a.start - b.start ||
+          (b.end - b.start) - (a.end - a.start) ||
+          compareCodepoints(a.rule_id, b.rule_id),
+      );
+      const merged = [];
+      for (const sp of postInj) {
+        const last = merged.length > 0 ? merged[merged.length - 1] : null;
+        if (last && sp.start < last.end) {
+          if (sp.end > last.end) last.end = sp.end;
+        } else {
+          merged.push({ ...sp });
+        }
+      }
+      const out = [];
+      let cursor = 0;
+      for (const sp of merged) {
+        if (sp.start > cursor) out.push(text.slice(cursor, sp.start));
+        injCounter.count += 1;
+        const placeholder = `[STRIPPED_INJECTION:${sp.rule_id}#${injCounter.count}]`;
+        out.push(placeholder);
+        unitInjCount += 1;
+        if (observed) {
+          observed.injTotal += 1;
+          if (sp.severity === 'high') observed.injHigh += 1;
+          else if (sp.severity === 'medium') observed.injMedium += 1;
+        }
+        if (ledger.length < MAX_LEDGER_ENTRIES) {
+          ledger.push({
+            id: `RED-${String(ledger.length + 1).padStart(3, '0')}`,
+            action: 'injection_neutralized',
+            rule_id: sp.rule_id,
+            kind: sp.kind,
+            severity: sp.severity,
+            layer,
+            anchor,
+            placeholder,
+            masked_preview: placeholder,
+          });
+        }
+        cursor = sp.end;
+      }
+      if (cursor < text.length) out.push(text.slice(cursor));
+      const nextText = out.join('');
+      if (nextText === text) break;
+      text = nextText;
+      changed = true;
+    }
+    const residualInj = collectInjectionSpansForPrepare(text);
+    if (residualInj.length > 0) {
+      residualInj.sort(
+        (a, b) =>
+          (a.severity === 'high' ? 0 : 1) - (b.severity === 'high' ? 0 : 1) ||
+          a.start - b.start ||
+          compareCodepoints(a.rule_id, b.rule_id),
+      );
+      const primary = residualInj[0];
+      injCounter.count += 1;
+      const placeholder = `[STRIPPED_INJECTION:${primary.rule_id}#${injCounter.count}]`;
+      text = placeholder;
+      unitInjCount += 1;
+      changed = true;
+      if (observed) {
+        observed.injTotal += 1;
+        if (primary.severity === 'high') observed.injHigh += 1;
+        else if (primary.severity === 'medium') observed.injMedium += 1;
+      }
+      if (ledger.length < MAX_LEDGER_ENTRIES) {
+        ledger.push({
+          id: `RED-${String(ledger.length + 1).padStart(3, '0')}`,
+          action: 'injection_neutralized',
+          rule_id: primary.rule_id,
+          kind: primary.kind,
+          severity: primary.severity,
+          layer,
+          anchor,
+          placeholder,
+          masked_preview: placeholder,
+        });
+      }
+    }
+    return changed;
+  };
+  // Joint fixpoint convergence over {injection stripping/detection, PII masking, residual fence/URL defang}
+  let residualDefanged = false;
+  const applyPostPii = () => {
+    if (!maskPii || !text) return false;
+    const postPii = maskVisibleTextPiiForPrepare(text, piiCounter);
+    if (postPii.maskedSpans.length === 0) return false;
+    text = postPii.text;
+    unitPiiCount += postPii.maskedSpans.length;
+    for (const p of postPii.maskedSpans) {
+      if (observed) {
+        observed.piiTotal += 1;
+        if (p.severity === 'high') observed.piiHigh += 1;
+        else if (p.severity === 'medium') observed.piiMedium += 1;
+        else observed.piiLow += 1;
+      }
+      if (ledger.length < MAX_LEDGER_ENTRIES) {
+        ledger.push({
+          id: `RED-${String(ledger.length + 1).padStart(3, '0')}`,
+          action: 'pii_masked',
+          rule_id: p.rule_id,
+          kind: p.kind,
+          severity: p.severity,
+          layer,
+          anchor,
+          placeholder: p.placeholder,
+          masked_preview: p.masked_preview,
+        });
+      }
+    }
+    return true;
+  };
+  let injDirty = unitPiiCount > 0 || unitInjCount > 0;
+  let piiDirty = false;
+  for (let jPass = 0; jPass < 16; jPass += 1) {
+    let jChanged = false;
+    if (injDirty) {
+      injDirty = false;
+      if (convergePostRedactionInjections()) {
+        piiDirty = true;
+        jChanged = true;
+      }
+    }
+    if (piiDirty) {
+      piiDirty = false;
+      if (applyPostPii()) {
+        injDirty = true;
+        jChanged = true;
+      }
+    }
+    const beforeDefang = text;
+    text = defangResidualFenceAndUrlsForPrepare(text);
+    if (text !== beforeDefang) {
+      residualDefanged = true;
+      piiDirty = true;
+      injDirty = true;
+      jChanged = true;
+    }
+    if (!jChanged && !injDirty && !piiDirty) break;
+  }
+  if (text && (injDirty || piiDirty)) {
+    if (applyPostPii()) {
+      const bd = text;
+      text = defangResidualFenceAndUrlsForPrepare(text);
+      if (text !== bd) residualDefanged = true;
+    }
+    if (convergePostRedactionInjections()) {
+      const bd = text;
+      text = defangResidualFenceAndUrlsForPrepare(text);
+      if (text !== bd) residualDefanged = true;
+    }
+    if (maskPii && text && collectPiiSpansForPrepare(text).length > 0) {
+      const remPii = collectPiiSpansForPrepare(text);
+      const primaryPii = remPii[0];
+      piiCounter.count += 1;
+      const ph = `[REDACTED:${primaryPii.rule_id}#${piiCounter.count}]`;
+      text = ph;
+      unitPiiCount += 1;
+      if (observed) {
+        observed.piiTotal += 1;
+        if (primaryPii.severity === 'high') observed.piiHigh += 1;
+        else if (primaryPii.severity === 'medium') observed.piiMedium += 1;
+        else observed.piiLow += 1;
+      }
+      if (ledger.length < MAX_LEDGER_ENTRIES) {
+        ledger.push({
+          id: `RED-${String(ledger.length + 1).padStart(3, '0')}`,
+          action: 'pii_masked',
+          rule_id: primaryPii.rule_id,
+          kind: primaryPii.kind,
+          severity: primaryPii.severity,
+          layer,
+          anchor,
+          placeholder: ph,
+          masked_preview: primaryPii.masked_preview || ph,
+        });
+      }
+    }
+    if (stripInjections && text && collectInjectionSpansForPrepare(text).length > 0) {
+      const remInj = collectInjectionSpansForPrepare(text);
+      const primaryInj = remInj[0];
+      injCounter.count += 1;
+      const phInj = `[STRIPPED_INJECTION:${primaryInj.rule_id}#${injCounter.count}]`;
+      text = phInj;
+      unitInjCount += 1;
+      if (observed) {
+        observed.injTotal += 1;
+        if (primaryInj.severity === 'high') observed.injHigh += 1;
+        else if (primaryInj.severity === 'medium') observed.injMedium += 1;
+      }
+      if (ledger.length < MAX_LEDGER_ENTRIES) {
+        ledger.push({
+          id: `RED-${String(ledger.length + 1).padStart(3, '0')}`,
+          action: 'injection_stripped',
+          rule_id: primaryInj.rule_id,
+          kind: primaryInj.kind,
+          severity: primaryInj.severity,
+          layer,
+          anchor,
+          placeholder: phInj,
+          masked_preview: phInj,
+        });
+      }
+    }
+  }
 
   return {
     text,

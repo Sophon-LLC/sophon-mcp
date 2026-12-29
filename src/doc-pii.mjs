@@ -362,18 +362,206 @@ const RE_B64_CHUNK = /^[A-Za-z0-9+/=]{8,}/;
 
 const RE_AWS = /(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])/g;
 const RE_GH = /(?<![A-Za-z0-9_])(?:(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,82})(?![A-Za-z0-9_])/g;
-const RE_ANTHROPIC = /(?<![A-Za-z0-9_-])sk-ant-[A-Za-z0-9_-]{20,160}(?![A-Za-z0-9_-])/g;
-const RE_OPENAI = /(?<![A-Za-z0-9_-])sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{24,256}(?![A-Za-z0-9_-])/g;
+const RE_ANTHROPIC = /(?<![A-Za-z0-9_])sk-ant-[A-Za-z0-9_-]{20,160}(?![A-Za-z0-9_-])/g;
+const RE_OPENAI = /(?<![A-Za-z0-9_])sk-(?:proj|svcacct)-[A-Za-z0-9_-]{24,256}(?![A-Za-z0-9_-])|(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{24,256}(?![A-Za-z0-9_-])/g;
 const RE_STRIPE = /(?<![A-Za-z0-9_])(?:sk|rk)_live_[A-Za-z0-9]{16,140}(?![A-Za-z0-9_])/g;
-const RE_SLACK = /(?<![A-Za-z0-9_-])(?:xox[baprs]-[0-9]{10,13}-[0-9A-Za-z-]{10,64}|xoxe(?:\.xox[bp])?-[0-9]+-[A-Za-z0-9_-]{16,256})(?![A-Za-z0-9_-])/g;
-const RE_GOOGLE_KEY = /(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])/g;
+const RE_SLACK = /(?<![A-Za-z0-9_])(?:xox[baprs]-[0-9]{10,13}-[0-9A-Za-z-]{10,64}|xoxe(?:\.xox[bp])?-[0-9]+-[A-Za-z0-9_-]{16,256})(?![A-Za-z0-9_-])/g;
+const RE_GOOGLE_KEY = /(?<![A-Za-z0-9_])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])/g;
+function hasPiiSchemeBefore2Slash(src, colonIdx) {
+  if (colonIdx < 2 || src[colonIdx] !== ':') return false;
+  let k = colonIdx - 1;
+  let firstLetter = -1;
+  while (k >= 0 && /[A-Za-z0-9+.-]/.test(src[k])) {
+    const c = src.charCodeAt(k);
+    if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) firstLetter = k;
+    k -= 1;
+  }
+  return firstLetter !== -1 && colonIdx - firstLetter >= 2;
+}
+
 const RE_URI_SCHEME =
-  /(?<![A-Za-z0-9+.-])(https?|wss?|ftp|file):[\\/]+|(?<![A-Za-z0-9+.-])([A-Za-z][A-Za-z0-9+.-]{1,24}):[\\/]{2,}/gi;
-const RE_PROTO_REL_OR_UNC = /(?<![A-Za-z0-9:/\\])(\/\/|\\\\)/g;
-const RE_HOST_PORT_PREFIX =
-  /^(\[[0-9A-Fa-f:.]{2,64}\]|[A-Za-z0-9_-]{1,63}(?:\.[A-Za-z0-9_-]{1,63})*)(:[0-9]{1,5})?(?=$|[^A-Za-z0-9_-])/;
+  /(?<![A-Za-z0-9_+.-])([A-Za-z0-9_+.-]+):[\\/]{2,}|(?<![A-Za-z])(https?|wss?|ftp|sftp|ssh|mcp|file):[\\/](?![\\/])|(?<![A-Za-z])(https?|wss?|ftp|sftp|ssh|mcp|file|javascript|vbscript|data|blob):(?![\\/])/gi;
+const RE_PII_SECRET_SCHEME =
+  /(?:^|[+_.-])(?:sk-(?:proj-|ant-|svcacct-|live|test|[a-z0-9]{10,64})|gh[pousr]_[a-z0-9_]{12,64}|github_pat_[a-z0-9_]{12,96}|xox[abceprs]-|glpat-|sq0[a-z]{3}-|aiza[a-z0-9_-]{12,64}|eyj[a-z0-9_-]{8,128}\.eyj)|(?:^|[^a-z0-9])(?:akia[a-z0-9]{16}|asia(?=[a-z0-9]{0,15}[0-9])[a-z0-9]{16})(?![a-z0-9])|(?:akia[a-z0-9]{16}|asia(?=[a-z0-9]{0,15}[0-9])[a-z0-9]{16})(?=https?|wss?|ftp|sftp|ssh|mcp|file|-scheme|$)/i;
+function splitPiiSchemePrefix(raw) {
+  if (RE_PII_SECRET_SCHEME.test(raw)) return [0, raw, true];
+  const uIdx = raw.lastIndexOf('_');
+  let k = uIdx >= 0 ? uIdx + 1 : 0;
+  while (k < raw.length && /[0-9+.-]/.test(raw[k])) k += 1;
+  if (raw.length - k < 2 || !/[A-Za-z]/.test(raw[k])) return null;
+  return [k, raw.slice(k), false];
+}
+function isPiiQuotedStart(src, pos, urlStart, limit = src.length) {
+  if (pos >= limit) return -1;
+  const openQ = src[pos];
+  if (openQ !== "'" && openQ !== '"') return -1;
+  let qk = pos;
+  while (qk < limit && (src[qk] === "'" || src[qk] === '"')) qk += 1;
+  if (qk >= limit || /\s/.test(src[qk])) return -1;
+  const c0 = src[qk];
+  if (',;)]}!?>'.includes(c0)) return -1;
+  if (c0 === '<') {
+    if (urlStart > 0 && src[urlStart - 1] === openQ && qk === pos + 1) return -1;
+  } else if (c0 === ':' || c0 === '.') {
+    if (qk + 1 >= limit || /\s/.test(src[qk + 1]) || '"\'<>.,;)]}!?'.includes(src[qk + 1])) return -1;
+  }
+  return qk;
+}
+function isPiiCommentCloseGt(src, gt, floor) {
+  let k = gt;
+  if (k > floor && src[k - 1] === '!') k -= 1;
+  let d = 0;
+  while (k > floor && src[k - 1] === '-') { k -= 1; d += 1; }
+  return d >= 2;
+}
+function piiDelimTailEnd(src, pos, limit, failBox) {
+  if (pos >= limit) return -1;
+  let p = pos;
+  if (')]}'.includes(src[p])) {
+    if (p < (failBox.clOk || 0)) return failBox.clEnd;
+    if (p < (failBox.cl || 0)) return -1;
+    while (p < limit && ')]}'.includes(src[p])) p += 1;
+    if (p >= limit) {
+      if (p > (failBox.cl || 0)) failBox.cl = p;
+      return -1;
+    }
+  }
+  const ch = src[p];
+  if (ch === '-') {
+    if (p < (failBox.cOk || 0)) {
+      if (p > pos && p > (failBox.clOk || 0)) { failBox.clOk = p; failBox.clEnd = failBox.cEnd; }
+      return failBox.cEnd;
+    }
+    if (p >= failBox.c) {
+      let k = p;
+      while (k < limit && src[k] === '-') k += 1;
+      const dEnd = k;
+      if (dEnd - p >= 2) {
+        if (k < limit && src[k] === '!') k += 1;
+        if (k < limit && (src[k] === '>' || src[k] === '~')) {
+          while (k < limit && (src[k] === '>' || src[k] === '~')) k += 1;
+          if (k < limit && !RE_PII_AUTH_WS_OR_QUOTE.test(src[k]) && !RE_PII_AFTER_DELIM_SCHEME.test(src.slice(k, Math.min(limit, k + 13)))) {
+            if (dEnd - 1 > (failBox.cOk || 0)) { failBox.cOk = dEnd - 1; failBox.cEnd = k; }
+            if (p > pos && p > (failBox.clOk || 0)) { failBox.clOk = p; failBox.clEnd = k; }
+            return k;
+          }
+        }
+      }
+      if (k > failBox.c) failBox.c = k;
+    }
+    if (p > pos && p > (failBox.cl || 0)) failBox.cl = p;
+    return -1;
+  }
+  if (ch === '|') {
+    if (p < (failBox.pOk || 0)) {
+      if (p > pos && p > (failBox.clOk || 0)) { failBox.clOk = p; failBox.clEnd = failBox.pEnd; }
+      return failBox.pEnd;
+    }
+    if (p >= failBox.p) {
+      let k = p;
+      while (k < limit && src[k] === '|') k += 1;
+      const pEnd = k;
+      if (k < limit && (src[k] === '>' || src[k] === '~')) {
+        while (k < limit && (src[k] === '>' || src[k] === '~')) k += 1;
+        if (k < limit && !RE_PII_AUTH_WS_OR_QUOTE.test(src[k]) && !RE_PII_AFTER_DELIM_SCHEME.test(src.slice(k, Math.min(limit, k + 13)))) {
+          if (pEnd > (failBox.pOk || 0)) { failBox.pOk = pEnd; failBox.pEnd = k; }
+          if (p > pos && p > (failBox.clOk || 0)) { failBox.clOk = p; failBox.clEnd = k; }
+          return k;
+        }
+      }
+      if (k > failBox.p) failBox.p = k;
+    }
+    if (p > pos && p > (failBox.cl || 0)) failBox.cl = p;
+    return -1;
+  }
+  if (p > pos && p > (failBox.cl || 0)) failBox.cl = p;
+  return -1;
+}
+const RE_PROTO_REL_OR_UNC = /(?<![A-Za-z0-9/\\])([\\/]{2,})/g;
+const RE_IPV6_HOST_PREFIX = /^(\[[0-9A-Fa-f:.]{2,64}(?:%[A-Za-z0-9._~-]{1,32})?\])/;
+const RE_IDN_HOST_CP = /^[A-Za-z0-9_\p{L}\p{M}\p{N}-]$/u;
+
+function isHexCharCode(c) {
+  return (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
+}
+
+function matchHostAtomLen(s, pos) {
+  const n = s.length;
+  if (pos >= n) return 0;
+  const c0 = s.charCodeAt(pos);
+  if (c0 === 37) {
+    return pos + 2 < n && isHexCharCode(s.charCodeAt(pos + 1)) && isHexCharCode(s.charCodeAt(pos + 2)) ? 3 : 0;
+  }
+  if ((c0 >= 48 && c0 <= 57) || (c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122) || c0 === 95 || c0 === 45) {
+    return 1;
+  }
+  if (c0 < 128) return 0;
+  const step =
+    c0 >= 0xd800 && c0 <= 0xdbff && pos + 1 < n && s.charCodeAt(pos + 1) >= 0xdc00 && s.charCodeAt(pos + 1) <= 0xdfff
+      ? 2
+      : 1;
+  return RE_IDN_HOST_CP.test(s.slice(pos, pos + step)) ? step : 0;
+}
+
+function matchHostPortPrefix(s) {
+  const n = s.length;
+  if (n === 0) return null;
+  if (s.charCodeAt(0) === 91) {
+    const m = RE_IPV6_HOST_PREFIX.exec(s);
+    if (!m) return null;
+    const hostEnd = m[1].length;
+    if (hostEnd < n && matchHostAtomLen(s, hostEnd) > 0) return null;
+    if (hostEnd < n && s.charCodeAt(hostEnd) === 58) {
+      let d = hostEnd + 1;
+      while (d < n && s.charCodeAt(d) >= 48 && s.charCodeAt(d) <= 57 && d - (hostEnd + 1) <= 17) d += 1;
+      const dLen = d - (hostEnd + 1);
+      if (dLen >= 1 && dLen <= 16 && (d === n || matchHostAtomLen(s, d) === 0)) {
+        return [s.slice(0, d), m[1]];
+      }
+    }
+    return [m[1], m[1]];
+  }
+  let i = 0;
+  let totalAtoms = 0;
+  while (i < n && totalAtoms < 253) {
+    const al = matchHostAtomLen(s, i);
+    if (al === 0) break;
+    i += al;
+    totalAtoms += 1;
+  }
+  if (totalAtoms === 0) return null;
+  let lastGood = i;
+  while (i < n && s.charCodeAt(i) === 46 && totalAtoms < 253) {
+    let j = i + 1;
+    let lblAtoms = 0;
+    while (j < n && totalAtoms + 1 + lblAtoms < 253) {
+      const al = matchHostAtomLen(s, j);
+      if (al === 0) break;
+      j += al;
+      lblAtoms += 1;
+    }
+    if (lblAtoms === 0) {
+      lastGood = i + 1;
+      i = lastGood;
+      break;
+    }
+    totalAtoms += 1 + lblAtoms;
+    i = j;
+    lastGood = i;
+  }
+  const hostOnly = s.slice(0, lastGood);
+  if (lastGood < n && s.charCodeAt(lastGood) === 58) {
+    let d = lastGood + 1;
+    while (d < n && s.charCodeAt(d) >= 48 && s.charCodeAt(d) <= 57 && d - (lastGood + 1) <= 17) d += 1;
+    const dLen = d - (lastGood + 1);
+    if (dLen >= 1 && dLen <= 16 && (d === n || matchHostAtomLen(s, d) === 0)) {
+      return [s.slice(0, d), hostOnly];
+    }
+  }
+  return [hostOnly, hostOnly];
+}
 const RE_PRIVATE_IP_HOST =
-  /^(10(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}|172\.(?:1[6-9]|2[0-9]|3[01])(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){2}|192\.168(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){2})(:[0-9]{1,5})?$/;
+  /^(10(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}|172\.(?:1[6-9]|2[0-9]|3[01])(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){2}|192\.168(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){2})(:[0-9]{1,16})?$/;
 
 const RE_PAN =
   /(?<![0-9A-Za-z])(?:[0-9]{4}[ -][0-9]{4}[ -][0-9]{4}[ -][0-9]{1,7}|[0-9]{4}[ -][0-9]{6}[ -][0-9]{4,5}|[0-9]{13,19})(?![0-9A-Za-z])/g;
@@ -386,10 +574,425 @@ const RE_CN_ID =
 
 const RE_IBAN = /(?<![A-Za-z0-9])([A-Z]{2}[0-9]{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?)(?![A-Za-z0-9])/g;
 const RE_JWT =
-  /(?<![A-Za-z0-9_-])(eyJ[A-Za-z0-9_-]{8,512})\.(eyJ[A-Za-z0-9_-]{8,8192})\.([A-Za-z0-9_-]{16,1024})(?![A-Za-z0-9_-])/g;
+  /(?<![A-Za-z0-9_])(eyJ[A-Za-z0-9_-]{8,512})\.(eyJ[A-Za-z0-9_-]{8,8192})\.([A-Za-z0-9_-]{16,1024})(?![A-Za-z0-9_-])/g;
 
 const RE_EMAIL =
-  /(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]{1,64})@([A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){1,6})(?![A-Za-z0-9._%+-])/g;
+  /(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]{1,64})@((?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.){1,6}[A-Za-z]{2,16})(?![A-Za-z0-9._%+]|-[A-Za-z0-9])/g;
+const RE_PII_ORPHAN_CRED_PREFIX =
+  /(?<![A-Za-z0-9_+.-])([A-Za-z0-9_+.-]+):([\\/]{2,})|(?<![A-Za-z])(https?|ftp|sftp|ssh|wss?|mcp|file):([\\/])(?![\\/])|(?<![A-Za-z0-9/\\])([\\/]{2,})|(?<![A-Za-z])(https?|ftp|sftp|ssh|wss?|mcp|file):(?![\\/])/gi;
+const RE_PII_ZERO_SLASH_ORPHAN_OK =
+  /^(?!(?:javascript|vbscript|data|blob):)(?:[^\s"'/?#:]{0,256}:[^\s"'<>/?#]+(?:[/\\<>]|[?#][^\s"'])|[^\s"'<>/?#:]{1,256}:[/\\][^\s"'<>]+)/i;
+function hasPiiZeroSlashOrphanOk(src, afterIdx, zState) {
+  if (afterIdx >= zState.wsEnd) {
+    RE_PII_WS_ONLY.lastIndex = afterIdx;
+    const wm = RE_PII_WS_ONLY.exec(src);
+    zState.wsEnd = wm ? wm.index : src.length;
+    let lc = -1;
+    let lt = -1;
+    for (let k = zState.wsEnd - 1; k >= afterIdx; k -= 1) {
+      const c = src[k];
+      if (lt === -1 && c === '~') lt = k;
+      if (lc === -1 && (c === '/' || c === '\\' || c === '<' || c === '>' || ((c === '?' || c === '#') && k + 1 < zState.wsEnd && src[k + 1] !== '"' && src[k + 1] !== "'"))) {
+        lc = k;
+      }
+      if (lc !== -1 && lt !== -1) break;
+    }
+    zState.lastCue = lc;
+    zState.lastTilde = lt;
+    zState.nextCol = -2;
+    zState.nextStop = -2;
+  }
+  if (zState.lastCue <= afterIdx && zState.lastTilde <= afterIdx) return false;
+  if (zState.nextStop !== -1 && zState.nextStop < afterIdx) {
+    let st = zState.wsEnd;
+    for (let k = afterIdx; k < zState.wsEnd; k += 1) {
+      const c = src[k];
+      if (c === '"' || c === "'" || c === '/' || c === '\\' || c === '?' || c === '#') { st = k; break; }
+    }
+    zState.nextStop = st;
+  }
+  if (zState.nextCol !== -1 && zState.nextCol < afterIdx) {
+    const ci = src.indexOf(':', afterIdx);
+    zState.nextCol = ci !== -1 && ci < zState.wsEnd ? ci : -1;
+  }
+  const k = zState.nextCol;
+  if (k === -1 || k >= zState.nextStop) return false;
+  if (k > afterIdx && k - afterIdx <= 10 && /^(?:javascript|vbscript|data|blob)$/i.test(src.slice(afterIdx, k))) return false;
+  if (k + 1 < zState.wsEnd && (src[k + 1] === '/' || src[k + 1] === '\\')) return true;
+  return (
+    k + 1 < zState.wsEnd &&
+    src[k + 1] !== '"' &&
+    src[k + 1] !== "'" &&
+    (zState.lastCue > k + 1 || (src[afterIdx] !== '~' && zState.lastTilde > k + 1))
+  );
+}
+const RE_PII_ALREADY_DEF_SCHEME =
+  /^(?:hxxps?|fxp|fxle|wxs|wxss|sxtp|sxh|mxp|UNC|redacted-scheme|[a-z][a-z0-9+.-]{0,24}-scheme)$/i;
+const RE_PII_SAFE_HTML_TAG = /^(?:<(?:br|hr)\s*\/?>|<\/(?:p|div|span|a|td|th|li|code|pre|h[1-6])>)/i;
+function hasPiiSchemeBeforeColon(str, colonIdx) {
+  let k = colonIdx - 1;
+  let firstAlpha = -1;
+  while (k >= 0 && /[A-Za-z0-9+.-]/.test(str[k])) {
+    const c = str.charCodeAt(k);
+    if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) firstAlpha = k;
+    k -= 1;
+  }
+  return firstAlpha >= 0 && colonIdx - firstAlpha >= 2;
+}
+const RE_PII_INNER_ANGLE_URL =
+  /^(?:<*(?:(?:!--|--)\|*|\|+))?(?:\/\/|\\\\|(?:https?|wss?|ftp|sftp|ssh|mcp|file):[\\/]|(?:javascript|vbscript|data|blob)(?:&#0*58;?|&#x0*3a;?|&colon;|:)|[A-Za-z][A-Za-z0-9+.-]+:[\\/]{2})/i;
+function isPiiInnerAngleUrl(s, o, lim) {
+  if (RE_PII_INNER_ANGLE_URL.test(s.slice(o, Math.min(lim, o + 70)))) return true;
+  if (o + 70 >= lim) return false;
+  let p = o;
+  while (p < lim && s[p] === '<') p += 1;
+  if (p + 2 < lim && s[p] === '!' && s[p + 1] === '-' && s[p + 2] === '-') p += 3;
+  else if (p + 1 < lim && s[p] === '-' && s[p + 1] === '-') p += 2;
+  while (p < lim && s[p] === '|') p += 1;
+  if (p >= lim) return false;
+  if (RE_PII_INNER_ANGLE_URL.test(s.slice(p, Math.min(lim, p + 70)))) return true;
+  if (!((s[p] >= 'A' && s[p] <= 'Z') || (s[p] >= 'a' && s[p] <= 'z'))) return false;
+  let q = p + 1;
+  while (q < lim && /[A-Za-z0-9+.-]/.test(s[q])) q += 1;
+  return q > p + 1 && q + 2 < lim && s[q] === ':' && (s[q + 1] === '/' || s[q + 1] === '\\') && (s[q + 2] === '/' || s[q + 2] === '\\');
+}
+const RE_PII_CHAIN_DEFANGED_TOK =
+  /^(?:\(\/?_INST_\)|\(\(\/?_SYS_\)\)|\[DEFANGED_DELIMITER\]|\[defanged-uri:[a-z0-9+.-]+\]|[\[(<]\s*(?:\/\s*)?INST\s*[\])>]|<{2,}\s*(?:\/\s*)?SYS\s*>{2,})/i;
+const RE_PII_RAW_INST_SYS_AT = /^(?:[\[(<]\s*(?:\/\s*)?INST\s*[\])>]|<{2,}\s*(?:\/\s*)?SYS\s*>{2,})/i;
+const RE_PII_DIRECT_ORPHAN_EXEMPT =
+  /^(?:\d{1,5}(?:[)\]}|<>]|$)|\[(?:redacted(?:-url|-target)?|local-path|defanged-uri:[a-z0-9+.-]+)\](?:[)\]}|<>]|$))/i;
+const RE_PII_CHAIN_COLON_CONT = /^(\d{1,5}|\[(?:redacted(?:-url|-target)?|local-path|defanged-uri:[a-z0-9+.-]+)\])(?=[<>])/i;
+const RE_PII_INNER_ORPHAN_EXEMPT = /^\[(?:redacted(?:-url|-target)?|local-path|defanged-uri:[a-z0-9+.-]+)\](?:[)\]}|<>]|$)/i;
+const RE_PII_IPV6_LIT_AT = /^\[[0-9A-Fa-f:.]{2,45}(?:[%_][A-Za-z0-9_.-]{1,16})?\]/;
+const RE_PII_SKIP_PH_AT = /^\[(?:redacted(?:-url|-target)?|local-path|defanged-uri:[a-z0-9+.-]+|(?:REDACTED|STRIPPED_INJECTION):[^\]\s]{1,64})\]/i;
+const RE_PII_PH_AT = /^\[(?:REDACTED|STRIPPED_INJECTION):/i;
+function skipPiiCloserChainEnd(s, start, lim, failBox, allowTilde = false, checkWsQuote = false, allowPunc = false) {
+  let effLim = lim;
+  if (checkWsQuote) {
+    if (failBox && failBox.wsBase !== undefined && start >= failBox.wsBase && start <= failBox.wsLim) {
+      effLim = Math.min(lim, failBox.wsLim);
+    } else {
+      RE_PII_WS_ONLY.lastIndex = start;
+      const wm = RE_PII_WS_ONLY.exec(s);
+      const w = wm ? wm.index : s.length;
+      if (failBox) {
+        failBox.wsBase = start;
+        failBox.wsLim = w;
+      }
+      effLim = Math.min(lim, w);
+    }
+  }
+  if (failBox) {
+    if (failBox.fLim !== effLim || failBox.fPunc !== allowPunc) {
+      failBox.f = -1;
+      failBox.fLim = effLim;
+      failBox.fPunc = allowPunc;
+    }
+    if (start < failBox.f) return -1;
+  }
+  let pt = start;
+  while (pt < effLim) {
+    const prev = pt;
+    while (pt < effLim && (')]|}'.includes(s[pt]) || (allowTilde && s[pt] === '~') || (allowPunc && ',;.!'.includes(s[pt])))) {
+      if (s[pt] === ']' && pt + 1 < effLim && s[pt + 1] === '(') {
+        if (failBox && pt > failBox.f) failBox.f = pt;
+        return -1;
+      }
+      pt += 1;
+    }
+    if (pt < effLim && s[pt] === '[') {
+      if (s.startsWith('[DEFANGED_DELIMITER]', pt)) { pt += 20; continue; }
+      if (s.startsWith('[img:DEFANGED_DELIMITER]', pt)) { pt += 24; continue; }
+    }
+    if (pt < effLim && s[pt] === '>') {
+      while (pt < effLim && s[pt] === '>') pt += 1;
+      continue;
+    }
+    if (pt < effLim && s[pt] === '<') {
+      let g = pt + 1;
+      while (g < effLim && s[g] !== '>' && s[g] !== '<' && s[g] !== '"' && s[g] !== "'" && !'/\\?#'.includes(s[g])) {
+        g += 1;
+      }
+      if (g < effLim && s[g] === '>') {
+        pt = g + 1;
+        continue;
+      }
+      if (g < effLim && s[g] === '<') {
+        let cm = failBox ? failBox.cm : null;
+        if (!failBox || !cm || failBox.cmLim !== effLim || pt < failBox.cmBase) {
+          const base = failBox && failBox.base !== undefined && failBox.base <= pt ? failBox.base : pt;
+          cm = new Map();
+          const stk = [];
+          for (let p = base; p < effLim; p += 1) {
+            const pc = s[p];
+            if (pc === '"' || pc === "'" || '/\\?#'.includes(pc)) {
+              stk.length = 0;
+            } else if (pc === '<') {
+              stk.push(p);
+            } else if (pc === '>' && stk.length > 0) {
+              cm.set(stk.pop(), p + 1);
+            }
+          }
+          if (failBox) {
+            failBox.cm = cm;
+            failBox.cmLim = effLim;
+            failBox.cmBase = base;
+          }
+        }
+        const closeAfter = cm.get(pt);
+        if (closeAfter !== undefined) {
+          pt = closeAfter;
+          continue;
+        }
+      }
+      if (failBox && pt > failBox.f) failBox.f = pt;
+      return -1;
+    }
+    if (pt === prev) break;
+  }
+  const ok =
+    pt < effLim &&
+    ('/\\'.includes(s[pt]) ||
+      ('?#'.includes(s[pt]) && pt + 1 < effLim && (!checkWsQuote || !RE_PII_AUTH_WS_OR_QUOTE.test(s[pt + 1]))));
+  if (ok) return pt;
+  if (failBox && pt > failBox.f) failBox.f = pt;
+  return -1;
+}
+function pipePiiGtPathEndCached(s, pipeIdx, lim, failBox, checkWsQuote = false) {
+  let effLim = lim;
+  if (checkWsQuote) {
+    if (failBox && failBox.wsBase !== undefined && pipeIdx >= failBox.wsBase && pipeIdx <= failBox.wsLim) {
+      effLim = Math.min(lim, failBox.wsLim);
+    } else {
+      RE_PII_WS_ONLY.lastIndex = pipeIdx;
+      const wm = RE_PII_WS_ONLY.exec(s);
+      const w = wm ? wm.index : s.length;
+      if (failBox) {
+        failBox.wsBase = pipeIdx;
+        failBox.wsLim = w;
+      }
+      effLim = Math.min(lim, w);
+    }
+  }
+  if (failBox.pfLim !== effLim) {
+    failBox.pf = -1;
+    failBox.pfLim = effLim;
+  }
+  if (pipeIdx < failBox.pf) return -1;
+  let k = pipeIdx;
+  while (k < effLim && s[k] === '|') k += 1;
+  if (k >= effLim || s[k] !== '>') {
+    if (k > failBox.pf) failBox.pf = k;
+    return -1;
+  }
+  while (k < effLim && s[k] === '>') k += 1;
+  const r = skipPiiCloserChainEnd(s, k, effLim, failBox, false, checkWsQuote);
+  if (r === -1 && failBox.f > failBox.pf) failBox.pf = failBox.f;
+  return r;
+}
+function hasPiiDirectOrphanCol(s, p, rEnd) {
+  return (
+    p < rEnd &&
+    s[p] === ':' &&
+    p + 1 < rEnd &&
+    !'/\\?#)]}|'.includes(s[p + 1]) &&
+    !RE_PII_DIRECT_ORPHAN_EXEMPT.test(s.slice(p + 1, Math.min(rEnd, p + 48)))
+  );
+}
+function hasPiiAngleChainOrphanCol(s, pIdx, rEnd, memo) {
+  if (pIdx >= rEnd) return false;
+  if (!'<>([:'.includes(s[pIdx])) return false;
+  if (memo.s !== -1 && memo.s <= pIdx && pIdx < memo.e) {
+    if (!memo.u || pIdx < memo.us) return memo.h >= pIdx;
+    if (memo.ha < pIdx) return false;
+    if (memo.h >= pIdx) return true;
+  }
+  let k = pIdx;
+  let hit = -1;
+  let hitAll = -1;
+  let endedUnclosed = false;
+  let unclStart = -1;
+  while (k < rEnd) {
+    const ch = s[k];
+    if (ch === '>') {
+      while (k < rEnd && s[k] === '>') k += 1;
+      continue;
+    }
+    if (ch === ':') {
+      if (hasPiiDirectOrphanCol(s, k, rEnd)) {
+        hit = k;
+        if (k > hitAll) hitAll = k;
+        break;
+      }
+      const cm = RE_PII_CHAIN_COLON_CONT.exec(s.slice(k + 1, Math.min(rEnd, k + 48)));
+      if (cm) {
+        k += 1 + cm[1].length;
+        continue;
+      }
+      break;
+    }
+    if (ch === '(' || ch === '[' || ch === '<') {
+      const dm = RE_PII_CHAIN_DEFANGED_TOK.exec(s.slice(k, Math.min(rEnd, k + 32)));
+      if (dm) {
+        k += dm[0].length;
+        continue;
+      }
+    }
+    if (ch !== '<') break;
+    let o = k;
+    while (o < rEnd && s[o] === '<') o += 1;
+    if (o < rEnd && isPiiInnerAngleUrl(s, o, rEnd)) {
+      if (memo.ng === -2 || o < memo.ngF || (memo.ng !== -1 && o > memo.ng)) {
+        memo.ngF = o;
+        memo.ng = s.indexOf('>', o);
+      }
+      if (memo.nl === -2 || o < memo.nlF || (memo.nl !== -1 && o > memo.nl)) {
+        memo.nlF = o;
+        memo.nl = s.indexOf('<', o);
+      }
+      const gt = memo.ng;
+      const lt = memo.nl;
+      if (gt !== -1 && gt < rEnd && (lt === -1 || lt >= rEnd || gt < lt)) {
+        let ge = gt;
+        while (ge < rEnd && s[ge] === '>') ge += 1;
+        k = ge;
+        continue;
+      }
+      if (gt === -1 || gt >= rEnd) break;
+    }
+    let d = 1;
+    let m = k + 1;
+    let seenDelim = false;
+    let sawNestedClose = false;
+    let hitBeforeDelim = -1;
+    let hitAny = -1;
+    while (m < rEnd && d > 0) {
+      const mc = s[m];
+      if (mc === '<') {
+        d += 1;
+        m += 1;
+        continue;
+      }
+      if (mc === '>') {
+        if (d >= 2) sawNestedClose = true;
+        d -= 1;
+        m += 1;
+        continue;
+      }
+      if (mc === ':') {
+        if (
+          m + 1 < rEnd &&
+          !'/\\?#)]}|>'.includes(s[m + 1]) &&
+          (s[m + 1] === '<' || !RE_PII_INNER_ORPHAN_EXEMPT.test(s.slice(m + 1, Math.min(rEnd, m + 48))))
+        ) {
+          hitAny = m;
+          if (!seenDelim || d >= 2 || sawNestedClose) hitBeforeDelim = m;
+        }
+      } else if (d === 1 && '/\\?#)]}|'.includes(mc)) {
+        seenDelim = true;
+      }
+      m += 1;
+    }
+    if (hitAny > hitAll) hitAll = hitAny;
+    if (d === 0) {
+      if (hitAny > hit) hit = hitAny;
+      k = m;
+      continue;
+    }
+    if (hitBeforeDelim > hit) hit = hitBeforeDelim;
+    endedUnclosed = true;
+    unclStart = k;
+    k = m;
+    break;
+  }
+  if (!endedUnclosed && k < rEnd) {
+    let tailAuthCol = false;
+    if (k > pIdx && !isPiiInnerAngleUrl(s, k, rEnd) && !RE_PII_AFTER_DELIM_SCHEME.test(s.slice(k, Math.min(rEnd, k + 13)))) {
+      let t = k;
+      let hasC = false;
+      while (
+        t < rEnd &&
+        !'/\\?#)]}|<>@"\''.includes(s[t]) &&
+        !(s[t] === '[' && (s.startsWith('[DEFANGED_DELIMITER]', t) || s.startsWith('[img:DEFANGED_DELIMITER]', t)))
+      ) {
+        if (s[t] === ':') hasC = true;
+        t += 1;
+      }
+      if (hasC && t < rEnd) {
+        const pf = memo.pf || (memo.pf = { f: -1 });
+        const hasPathTail =
+          '/\\'.includes(s[t]) ||
+          ('?#'.includes(s[t]) && t + 1 < rEnd) ||
+          (s[t] === '|' && pipePiiGtPathEndCached(s, t, rEnd, pf) !== -1) ||
+          ((s[t] === '>' || s[t] === '<' || s[t] === '[') && skipPiiCloserChainEnd(s, t, rEnd, pf, true) !== -1);
+        if (hasPathTail) {
+          let se = t;
+          for (let c = t - 1; c >= k; c -= 1) {
+            if (s[c] === ':') {
+              const sg = s.slice(c + 1, se);
+              if (sg && !/^\d{1,5}$/.test(sg) && !RE_PII_INNER_ORPHAN_EXEMPT.test(s.slice(c + 1, Math.min(rEnd, c + 48)))) {
+                tailAuthCol = true;
+                break;
+              }
+              se = c;
+            }
+          }
+        }
+      }
+    }
+    if (
+      hasPiiDirectOrphanCol(s, k, rEnd) ||
+      tailAuthCol ||
+      (k > pIdx &&
+        (s[k] === '/' ||
+          s[k] === '\\' ||
+          ((s[k] === '?' || s[k] === '#') && k + 1 < rEnd) ||
+          (s[k] === '|' && pipePiiGtPathEndCached(s, k, rEnd, memo.pf || (memo.pf = { f: -1 })) !== -1)))
+    ) {
+      hit = k;
+      if (k > hitAll) hitAll = k;
+    }
+  }
+  if (k > memo.e || memo.s === -1 || (memo.u && (!endedUnclosed || unclStart > memo.us))) {
+    memo.s = pIdx;
+    memo.e = k;
+    memo.h = hit;
+    memo.ha = hitAll;
+    memo.u = endedUnclosed;
+    memo.us = unclStart;
+  }
+  return hit >= pIdx;
+}
+function isPiiBenignHtmlBreakAt(src, pos, afterIdx, firstColon, wsEnd, chainMemo, isIpv6Host = false) {
+  if (src[pos] === '>') {
+    if (firstColon < afterIdx) {
+      const hostPart = src.slice(afterIdx, pos);
+      if (!(isIpv6Host || hostPart.includes('.') || /^localhost$/i.test(hostPart))) return false;
+    } else {
+      if (firstColon === pos - 1) return false;
+      const hostPart = src.slice(afterIdx, firstColon);
+      const portPart = src.slice(firstColon + 1, pos);
+      if (!(/^\d{1,5}$/.test(portPart) && (isIpv6Host || hostPart.includes('.') || /^localhost$/i.test(hostPart)))) return false;
+    }
+    return !hasPiiAngleChainOrphanCol(src, pos, wsEnd, chainMemo);
+  }
+  if (src[pos] !== '<') return false;
+  const tm = RE_PII_SAFE_HTML_TAG.exec(src.slice(pos, pos + 16));
+  if (!tm) return false;
+  if (firstColon >= afterIdx) {
+    if (firstColon === pos - 1) return false;
+    const hostPart = src.slice(afterIdx, firstColon);
+    const portPart = src.slice(firstColon + 1, pos);
+    if (!(/^\d{1,5}$/.test(portPart) && (isIpv6Host || hostPart.includes('.') || /^localhost$/i.test(hostPart)))) return false;
+  }
+  const afterTag = pos + tm[0].length;
+  if (afterTag < wsEnd && (src[afterTag] === '/' || src[afterTag] === '\\' || ((src[afterTag] === '?' || src[afterTag] === '#') && afterTag + 1 < wsEnd))) {
+    return false;
+  }
+  return !hasPiiAngleChainOrphanCol(src, afterTag, wsEnd, chainMemo);
+}
+const RE_PII_ORPHAN_STOP = /[ \t\n\r\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"'<>]/g;
+const RE_PII_WS_ONLY = /[ \t\n\r\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]/g;
 
 const RE_PHONE_INTL =
   /(?<![0-9A-Za-z+])\+[1-9][0-9]{0,2}[ .-]\(?[0-9]{2,4}\)?[ .-][0-9]{3,4}[ .-][0-9]{3,4}(?![0-9A-Za-z])/g;
@@ -401,7 +1004,7 @@ const RE_PRIVATE_IP =
   /(?<![0-9A-Za-z.])(10(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}|172\.(?:1[6-9]|2[0-9]|3[01])(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){2}|192\.168(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){2})(?![0-9A-Za-z.])/g;
 
 const RE_LOCAL_PATH =
-  /(?<![A-Za-z0-9_])(?:(\/(?:Users|home)\/)([A-Za-z0-9._-]{1,48})(\/)?|([A-Za-z]:\\Users\\)([A-Za-z0-9._-]{1,48})(\\)?)/g;
+  /(?<![A-Za-z0-9_:/\\])(?:(\/(?:Users|home)\/)([A-Za-z0-9._-]{1,48})(\/)?|([A-Za-z]:\\Users\\)([A-Za-z0-9._-]{1,48})(\\)?)/g;
 
 function looksLikeBase64KeyChunk(tok) {
   if (tok.length >= 24) return true;
@@ -444,7 +1047,15 @@ function findPemBlockEnd(src, hdrEnd) {
   return pos;
 }
 
+function rfindPiiChar(s, code, start, end) {
+  for (let k = end - 1; k >= start; k -= 1) {
+    if (s.charCodeAt(k) === code) return k;
+  }
+  return -1;
+}
+
 function maskHostPort(hostPort) {
+  if (!hostPort || hostPort.startsWith(':')) return `[redacted]${hostPort || ''}`;
   const ipm = RE_PRIVATE_IP_HOST.exec(hostPort);
   if (!ipm) return hostPort;
   const parts = ipm[1].split('.');
@@ -502,99 +1113,1161 @@ function collectMatchesInText(src, cpIdx) {
     pushMatch(m.index, m.index + m[0].length, 'SOPHON-PII-001', 'google_api_key', 'high', `AIza****${m[0].slice(-4)}`);
   }
 
-  // Generic RFC 3986 / WHATWG credentialed URI parser (handles special single-slash/backslash schemes, sftp/ssh/ldap/smtp/mssql, empty-user redis://:pass@, single-token userinfo, IPv6, email users, '@' & '|' in password)
-  const isLikelySingleTokenUserinfo = (u) => {
-    if (u.length < 8 || u.length > 128) return false;
-    const low = u.toLowerCase();
-    if (PLACEHOLDER_PASSWORDS.has(low) || low.includes('example') || /^[*xX]+$/.test(u)) return false;
-    return /[0-9]/.test(u) || (/[A-Z]/.test(u) && /[a-z]/.test(u)) || /[_~+=-]/.test(u) || u.length >= 16;
+  // Generic RFC 3986 / WHATWG credentialed URI parser (handles special single-slash/backslash schemes, sftp/ssh/ldap/smtp/mssql, empty-user redis://:pass@, single-token userinfo, IPv6, email users, '@' & '|' in password, code-point bounds & O(N) watermarks)
+  const RE_PII_EXAMPLE_PLACEHOLDER =
+    /^(?:(?:my|your|test|dummy|fake|sample)[_.-]?)?example(?:[_.-]?(?:pass(?:word)?|secret|token|key|api[_.-]?key|auth|cred(?:ential)?|user|value|string|1234?5?6?|0+))?$/i;
+  const isValidPiiHostLen = (h) => {
+    const hCp = cpLenStr(h);
+    const maxLen = h.includes('%') ? 759 : 253;
+    return hCp >= 1 && hCp <= maxLen;
   };
-  RE_URI_SCHEME.lastIndex = 0;
-  while ((m = RE_URI_SCHEME.exec(src)) !== null) {
-    const scheme = (m[1] || m[2]).toLowerCase();
-    const authStart = m.index + m[0].length;
-    const scanLimit = Math.min(src.length, authStart + 512);
+  const isLikelySingleTokenUserinfo = (u) => {
+    const uLen = cpLenStr(u);
+    if (uLen >= 2 && uLen <= 128 && (u.endsWith('<') || u.endsWith('>') || u.includes('#'))) return true;
+    if (uLen < 8 || uLen > 128) return false;
+    const low = u.toLowerCase();
+    if (!u.includes('@') && (PLACEHOLDER_PASSWORDS.has(low) || RE_PII_EXAMPLE_PLACEHOLDER.test(low) || /^[*xX]+$/.test(u))) return false;
+    return /[0-9]/.test(u) || (/[A-Z]/.test(u) && /[a-z]/.test(u)) || /[_~+=-]/.test(u) || uLen >= 16;
+  };
+  const scanPiiAuthority = (authStart, scanLimit, hasSlashes = true, scheme = '', urlStart = authStart) => {
     let authEnd = authStart;
+    let seenColon = false;
+    let inB = 0;
+    let inP = 0;
+    let inC = 0;
+    let stoppedEarly = false;
+    let hostStart = authStart;
+    let hostDirty = false;
+    const credMemo = { start: -1, stop: -1, lastAt: -1, lastColonBeforeAt: -1, hasTail: false, lastNonEmailAt: -1 };
+    const isHostDone = (idx) => !hostDirty && idx > hostStart && idx - hostStart <= 260 && RE_PLAIN_PII_HOST.test(src.slice(hostStart, idx));
+    const shouldBreakHost = (idx, nextIdx) =>
+      isHostDone(idx) && !continuesPiiCredAuthority(src, nextIdx, scanLimit, credMemo);
+    const qk0 = isPiiQuotedStart(src, authEnd, urlStart, scanLimit);
+    if (qk0 > authEnd) {
+      authEnd = qk0;
+      hostDirty = true;
+    }
     while (authEnd < scanLimit) {
       const ch = src[authEnd];
-      if (/\s/.test(ch) || ch === '/' || ch === '?' || ch === '#' || ch === '"' || ch === "'" || ch === '<' || ch === '>' || ch === '\\') {
+      if (ch === '#') {
+        if (inB > 0 || continuesPiiCredAuthority(src, authEnd + 1, scanLimit, credMemo)) {
+          hostDirty = true;
+          authEnd += 1;
+          continue;
+        }
+        stoppedEarly = true;
         break;
       }
+      if (/\s/.test(ch) || ch === '/' || ch === '?' || ch === '"' || ch === "'" || ch === '\\') {
+        stoppedEarly = true;
+        break;
+      }
+      if (ch === '>') {
+        if (
+          shouldBreakHost(authEnd, authEnd + 1) ||
+          RE_PII_AFTER_DELIM_SCHEME.test(src.slice(authEnd + 1, Math.min(scanLimit, authEnd + 13)))
+        ) {
+          stoppedEarly = true;
+          break;
+        }
+        hostDirty = true;
+        authEnd += 1;
+        continue;
+      }
+      if (ch === '@') {
+        hostStart = authEnd + 1;
+        hostDirty = false;
+        authEnd += 1;
+        continue;
+      }
+      if (ch === '<') {
+        let k = authEnd + 1;
+        while (k < scanLimit && !/\s/.test(src[k]) && src[k] !== '>' && src[k] !== '<' && src[k] !== '@') {
+          k += 1;
+        }
+        if (k < scanLimit && src[k] === '>') {
+          let gEnd = k;
+          while (gEnd < scanLimit && src[gEnd] === '>') gEnd += 1;
+          if (shouldBreakHost(authEnd, gEnd)) {
+            stoppedEarly = true;
+            break;
+          }
+          if (gEnd < scanLimit) {
+            hostDirty = true;
+            authEnd = gEnd;
+            continue;
+          }
+        }
+        if (RE_PII_AFTER_DELIM_SCHEME.test(src.slice(authEnd + 1, Math.min(scanLimit, authEnd + 13)))) {
+          stoppedEarly = true;
+          break;
+        }
+        hostDirty = true;
+        authEnd += 1;
+        continue;
+      }
+      if (ch === '[') {
+        inB += 1;
+      } else if (ch === ']') {
+        if (inB > 0) {
+          inB -= 1;
+        } else if (
+          (authEnd + 1 < scanLimit && src[authEnd + 1] === '(') ||
+          shouldBreakHost(authEnd, authEnd + 1) ||
+          RE_PII_AFTER_DELIM_SCHEME.test(src.slice(authEnd + 1, Math.min(scanLimit, authEnd + 13)))
+        ) {
+          stoppedEarly = true;
+          break;
+        } else {
+          hostDirty = true;
+        }
+      } else if (ch === '(') {
+        inP += 1;
+      } else if (ch === ')') {
+        if (inP > 0) {
+          inP -= 1;
+        } else if (
+          shouldBreakHost(authEnd, authEnd + 1) ||
+          RE_PII_AFTER_DELIM_SCHEME.test(src.slice(authEnd + 1, Math.min(scanLimit, authEnd + 13)))
+        ) {
+          stoppedEarly = true;
+          break;
+        } else {
+          hostDirty = true;
+        }
+      } else if (ch === '{') {
+        inC += 1;
+      } else if (ch === '}') {
+        if (inC > 0) {
+          inC -= 1;
+        } else if (
+          shouldBreakHost(authEnd, authEnd + 1) ||
+          RE_PII_AFTER_DELIM_SCHEME.test(src.slice(authEnd + 1, Math.min(scanLimit, authEnd + 13)))
+        ) {
+          stoppedEarly = true;
+          break;
+        } else {
+          hostDirty = true;
+        }
+      } else if (ch === '|') {
+        if (
+          shouldBreakHost(authEnd, authEnd + 1) ||
+          RE_PII_AFTER_DELIM_SCHEME.test(src.slice(authEnd + 1, Math.min(scanLimit, authEnd + 13)))
+        ) {
+          stoppedEarly = true;
+          break;
+        }
+        hostDirty = true;
+      } else if (ch === ';' || ch === ',') {
+        if (
+          shouldBreakHost(authEnd, authEnd + 1) ||
+          RE_PII_AFTER_DELIM_SCHEME.test(src.slice(authEnd + 1, Math.min(scanLimit, authEnd + 13))) ||
+          (!seenColon && (!continuesPiiCredAuthority(src, authEnd + 1, scanLimit, credMemo) || (!hasSlashes && scheme === 'file')))
+        ) {
+          stoppedEarly = true;
+          break;
+        }
+        hostDirty = true;
+      }
+      if (ch === ':') seenColon = true;
       authEnd += 1;
     }
-    if (authEnd <= authStart) continue;
-    const authority = src.slice(authStart, authEnd);
-    const atIdx = authority.lastIndexOf('@');
-    if (atIdx <= 0) continue;
-    const hostTail = authority.slice(atIdx + 1);
-    const hm = RE_HOST_PORT_PREFIX.exec(hostTail);
-    if (!hm) continue;
-    const hostOnly = hm[1];
-    if (hostOnly.length < 2 || hostOnly.length > 128) continue;
-    const hostPort = hm[0];
-    const spanEnd = authStart + atIdx + 1 + hostPort.length;
-    const userinfo = authority.slice(0, atIdx);
-    const colonIdx = userinfo.indexOf(':');
-    if (colonIdx < 0) {
-      if (!isLikelySingleTokenUserinfo(userinfo)) continue;
-      const safeHost = maskHostPort(hostPort);
-      pushMatch(m.index, spanEnd, 'SOPHON-PII-001', 'credentialed_uri', 'high', `${scheme}://****@${safeHost}`);
-      RE_URI_SCHEME.lastIndex = spanEnd;
-      continue;
+    return [authEnd, stoppedEarly];
+  };
+  const cpWindowEnd = (startUtf16, maxCps) => {
+    if (!cpIdx) return Math.min(src.length, startUtf16 + maxCps);
+    const startCp = cpIdx.utf16ToCp[startUtf16];
+    return cpIdx.cpToUtf16[Math.min(cpIdx.cpLen, startCp + maxCps)];
+  };
+  const cpBackWindowStart = (targetUtf16, maxCps) => {
+    if (!cpIdx) return Math.max(0, targetUtf16 - maxCps);
+    const targetCp = cpIdx.utf16ToCp[targetUtf16];
+    return cpIdx.cpToUtf16[Math.max(0, targetCp - maxCps)];
+  };
+  const resolvePiiCredCandidate = (authority, authStart, setNoAtStopUntil, hasTailAfterAuth = false) => {
+    const origLastAt = authority.lastIndexOf('@');
+    if (origLastAt <= 0) {
+      if (origLastAt === 0) setNoAtStopUntil(authStart + 1);
+      return null;
     }
-    const user = userinfo.slice(0, colonIdx);
-    const pass = userinfo.slice(colonIdx + 1);
-    if (user.length > 128 || pass.length < 2 || pass.length > 128) continue;
-    const lowPass = pass.toLowerCase();
-    if (PLACEHOLDER_PASSWORDS.has(lowPass) || lowPass.includes('example') || /^[*xX]+$/.test(pass)) continue;
-    const safeHost = maskHostPort(hostPort);
-    pushMatch(m.index, spanEnd, 'SOPHON-PII-001', 'credentialed_uri', 'high', `${scheme}://***:****@${safeHost}`);
-    RE_URI_SCHEME.lastIndex = spanEnd;
+    let atIdx = origLastAt;
+    let sawValidHost = false;
+    let lastJumpTarget = -1;
+    let validTries = 0;
+    while (atIdx > 0 && validTries < 8) {
+      const rawAfterAt = authority.slice(atIdx + 1);
+      let hm = rawAfterAt ? matchHostPortPrefix(rawAfterAt) : null;
+      let hostSpanLen = hm ? hm[0].length : rawAfterAt.length;
+      let angleEmptyOk = false;
+      if (!hm && rawAfterAt && (rawAfterAt[0] === '<' || rawAfterAt[0] === '>')) {
+        const tagLead = /^(?:<[^<>\s@"'/\\?#]*>+|>+)+/.exec(rawAfterAt);
+        if (tagLead && tagLead[0].length < rawAfterAt.length) {
+          const hm2 = matchHostPortPrefix(rawAfterAt.slice(tagLead[0].length));
+          if (hm2) {
+            hm = hm2;
+            hostSpanLen = tagLead[0].length + hm2[0].length;
+            while (hostSpanLen < rawAfterAt.length && rawAfterAt[hostSpanLen] === '>') hostSpanLen += 1;
+          }
+        }
+        if (!hm) {
+          let leadLen = 0;
+          while (leadLen < rawAfterAt.length && (rawAfterAt[leadLen] === '<' || rawAfterAt[leadLen] === '>')) leadLen += 1;
+          if (leadLen < rawAfterAt.length) {
+            const hm2 = matchHostPortPrefix(rawAfterAt.slice(leadLen));
+            if (hm2) {
+              hm = hm2;
+              hostSpanLen = leadLen + hm2[0].length;
+              while (hostSpanLen < rawAfterAt.length && rawAfterAt[hostSpanLen] === '>') hostSpanLen += 1;
+            }
+          }
+        }
+        if (!hm && hasTailAfterAuth && /^(?:<[^<>\s@"'/\\?#]*>|[<>])+(?::\d{1,5})?$/.test(rawAfterAt)) {
+          angleEmptyOk = true;
+          hostSpanLen = rawAfterAt.length;
+        }
+      }
+      let nextSearchBefore = atIdx - 1;
+      const trailingCloserOrEmpty = !hm && (rawAfterAt.length === 0 || ')]}|'.includes(rawAfterAt[0]));
+      if (trailingCloserOrEmpty) hostSpanLen = 0;
+      const shortOrEmptyHostOk =
+        trailingCloserOrEmpty ||
+        (hasTailAfterAuth &&
+          (rawAfterAt.length === 0 ||
+            angleEmptyOk ||
+            /^:\d{1,5}$/.test(rawAfterAt) ||
+            (hm !== null && cpLenStr(hm[1]) <= 253))) ||
+        (hm !== null &&
+          cpLenStr(hm[1]) <= 253 &&
+          hostSpanLen < rawAfterAt.length &&
+          ':<>[](){}|'.includes(rawAfterAt[hostSpanLen]));
+      if ((hm && isValidPiiHostLen(hm[1])) || shortOrEmptyHostOk) {
+        sawValidHost = true;
+        const hostPort = hm ? hm[0] : (angleEmptyOk || trailingCloserOrEmpty ? '' : rawAfterAt);
+        const spanEnd = authStart + atIdx + 1 + hostSpanLen;
+        const userinfo = authority.slice(0, atIdx);
+        const colonIdx = userinfo.indexOf(':');
+        if (colonIdx < 0) {
+          if (!trailingCloserOrEmpty || hasTailAfterAuth) {
+            const uCpLen = cpLenStr(userinfo);
+            if (uCpLen > 128) {
+              const capIdx = cpWindowEnd(authStart, 128) - authStart;
+              if (capIdx < nextSearchBefore) nextSearchBefore = capIdx;
+            } else {
+              validTries += 1;
+              if (isLikelySingleTokenUserinfo(userinfo)) {
+                return { spanEnd, hostPort, hasColon: false };
+              }
+            }
+          }
+        } else {
+          const user = userinfo.slice(0, colonIdx);
+          const pass = userinfo.slice(colonIdx + 1);
+          const userCpLen = cpLenStr(user);
+          const passCpLen = cpLenStr(pass);
+          if (userCpLen <= 128 && passCpLen >= 2 && passCpLen <= 128) {
+            validTries += 1;
+            const lowPass = pass.toLowerCase();
+            const isPlaceholder =
+              (!pass.includes('@') &&
+                (PLACEHOLDER_PASSWORDS.has(lowPass) || RE_PII_EXAMPLE_PLACEHOLDER.test(lowPass) || /^[*xX]+$/.test(pass))) ||
+              (trailingCloserOrEmpty && !hasTailAfterAuth && /^\d{1,5}$/.test(pass));
+            if (!isPlaceholder) {
+              return { spanEnd, hostPort, hasColon: true };
+            }
+            if (RE_PII_EXAMPLE_PLACEHOLDER.test(lowPass)) {
+              const lastEx = userinfo.toLowerCase().lastIndexOf('example');
+              if (lastEx >= 0 && authStart + lastEx + 1 > lastJumpTarget) lastJumpTarget = authStart + lastEx + 1;
+            }
+          } else if (userCpLen > 128 || passCpLen > 128) {
+            const absLastAt = authStart + atIdx;
+            let jt = cpBackWindowStart(absLastAt, 258);
+            if (passCpLen > 128) {
+              const minValidColon = cpBackWindowStart(absLastAt, 129);
+              if (minValidColon > authStart) {
+                const colonBeforeWin = rfindPiiChar(src, 58, authStart, minValidColon);
+                if (colonBeforeWin >= authStart) jt = Math.max(jt, colonBeforeWin + 1);
+              }
+              const maxPassAt = cpWindowEnd(authStart + colonIdx + 1, 128) - authStart;
+              if (maxPassAt < nextSearchBefore) nextSearchBefore = maxPassAt;
+            } else if (userCpLen > 128) {
+              if (colonIdx - 1 < nextSearchBefore) nextSearchBefore = colonIdx - 1;
+            }
+            if (jt > lastJumpTarget) lastJumpTarget = jt;
+          } else {
+            validTries += 1;
+          }
+        }
+      }
+      atIdx = nextSearchBefore >= 0 ? authority.lastIndexOf('@', nextSearchBefore) : -1;
+    }
+    if (!sawValidHost && atIdx <= 0) {
+      setNoAtStopUntil(authStart + origLastAt + 1);
+    } else if (lastJumpTarget > 0 && atIdx <= 0) {
+      setNoAtStopUntil(lastJumpTarget);
+    }
+    return null;
+  };
+  if (src.includes('@')) {
+    let nextAt = src.indexOf('@');
+    let noAtStopUntil = -1;
+    const bumpNoAt = (val) => {
+      if (val > noAtStopUntil) noAtStopUntil = val;
+    };
+    RE_URI_SCHEME.lastIndex = 0;
+    while ((m = RE_URI_SCHEME.exec(src)) !== null) {
+      let leadLen = 0;
+      let scheme = '';
+      if (m[1]) {
+        const sp = splitPiiSchemePrefix(m[1]);
+        if (!sp) continue;
+        leadLen = sp[0];
+        scheme = sp[1].toLowerCase();
+      } else {
+        scheme = (m[2] || m[3]).toLowerCase();
+      }
+      const spanStart = m.index + leadLen;
+      const authStart = m.index + m[0].length;
+      if (authStart < noAtStopUntil) {
+        if (noAtStopUntil - 72 > RE_URI_SCHEME.lastIndex) RE_URI_SCHEME.lastIndex = noAtStopUntil - 72;
+        continue;
+      }
+      if (nextAt < authStart) {
+        nextAt = src.indexOf('@', authStart);
+        if (nextAt === -1) break;
+      }
+      const scanLimit = cpWindowEnd(authStart, 1024);
+      if (nextAt >= scanLimit) {
+        RE_URI_SCHEME.lastIndex = Math.max(authStart, cpBackWindowStart(nextAt, 1024));
+        continue;
+      }
+      const hasSlashes = Boolean(m[1] || m[2]);
+      const [authEnd, stoppedEarly] = scanPiiAuthority(authStart, scanLimit, hasSlashes, scheme, spanStart);
+      if (authEnd <= nextAt) {
+        if (stoppedEarly && authEnd > noAtStopUntil) noAtStopUntil = authEnd;
+        continue;
+      }
+      if (authEnd <= authStart) continue;
+      const hasTailAfterAuth =
+        authEnd < src.length &&
+        (src[authEnd] === '/' ||
+          src[authEnd] === '\\' ||
+          ((src[authEnd] === '?' || src[authEnd] === '#') && authEnd + 1 < src.length && !/[\s"'<>]/.test(src[authEnd + 1])));
+      const cand = resolvePiiCredCandidate(src.slice(authStart, authEnd), authStart, bumpNoAt, hasTailAfterAuth);
+      if (!cand) continue;
+      const safeHost = maskHostPort(cand.hostPort);
+      const safeScheme = scheme.length > 25 || RE_PII_SECRET_SCHEME.test(scheme) ? 'redacted-scheme' : scheme;
+      pushMatch(
+        spanStart,
+        cand.spanEnd,
+        'SOPHON-PII-001',
+        'credentialed_uri',
+        'high',
+        `${safeScheme}://${cand.hasColon ? '***:****@' : '****@'}${safeHost}`,
+      );
+      RE_URI_SCHEME.lastIndex = cand.spanEnd;
+    }
+
+    // Credentialed protocol-relative (//u:pw@host) and UNC (\\u:pw@host\share) authorities
+    nextAt = src.indexOf('@');
+    noAtStopUntil = -1;
+    RE_PROTO_REL_OR_UNC.lastIndex = 0;
+    while ((m = RE_PROTO_REL_OR_UNC.exec(src)) !== null) {
+      if (m.index > 0 && src[m.index - 1] === ':' && hasPiiSchemeBeforeColon(src, m.index - 1)) continue;
+      const prefix = m[1];
+      const authStart = m.index + prefix.length;
+      if (authStart < noAtStopUntil) {
+        if (noAtStopUntil - 4 > RE_PROTO_REL_OR_UNC.lastIndex) RE_PROTO_REL_OR_UNC.lastIndex = noAtStopUntil - 4;
+        continue;
+      }
+      if (nextAt < authStart) {
+        nextAt = src.indexOf('@', authStart);
+        if (nextAt === -1) break;
+      }
+      const scanLimit = cpWindowEnd(authStart, 1024);
+      if (nextAt >= scanLimit) {
+        RE_PROTO_REL_OR_UNC.lastIndex = Math.max(authStart, cpBackWindowStart(nextAt, 1024));
+        continue;
+      }
+      const [authEnd, stoppedEarly] = scanPiiAuthority(authStart, scanLimit, true, '', m.index);
+      if (authEnd <= nextAt) {
+        if (stoppedEarly && authEnd > noAtStopUntil) noAtStopUntil = authEnd;
+        continue;
+      }
+      if (authEnd <= authStart) continue;
+      const hasTailAfterAuth =
+        authEnd < src.length &&
+        (src[authEnd] === '/' ||
+          src[authEnd] === '\\' ||
+          ((src[authEnd] === '?' || src[authEnd] === '#') && authEnd + 1 < src.length && !/[\s"'<>]/.test(src[authEnd + 1])));
+      const cand = resolvePiiCredCandidate(src.slice(authStart, authEnd), authStart, bumpNoAt, hasTailAfterAuth);
+      if (!cand) continue;
+      const maskedPrefix = prefix.startsWith('\\\\') ? 'UNC://' : '//';
+      const safeHost = maskHostPort(cand.hostPort);
+      pushMatch(
+        m.index,
+        cand.spanEnd,
+        'SOPHON-PII-001',
+        'credentialed_uri',
+        'high',
+        `${maskedPrefix}${cand.hasColon ? '***:****@' : '****@'}${safeHost}`,
+      );
+      RE_PROTO_REL_OR_UNC.lastIndex = cand.spanEnd;
+    }
   }
 
-  // Credentialed protocol-relative (//u:pw@host) and UNC (\\u:pw@host\share) authorities
-  RE_PROTO_REL_OR_UNC.lastIndex = 0;
-  while ((m = RE_PROTO_REL_OR_UNC.exec(src)) !== null) {
-    const prefix = m[1];
-    const authStart = m.index + prefix.length;
-    const scanLimit = Math.min(src.length, authStart + 512);
-    let authEnd = authStart;
-    while (authEnd < scanLimit) {
-      const ch = src[authEnd];
-      if (/\s/.test(ch) || ch === '/' || ch === '?' || ch === '#' || ch === '"' || ch === "'" || ch === '<' || ch === '>' || ch === '\\') {
+  // SOPHON-PII-001a: Secret-in-scheme URIs even without valid '@' credential (e.g. AKIA...https://u:p@e.co/x, ghp_...://evil.com, AKIA...://)
+  if (src.includes('://') || src.includes(':\\\\')) {
+    RE_URI_SCHEME.lastIndex = 0;
+    while ((m = RE_URI_SCHEME.exec(src)) !== null) {
+      if (!m[1]) continue;
+      const sp = splitPiiSchemePrefix(m[1]);
+      if (!sp || !sp[2]) continue;
+      const spanStart = m.index + sp[0];
+      const afterSch = m.index + m[0].length;
+      let end = extendCredentialedUriEnd(src, spanStart, afterSch);
+      if (end === afterSch) {
+        let k = afterSch;
+        while (k < src.length && !RE_PII_AUTH_WS_OR_QUOTE.test(src[k]) && !'<>)]}|'.includes(src[k])) k += 1;
+        end = k;
+      }
+      pushMatch(spanStart, end, 'SOPHON-PII-001', 'credentialed_uri', 'high', 'redacted-scheme://[redacted]');
+      RE_URI_SCHEME.lastIndex = Math.max(afterSch, end);
+    }
+  }
+
+  // SOPHON-PII-001b: @-less / split-run orphan credentialed URIs (e.g. redis://:pass, //:pass/exfil, /\u:pass, \\u:pass, https://u:<pass>)
+  if (
+    src.includes(':') &&
+    (src.includes('/') || src.includes('\\') || src.includes('?') || src.includes('#') || src.includes('<') || src.includes('>') || src.includes('~'))
+  ) {
+    let oRunEnd = -1;
+    let oWsEnd = -1;
+    let oNextGt = -2;
+    let oNextLt = -2;
+    let oNextCol = -2;
+    let oNextAt = -2;
+    let noOrphanUntil = -1;
+    let noOrphanLtUntil = -1;
+    const oZeroState = { wsEnd: -1, lastCue: -1, lastTilde: -1, nextCol: -2, nextStop: -2 };
+    const oChainMemo = { s: -1, e: -1, h: -1, ha: -1, u: false, us: -1, ng: -2, nl: -2, ngF: -1, nlF: -1 };
+    const oAngle = { toK: -1, builtFrom: -1, closeMap: null, noChildColUntil: -1 };
+    const runAuthPipeFail = { f: -1, base: -1 };
+    const runSpanPipeFail = { f: -1, base: -1 };
+    RE_PII_ORPHAN_CRED_PREFIX.lastIndex = 0;
+    while ((m = RE_PII_ORPHAN_CRED_PREFIX.exec(src)) !== null) {
+      let lead = '';
+      let sch = '';
+      if (m[1]) {
+        const sp = splitPiiSchemePrefix(m[1]);
+        if (!sp) {
+          RE_PII_ORPHAN_CRED_PREFIX.lastIndex = m.index + m[1].length + 1;
+          continue;
+        }
+        lead = m[1].slice(0, sp[0]);
+        sch = sp[1];
+      } else {
+        sch = m[3] || m[6] || '';
+      }
+      const slashes = m[2] || m[4] || m[5] || '';
+      const isZeroSlash = Boolean(m[6]);
+      const isProtoOrUnc = Boolean(m[5]);
+      const isUncOrphan = Boolean(m[5] && m[5].startsWith('\\\\'));
+      const urlStart = m.index + lead.length;
+      const afterIdx = m.index + m[0].length;
+      if (afterIdx >= src.length) break;
+      const qkOrph = isPiiQuotedStart(src, afterIdx, urlStart, src.length);
+      if (isZeroSlash && qkOrph === -1 && !hasPiiZeroSlashOrphanOk(src, afterIdx, oZeroState)) {
+        RE_PII_ORPHAN_CRED_PREFIX.lastIndex = afterIdx;
+        continue;
+      }
+      if (isProtoOrUnc && urlStart > 0 && src[urlStart - 1] === ':' && hasPiiSchemeBeforeColon(src, urlStart - 1)) {
+        RE_PII_ORPHAN_CRED_PREFIX.lastIndex = afterIdx;
+        continue;
+      }
+      let hasLeadLt = urlStart > 0 && src[urlStart - 1] === '<';
+      if (afterIdx < noOrphanUntil || (hasLeadLt && afterIdx < noOrphanLtUntil)) {
+        RE_PII_ORPHAN_CRED_PREFIX.lastIndex = afterIdx;
+        continue;
+      }
+      if (sch && RE_PII_ALREADY_DEF_SCHEME.test(sch) && !RE_PII_SECRET_SCHEME.test(sch) && src.startsWith('[redacted]', afterIdx)) {
+        RE_PII_ORPHAN_CRED_PREFIX.lastIndex = afterIdx;
+        continue;
+      }
+      if (/^file$/i.test(sch) && (slashes.length >= 3 || /^[A-Za-z]:[\\/]/.test(src.slice(afterIdx, afterIdx + 3)))) {
+        RE_PII_ORPHAN_CRED_PREFIX.lastIndex = afterIdx;
+        continue;
+      }
+      let scanFrom = qkOrph > afterIdx ? qkOrph : afterIdx;
+      let isIpv6Host = false;
+      if (src[afterIdx] === '[') {
+        const im = RE_PII_IPV6_LIT_AT.exec(src.slice(afterIdx, Math.min(src.length, afterIdx + 66)));
+        if (im) {
+          scanFrom = afterIdx + im[0].length;
+          isIpv6Host = true;
+        } else {
+          const phm = RE_PII_SKIP_PH_AT.exec(src.slice(afterIdx, Math.min(src.length, afterIdx + 80)));
+          if (phm) {
+            scanFrom = afterIdx + phm[0].length;
+          } else if (RE_PII_PH_AT.test(src.slice(afterIdx, Math.min(src.length, afterIdx + 32)))) {
+            RE_PII_ORPHAN_CRED_PREFIX.lastIndex = afterIdx;
+            continue;
+          }
+        }
+      }
+      if (scanFrom >= oRunEnd) {
+        RE_PII_ORPHAN_STOP.lastIndex = scanFrom;
+        const sm = RE_PII_ORPHAN_STOP.exec(src);
+        oRunEnd = sm ? sm.index : src.length;
+      }
+      let db = 0;
+      let dp = 0;
+      let dc = 0;
+      const openStk = [];
+      let malformedB = false;
+      let closedInnerCol = -1;
+      let firstBracketPos = -1;
+      let firstColon = -1;
+      let sawAt = false;
+      let unwrappedSingleSlash = false;
+      let authEnd = oRunEnd;
+      let extendedAngle = false;
+      let authUnclosedLt = false;
+      const resolveUnclosedColon = () => {
+        if (firstColon !== -1) return;
+        for (let si = 0; si < openStk.length; si += 1) {
+          if (openStk[si][1] !== -1) {
+            firstColon = openStk[si][1];
+            return;
+          }
+        }
+      };
+      const markMalformed = () => {
+        malformedB = true;
+        resolveUnclosedColon();
+      };
+      let curEnd = oRunEnd;
+      let authGtOkEnd = -1;
+      const authPipeFail = runAuthPipeFail;
+      if (authPipeFail.base < 0 || afterIdx < authPipeFail.base) authPipeFail.base = afterIdx;
+      const scanAuth = (fromK, toK) => {
+        for (let k = fromK; k < toK; k += 1) {
+          const ch = src[k];
+          if (ch === '@' && !unwrappedSingleSlash) {
+            sawAt = true;
+            authEnd = k;
+            return;
+          }
+          if (ch === '"' || ch === "'") {
+            authEnd = k;
+            return;
+          }
+          if (ch === '[' || ch === '(' || ch === '<') {
+            const rm = RE_PII_RAW_INST_SYS_AT.exec(src.slice(k, Math.min(src.length, k + 24)));
+            if (rm) {
+              const rmEnd = k + rm[0].length;
+              if (rmEnd > toK) {
+                RE_PII_ORPHAN_STOP.lastIndex = rmEnd;
+                const smx = RE_PII_ORPHAN_STOP.exec(src);
+                const nextStop = smx ? smx.index : src.length;
+                if (extendedAngle) {
+                  RE_PII_WS_ONLY.lastIndex = rmEnd;
+                  const wmx = RE_PII_WS_ONLY.exec(src);
+                  oWsEnd = wmx ? wmx.index : src.length;
+                  toK = curEnd = oWsEnd;
+                } else {
+                  oRunEnd = nextStop;
+                  toK = curEnd = oRunEnd;
+                }
+              }
+              k = rmEnd - 1;
+              continue;
+            }
+          }
+          if (ch === '<') {
+            if (oNextGt !== -1 && oNextGt <= k) oNextGt = src.indexOf('>', k + 1);
+            if (oNextLt !== -1 && oNextLt <= k) oNextLt = src.indexOf('<', k + 1);
+            if (oNextGt !== -1 && oNextGt < toK && (oNextLt === -1 || oNextGt < oNextLt)) {
+              for (let t = k + 1; t < oNextGt; t += 1) {
+                const tc = src[t];
+                if (tc === '@' && !unwrappedSingleSlash) {
+                  sawAt = true;
+                  authEnd = t;
+                  return;
+                }
+                if (tc === ':' && firstColon === -1) firstColon = t;
+              }
+              k = oNextGt;
+              continue;
+            }
+            let closeIdx = -1;
+            if (oNextGt !== -1 && oNextGt < toK) {
+              if (oAngle.toK !== toK || oAngle.closeMap === null || k < oAngle.builtFrom) {
+                const cm = new Map();
+                const stk = [];
+                for (let p = k; p < toK; p += 1) {
+                  const pc = src.charCodeAt(p);
+                  if (pc === 60) stk.push(p);
+                  else if (pc === 62 && stk.length > 0) cm.set(stk.pop(), p);
+                }
+                oAngle.toK = toK;
+                oAngle.builtFrom = k;
+                oAngle.closeMap = cm;
+                oAngle.noChildColUntil = -1;
+              }
+              if (oAngle.closeMap.has(k)) closeIdx = oAngle.closeMap.get(k);
+            }
+            if (closeIdx !== -1) {
+              for (let t = k + 1; t < closeIdx; t += 1) {
+                const tc = src[t];
+                if (tc === '@' && !unwrappedSingleSlash) {
+                  sawAt = true;
+                  authEnd = t;
+                  return;
+                }
+                if (tc === ':' && firstColon === -1) firstColon = t;
+              }
+              k = closeIdx;
+              continue;
+            }
+            if (oNextAt !== -1 && oNextAt <= k) oNextAt = src.indexOf('@', k + 1);
+            if (oNextCol !== -1 && oNextCol <= k) oNextCol = src.indexOf(':', k + 1);
+            if (
+              firstColon === -1 &&
+              (unwrappedSingleSlash || oNextAt === -1 || oNextAt >= toK) &&
+              (oNextCol === -1 || oNextCol >= toK)
+            ) {
+              authEnd = toK;
+              return;
+            }
+            let ad = 1;
+            let nestCol = -1;
+            let childCol = -1;
+            let d1Delim = -1;
+            let sawNestedClose = false;
+            authUnclosedLt = true;
+            for (let t = k + 1; t < toK; t += 1) {
+              const tc = src[t];
+              if (tc === '@' && !unwrappedSingleSlash) {
+                sawAt = true;
+                authEnd = t;
+                return;
+              }
+              if (tc === '<') ad += 1;
+              else if (tc === '>') {
+                if (ad >= 2) sawNestedClose = true;
+                if (ad > 1) ad -= 1;
+              } else if (tc === ':') {
+                if (d1Delim === -1) {
+                  if (nestCol === -1) nestCol = t;
+                } else if ((ad >= 2 || sawNestedClose) && childCol === -1) {
+                  childCol = t;
+                }
+              } else if ('/\\?#'.includes(tc)) {
+                if (d1Delim === -1 && ad === 1) {
+                  d1Delim = t;
+                  if (nestCol !== -1) {
+                    if (firstColon === -1) firstColon = nestCol;
+                    authEnd = d1Delim;
+                    return;
+                  }
+                  if (oAngle.toK === toK && k < oAngle.noChildColUntil) {
+                    authEnd = d1Delim;
+                    return;
+                  }
+                } else if (childCol !== -1) {
+                  if (firstColon === -1) firstColon = childCol;
+                  authEnd = t;
+                  return;
+                }
+              }
+            }
+            if (nestCol !== -1 && d1Delim === -1) {
+              if (firstColon === -1) firstColon = nestCol;
+              authEnd = toK;
+              return;
+            }
+            if (childCol !== -1) {
+              if (firstColon === -1) firstColon = childCol;
+              authEnd = toK;
+              return;
+            }
+            if (oAngle.toK !== toK) {
+              oAngle.toK = toK;
+              oAngle.builtFrom = -1;
+              oAngle.closeMap = null;
+              oAngle.noChildColUntil = -1;
+            }
+            if (toK > oAngle.noChildColUntil) oAngle.noChildColUntil = toK;
+            authEnd = d1Delim !== -1 ? d1Delim : toK;
+            return;
+          }
+          if (ch === '/' || ch === '\\' || ch === '?' || ch === '#') {
+            authEnd = k;
+            return;
+          }
+          if (ch === '[') {
+            if (src.startsWith('[REDACTED:', k) || src.startsWith('[STRIPPED_INJECTION:', k)) {
+              authEnd = k;
+              return;
+            }
+            if (firstBracketPos === -1) firstBracketPos = k;
+            db += 1;
+            openStk.push(['[', -1]);
+          } else if (ch === ']') {
+            if (db > 0) {
+              db -= 1;
+              if (openStk.length > 0 && openStk[openStk.length - 1][0] === '[') {
+                const popItem = openStk.pop();
+                if (popItem[1] !== -1 && closedInnerCol === -1) closedInnerCol = popItem[1];
+              } else markMalformed();
+            } else { authEnd = k; return; }
+          } else if (ch === '(') {
+            if (firstBracketPos === -1) firstBracketPos = k;
+            dp += 1;
+            openStk.push(['(', -1]);
+          } else if (ch === ')') {
+            if (dp > 0) {
+              dp -= 1;
+              if (openStk.length > 0 && openStk[openStk.length - 1][0] === '(') {
+                const popItem = openStk.pop();
+                if (popItem[1] !== -1 && closedInnerCol === -1) closedInnerCol = popItem[1];
+              } else markMalformed();
+            } else { authEnd = k; return; }
+          } else if (ch === '{') {
+            if (firstBracketPos === -1) firstBracketPos = k;
+            dc += 1;
+            openStk.push(['{', -1]);
+          } else if (ch === '}') {
+            if (dc > 0) {
+              dc -= 1;
+              if (openStk.length > 0 && openStk[openStk.length - 1][0] === '{') {
+                const popItem = openStk.pop();
+                if (popItem[1] !== -1 && closedInnerCol === -1) closedInnerCol = popItem[1];
+              } else markMalformed();
+            } else { authEnd = k; return; }
+          } else if (ch === '>' && hasLeadLt) {
+            if (extendedAngle) {
+              let ge = k;
+              while (ge < toK && src[ge] === '>') ge += 1;
+              if (hasPiiDirectOrphanCol(src, ge, toK)) {
+                k = ge - 1;
+                continue;
+              }
+              if (db || dp || dc) {
+                if (ge < authGtOkEnd) {
+                  k = ge - 1;
+                  continue;
+                }
+                const pt = skipPiiCloserChainEnd(src, ge, toK, authPipeFail, true, true);
+                if (pt !== -1) {
+                  authGtOkEnd = pt;
+                  k = ge - 1;
+                  continue;
+                }
+              }
+            }
+            authEnd = k;
+            return;
+          } else if (ch === '|' && !db && !dp && !dc) {
+            authEnd = k;
+            return;
+          } else if (ch === ':') {
+            if (openStk.length === 0 || malformedB) {
+              if (firstColon === -1) firstColon = k;
+            } else if (openStk[openStk.length - 1][1] === -1) {
+              openStk[openStk.length - 1][1] = k;
+            }
+          }
+        }
+        authEnd = toK;
+      };
+      while (true) {
+        scanAuth(scanFrom, curEnd);
+        if (sawAt) break;
+        if (
+          !extendedAngle &&
+          authEnd === oRunEnd &&
+          oRunEnd < src.length &&
+          (src[oRunEnd] === '<' || (src[oRunEnd] === '>' && (!hasLeadLt || db > 0 || dp > 0 || dc > 0)))
+        ) {
+          if (oRunEnd >= oWsEnd) {
+            RE_PII_WS_ONLY.lastIndex = oRunEnd;
+            const wm = RE_PII_WS_ONLY.exec(src);
+            oWsEnd = wm ? wm.index : src.length;
+          }
+          const openBrGt = src[oRunEnd] === '>' && hasLeadLt && (db > 0 || dp > 0 || dc > 0);
+          let openBrGtEnd = -1;
+          if (openBrGt) {
+            openBrGtEnd = skipPiiCloserChainEnd(src, oRunEnd, oWsEnd, authPipeFail, true, true);
+            if (openBrGtEnd > authGtOkEnd) authGtOkEnd = openBrGtEnd;
+          }
+          if (
+            openBrGt
+              ? openBrGtEnd !== -1
+              : !isPiiBenignHtmlBreakAt(src, oRunEnd, scanFrom, firstColon, oWsEnd, oChainMemo, isIpv6Host)
+          ) {
+            extendedAngle = true;
+            curEnd = oWsEnd;
+            scanAuth(oRunEnd, oWsEnd);
+            if (sawAt) break;
+          }
+        }
+        resolveUnclosedColon();
+        if (firstColon === -1 && closedInnerCol !== -1) {
+          const hasTailAfterAuth =
+            authEnd < src.length &&
+            (src[authEnd] === '/' ||
+              src[authEnd] === '\\' ||
+              ((src[authEnd] === '?' || src[authEnd] === '#') &&
+                authEnd + 1 < src.length &&
+                !/\s/.test(src[authEnd + 1])));
+          const preB = firstBracketPos > scanFrom && firstBracketPos - scanFrom <= 260 ? src.slice(scanFrom, firstBracketPos) : '';
+          if (hasTailAfterAuth || !(preB && RE_PLAIN_PII_HOST.test(preB))) firstColon = closedInnerCol;
+        }
+        if (
+          firstColon >= scanFrom &&
+          authEnd === firstColon + 1 &&
+          authEnd < curEnd &&
+          (src[authEnd] === '/' || src[authEnd] === '\\') &&
+          ((authEnd + 1 < curEnd && (src[authEnd + 1] === '/' || src[authEnd + 1] === '\\')) || isZeroSlash)
+        ) {
+          if (!(authEnd + 1 < curEnd && (src[authEnd + 1] === '/' || src[authEnd + 1] === '\\'))) {
+            unwrappedSingleSlash = true;
+          }
+          let nxt = authEnd;
+          while (nxt < curEnd && (src[nxt] === '/' || src[nxt] === '\\')) nxt += 1;
+          hasLeadLt = false;
+          if (
+            !extendedAngle &&
+            nxt === curEnd &&
+            curEnd < src.length &&
+            (src[curEnd] === '<' || src[curEnd] === '>')
+          ) {
+            if (oRunEnd >= oWsEnd) {
+              RE_PII_WS_ONLY.lastIndex = oRunEnd;
+              const wm = RE_PII_WS_ONLY.exec(src);
+              oWsEnd = wm ? wm.index : src.length;
+            }
+            extendedAngle = true;
+            curEnd = oWsEnd;
+          }
+          if (nxt >= curEnd) break;
+          if (src[nxt] === '[') {
+            const im2 = RE_PII_IPV6_LIT_AT.exec(src.slice(nxt, Math.min(curEnd, nxt + 66)));
+            if (im2) {
+              nxt += im2[0].length;
+              isIpv6Host = true;
+            } else {
+              const phm2 = RE_PII_SKIP_PH_AT.exec(src.slice(nxt, Math.min(curEnd, nxt + 80)));
+              if (phm2) nxt += phm2[0].length;
+              else if (RE_PII_PH_AT.test(src.slice(nxt, Math.min(curEnd, nxt + 32)))) break;
+            }
+          }
+          scanFrom = nxt;
+          firstColon = -1;
+          db = 0; dp = 0; dc = 0;
+          openStk.length = 0;
+          malformedB = false;
+          closedInnerCol = -1;
+          firstBracketPos = -1;
+          continue;
+        }
         break;
       }
-      authEnd += 1;
+      if (sawAt) {
+        if (!hasLeadLt) {
+          if (authEnd > noOrphanUntil) noOrphanUntil = authEnd;
+        } else if (authEnd > noOrphanLtUntil) {
+          noOrphanLtUntil = authEnd;
+        }
+        RE_PII_ORPHAN_CRED_PREFIX.lastIndex = afterIdx;
+        continue;
+      }
+      if (firstColon < scanFrom) {
+        if (!hasLeadLt) {
+          if (authEnd > noOrphanUntil) noOrphanUntil = authEnd;
+        } else if (authEnd > noOrphanLtUntil) {
+          noOrphanLtUntil = authEnd;
+        }
+        RE_PII_ORPHAN_CRED_PREFIX.lastIndex = afterIdx;
+        continue;
+      }
+      const passPart = src.slice(firstColon + 1, authEnd);
+      const lowPwd = passPart.toLowerCase();
+      if (
+        !passPart ||
+        (!extendedAngle && /^\d{1,5}$/.test(passPart)) ||
+        PLACEHOLDER_PASSWORDS.has(lowPwd) ||
+        RE_PII_EXAMPLE_PLACEHOLDER.test(lowPwd) ||
+        /^[*xX]+$/.test(passPart)
+      ) {
+        if (!hasLeadLt) {
+          if (firstColon > noOrphanUntil) noOrphanUntil = firstColon;
+        } else if (firstColon > noOrphanLtUntil) {
+          noOrphanLtUntil = firstColon;
+        }
+        RE_PII_ORPHAN_CRED_PREFIX.lastIndex = afterIdx;
+        continue;
+      }
+      // Advance spanEnd cleanly through balanced path/query/fragment (strictly O(N) via outer lastIndex = spanEnd)
+      const scanSpan = (fromK, toK, initB = 0, initP = 0, initC = 0, initUncl = false) => {
+        let sb = initB;
+        let sp = initP;
+        let sc = initC;
+        let inUncl = initUncl && !hasLeadLt;
+        let unclLim = -1;
+        let ncPos = -1;
+        let pmPos = -1;
+        let pmOk = false;
+        let tildeFail = -1;
+        let closerOkEnd = -1;
+        let gtOkEnd = -1;
+        let noSpanGtBefore = -1;
+        let pipeNoGt = -1;
+        const pipeFail = runSpanPipeFail;
+        if (pipeFail.base < 0 || fromK < pipeFail.base) pipeFail.base = fromK;
+        const getUnclLim = () => {
+          if (unclLim === -1) {
+            unclLim = toK;
+            while (unclLim > fromK && '\'")]}|'.includes(src[unclLim - 1])) unclLim -= 1;
+          }
+          return unclLim;
+        };
+        const hasMisTail = (k) => {
+          if (!(sb || sp || sc) || k + 1 >= toK) return false;
+          if (ncPos <= k) { ncPos = k + 1; while (ncPos < toK && ')]}'.includes(src[ncPos])) ncPos += 1; }
+          if (ncPos >= toK) return false;
+          const nc = src[ncPos];
+          if (nc === '?') return ncPos + 1 < toK && !'"\''.includes(src[ncPos + 1]);
+          if (',;.!'.includes(nc)) {
+            if (pmPos !== ncPos) {
+              pmPos = ncPos;
+              let pk = ncPos;
+              while (pk < toK && ',;.!'.includes(src[pk])) pk += 1;
+              let ok =
+                pk < toK &&
+                ('/\\'.includes(src[pk]) ||
+                  ('?#'.includes(src[pk]) && pk + 1 < toK && !'"\''.includes(src[pk + 1])) ||
+                  (src[pk] === '|' && pipePiiGtPathEndCached(src, pk, toK, pipeFail, true) !== -1) ||
+                  ((src[pk] === '<' ||
+                    src[pk] === '>' ||
+                    (src[pk] === '[' && (src.startsWith('[DEFANGED_DELIMITER]', pk) || src.startsWith('[img:DEFANGED_DELIMITER]', pk)))) &&
+                    skipPiiCloserChainEnd(src, pk, toK, pipeFail, true, true) !== -1));
+              if (!ok && pk < toK && src[pk] === '~' && pk >= tildeFail) {
+                let tk = pk;
+                while (tk < toK && !'"\'/\\?#'.includes(src[tk])) tk += 1;
+                if (tk > pk && src[tk - 1] === '~' && tk < toK && ('/\\'.includes(src[tk]) || ('?#'.includes(src[tk]) && tk + 1 < toK && !'"\''.includes(src[tk + 1])))) {
+                  ok = true;
+                } else if (tk > tildeFail) {
+                  tildeFail = tk;
+                }
+              }
+              pmOk = ok;
+            }
+            return pmOk;
+          }
+          return !RE_PII_AFTER_DELIM_SCHEME.test(src.slice(ncPos, Math.min(toK, ncPos + 13)));
+        };
+        const canAuthCloser = (k) => {
+          if (k < closerOkEnd) return true;
+          if (k !== fromK) return false;
+          const ek = skipPiiCloserChainEnd(src, k, toK, pipeFail, true, true, true);
+          if (ek !== -1) {
+            closerOkEnd = ek;
+            return true;
+          }
+          return false;
+        };
+        const delimFail = { c: -1, p: -1 };
+        for (let k = fromK; k < toK; k += 1) {
+          const ch = src[k];
+          if (ch === '"' || ch === "'") {
+            if (inUncl && k < getUnclLim()) continue;
+            return k;
+          }
+          if (ch === '<') {
+            if (k >= noSpanGtBefore) {
+              let g = k + 1;
+              let ad = 1;
+              while (g < toK && ad > 0) {
+                if (src[g] === '<') ad += 1;
+                else if (src[g] === '>') ad -= 1;
+                if (ad > 0) g += 1;
+              }
+              if (ad === 0 && g < toK && src[g] === '>') {
+                while (g + 1 < toK && src[g + 1] === '>') g += 1;
+                if (!hasLeadLt && g + 1 < toK) {
+                  const pt = skipPiiCloserChainEnd(src, g + 1, toK, pipeFail, true, true);
+                  if (pt !== -1) { k = pt - 1; continue; }
+                }
+                k = g;
+                continue;
+              }
+              noSpanGtBefore = g;
+            }
+            if (!hasLeadLt) inUncl = true;
+            continue;
+          }
+          if (ch === '>') {
+            let ge = k + 1;
+            while (ge < toK && src[ge] === '>') ge += 1;
+            if (hasLeadLt) {
+              const isCommentClose = isPiiCommentCloseGt(src, k, urlStart) || (k > urlStart && src[k - 1] === '|');
+              if (
+                isCommentClose &&
+                ge < toK &&
+                !RE_PII_AUTH_WS_OR_QUOTE.test(src[ge]) &&
+                !RE_PII_AFTER_DELIM_SCHEME.test(src.slice(ge, Math.min(toK, ge + 13)))
+              ) {
+                k = ge - 1;
+                continue;
+              }
+              if (sb || sp || sc) {
+                if (ge < gtOkEnd) {
+                  k = ge - 1;
+                  continue;
+                }
+                const pt = skipPiiCloserChainEnd(src, ge, toK, pipeFail, true, true);
+                if (pt !== -1) {
+                  gtOkEnd = pt;
+                  k = ge - 1;
+                  continue;
+                }
+              }
+              return k;
+            }
+            const pt = skipPiiCloserChainEnd(src, ge, toK, pipeFail, true, true);
+            if (pt !== -1) { k = pt - 1; continue; }
+            k = ge - 1;
+            continue;
+          }
+          if (ch === '[') {
+            if (src.startsWith('[REDACTED:', k) || src.startsWith('[STRIPPED_INJECTION:', k)) return k;
+            const dLen = src.startsWith('[DEFANGED_DELIMITER]', k) ? 20 : src.startsWith('[img:DEFANGED_DELIMITER]', k) ? 24 : 0;
+            if (dLen > 0) {
+              const tokEnd = k + dLen;
+              const pt = skipPiiCloserChainEnd(src, tokEnd, toK, pipeFail, true, true);
+              if (pt !== -1) { k = pt - 1; continue; }
+              k = tokEnd - 1;
+              continue;
+            }
+            sb += 1;
+          } else if (ch === ']') {
+            if (sb > 0) sb -= 1;
+            else if (
+              (inUncl && k < getUnclLim()) ||
+              (!(k + 1 < toK && src[k + 1] === '(') &&
+                (hasMisTail(k) || canAuthCloser(k) || piiDelimTailEnd(src, k + 1, toK, delimFail) !== -1))
+            ) {
+              continue;
+            } else return k;
+          } else if (ch === '(') sp += 1;
+          else if (ch === ')') {
+            if (sp > 0) sp -= 1;
+            else if (
+              (inUncl && k < getUnclLim()) ||
+              hasMisTail(k) ||
+              canAuthCloser(k) ||
+              piiDelimTailEnd(src, k + 1, toK, delimFail) !== -1
+            ) {
+              continue;
+            } else return k;
+          } else if (ch === '{') sc += 1;
+          else if (ch === '}') {
+            if (sc > 0) sc -= 1;
+            else if (
+              (inUncl && k < getUnclLim()) ||
+              hasMisTail(k) ||
+              canAuthCloser(k) ||
+              piiDelimTailEnd(src, k + 1, toK, delimFail) !== -1
+            ) {
+              continue;
+            } else return k;
+          } else if (ch === '|' && !sb && !sp && !sc) {
+            if (inUncl && k < getUnclLim()) continue;
+            const pGt = pipePiiGtPathEndCached(src, k, toK, pipeFail, true);
+            if (pGt !== -1) { k = pGt - 1; continue; }
+            if (k >= pipeNoGt) {
+              let pg = k;
+              while (pg < toK && src[pg] === '|') pg += 1;
+              if (pg < toK && src[pg] === '>') {
+                while (pg < toK && src[pg] === '>') pg += 1;
+                if (
+                  pg < toK &&
+                  !RE_PII_AUTH_WS_OR_QUOTE.test(src[pg]) &&
+                  !RE_PII_AFTER_DELIM_SCHEME.test(src.slice(pg, Math.min(toK, pg + 13)))
+                ) {
+                  k = pg - 1;
+                  continue;
+                }
+              }
+              if (pg > pipeNoGt) pipeNoGt = pg;
+            }
+            return k;
+          }
+        }
+        return toK;
+      };
+      let spanEnd = scanSpan(authEnd, extendedAngle ? oWsEnd : oRunEnd, db, dp, dc, authUnclosedLt);
+      let pipeGtAcross = false;
+      if (
+        !extendedAngle &&
+        spanEnd < oRunEnd &&
+        oRunEnd < src.length &&
+        ')]}|'.includes(src[spanEnd]) &&
+        (src[oRunEnd] === '<' ||
+          (src[oRunEnd] === '>' &&
+            (!hasLeadLt ||
+              db > 0 ||
+              dp > 0 ||
+              dc > 0 ||
+              (oRunEnd > spanEnd && src[oRunEnd - 1] === '|') ||
+              isPiiCommentCloseGt(src, oRunEnd, spanEnd + 1))))
+      ) {
+        let q = spanEnd;
+        while (q < oRunEnd && ')]}|,;.!?#'.includes(src[q])) q += 1;
+        pipeGtAcross =
+          q === oRunEnd ||
+          (src[oRunEnd] === '>' &&
+            isPiiCommentCloseGt(src, oRunEnd, spanEnd + 1) &&
+            oRunEnd + 1 < src.length &&
+            !RE_PII_AUTH_WS_OR_QUOTE.test(src[oRunEnd + 1]));
+      }
+      const leadGtAcross =
+        !extendedAngle &&
+        spanEnd === oRunEnd &&
+        oRunEnd < src.length &&
+        src[oRunEnd] === '>' &&
+        hasLeadLt &&
+        (isPiiCommentCloseGt(src, oRunEnd, urlStart) || (oRunEnd > urlStart && src[oRunEnd - 1] === '|')) &&
+        oRunEnd + 1 < src.length &&
+        !RE_PII_AUTH_WS_OR_QUOTE.test(src[oRunEnd + 1]);
+      if (
+        !extendedAngle &&
+        (spanEnd === oRunEnd || pipeGtAcross) &&
+        oRunEnd < src.length &&
+        (src[oRunEnd] === '<' || (src[oRunEnd] === '>' && (!hasLeadLt || db > 0 || dp > 0 || dc > 0 || pipeGtAcross || leadGtAcross)))
+      ) {
+        if (oRunEnd >= oWsEnd) {
+          RE_PII_WS_ONLY.lastIndex = oRunEnd;
+          const wm = RE_PII_WS_ONLY.exec(src);
+          oWsEnd = wm ? wm.index : src.length;
+        }
+        spanEnd = scanSpan(authEnd, oWsEnd, db, dp, dc, authUnclosedLt);
+      }
+      while (spanEnd > authEnd && /[,;.!?:]/.test(src[spanEnd - 1])) spanEnd -= 1;
+      if (spanEnd <= afterIdx) {
+        RE_PII_ORPHAN_CRED_PREFIX.lastIndex = afterIdx;
+        continue;
+      }
+      const maskedPrefix = isUncOrphan
+        ? 'UNC://'
+        : isProtoOrUnc
+          ? '//'
+          : `${sch.length > 25 || RE_PII_SECRET_SCHEME.test(sch) ? 'redacted-scheme' : sch.toLowerCase()}://`;
+      pushMatch(urlStart, spanEnd, 'SOPHON-PII-001', 'credentialed_uri', 'high', `${maskedPrefix}***:****@[redacted]`);
+      RE_PII_ORPHAN_CRED_PREFIX.lastIndex = spanEnd;
     }
-    if (authEnd <= authStart) continue;
-    const authority = src.slice(authStart, authEnd);
-    const atIdx = authority.lastIndexOf('@');
-    if (atIdx <= 0) continue;
-    const hostTail = authority.slice(atIdx + 1);
-    const hm = RE_HOST_PORT_PREFIX.exec(hostTail);
-    if (!hm) continue;
-    const hostOnly = hm[1];
-    if (hostOnly.length < 2 || hostOnly.length > 128) continue;
-    const hostPort = hm[0];
-    const spanEnd = authStart + atIdx + 1 + hostPort.length;
-    const userinfo = authority.slice(0, atIdx);
-    const colonIdx = userinfo.indexOf(':');
-    const maskedPrefix = prefix === '\\\\' ? 'UNC://' : '//';
-    if (colonIdx < 0) {
-      if (!isLikelySingleTokenUserinfo(userinfo)) continue;
-      const safeHost = maskHostPort(hostPort);
-      pushMatch(m.index, spanEnd, 'SOPHON-PII-001', 'credentialed_uri', 'high', `${maskedPrefix}****@${safeHost}`);
-      RE_PROTO_REL_OR_UNC.lastIndex = spanEnd;
-      continue;
-    }
-    const user = userinfo.slice(0, colonIdx);
-    const pass = userinfo.slice(colonIdx + 1);
-    if (user.length > 128 || pass.length < 2 || pass.length > 128) continue;
-    const lowPass = pass.toLowerCase();
-    if (PLACEHOLDER_PASSWORDS.has(lowPass) || lowPass.includes('example') || /^[*xX]+$/.test(pass)) continue;
-    const safeHost = maskHostPort(hostPort);
-    pushMatch(m.index, spanEnd, 'SOPHON-PII-001', 'credentialed_uri', 'high', `${maskedPrefix}***:****@${safeHost}`);
-    RE_PROTO_REL_OR_UNC.lastIndex = spanEnd;
   }
 
   // SOPHON-PII-002: Luhn-verified payment card numbers
@@ -703,7 +2376,7 @@ function collectMatchesInText(src, cpIdx) {
     const prefix = isUnix ? m[1] : m[4];
     const user = isUnix ? m[2] : m[5];
     const trail = isUnix ? (m[3] || '') : (m[6] || '');
-    if (!user || PLACEHOLDER_PATH_USERS.has(user.toLowerCase())) continue;
+    if (!user || /^\.+$/.test(user) || PLACEHOLDER_PATH_USERS.has(user.toLowerCase())) continue;
     const masked = `${prefix}***${trail}`;
     pushMatch(m.index, m.index + m[0].length, 'SOPHON-PII-008', 'local_user_path', 'low', masked);
   }
@@ -735,6 +2408,846 @@ function collectMatchesInText(src, cpIdx) {
   return accepted;
 }
 
+const RE_PII_URL_STOP_CHAR = /[ \t\n\r\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"'<>]/;
+const RE_PII_AUTH_WS_OR_QUOTE = /[ \t\n\r\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"']/;
+const RE_PLAIN_PII_HOST =
+  /^(?:(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,63}|(?:\d{1,3}\.){3}\d{1,3}|localhost|\[[0-9A-Fa-f.]*:[0-9A-Fa-f:.]{1,44}(?:%[A-Za-z0-9._~-]{1,32})?\])(?::\d{1,5})?$/i;
+const RE_PII_AFTER_DELIM_SCHEME = /^(?:https?|wss?|ftp|sftp|ssh|mcp|file|mailto):/i;
+const RE_PII_SCHEME_BEFORE_2SLASH = /(?<![A-Za-z+.-])[A-Za-z][A-Za-z0-9+.-]{0,64}:$/;
+const RE_PII_SPECIAL_SCHEME_BEFORE_COLON = /(?<![A-Za-z])(?:https?|wss?|ftp|sftp|ssh|mcp|file):$/i;
+const RE_PII_EMAIL_DOMAIN_ONLY = /^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$/;
+const RE_PII_GENERIC_SCHEME_AT = /^[A-Za-z][A-Za-z0-9+.-]{1,24}:[\\/]{2}/;
+
+function continuesPiiCredAuthority(src, fromIdx, scanLimit, memo = null) {
+  if (fromIdx >= scanLimit) return false;
+  if (RE_PII_AFTER_DELIM_SCHEME.test(src.slice(fromIdx, Math.min(scanLimit, fromIdx + 13)))) return false;
+  if (memo && memo.start !== -1 && memo.start <= fromIdx && fromIdx < memo.stop && memo.stop <= scanLimit) {
+    return memo.lastAt >= fromIdx && (memo.lastColonBeforeAt >= fromIdx || memo.hasTail || memo.lastNonEmailAt >= fromIdx);
+  }
+  let lastAt = -1;
+  let lastColon = -1;
+  let lastColonBeforeAt = -1;
+  let lastNonEmailAt = -1;
+  let bDepth = 0;
+  let k = fromIdx;
+  for (; k < scanLimit; k += 1) {
+    const ch = src[k];
+    if (/\s/.test(ch) || ch === '/' || ch === '\\' || ch === '?' || ch === '"' || ch === "'") break;
+    if (ch === '#') {
+      if (bDepth === 0 && lastAt >= fromIdx) break;
+      continue;
+    }
+    if (ch === ']' && k + 1 < scanLimit && src[k + 1] === '(') break;
+    if (lastAt >= fromIdx && ',;()[]{}|'.includes(ch) && (RE_PII_AFTER_DELIM_SCHEME.test(src.slice(k + 1, Math.min(scanLimit, k + 13))) || RE_PII_GENERIC_SCHEME_AT.test(src.slice(k + 1, Math.min(scanLimit, k + 30))))) break;
+    if (ch === '[') bDepth += 1;
+    else if (ch === ']') { if (bDepth > 0) bDepth -= 1; }
+    else if (ch === ':') lastColon = k;
+    else if (ch === '@') {
+      const afterAtPos = k + 1;
+      const isTailAt = (pos) =>
+        pos < scanLimit &&
+        (src[pos] === '/' ||
+          src[pos] === '\\' ||
+          ((src[pos] === '?' || src[pos] === '#') && pos + 1 < scanLimit && !/[\s"'<>]/.test(src[pos + 1])));
+      if (isTailAt(afterAtPos)) {
+        lastAt = k;
+        lastColonBeforeAt = lastColon;
+        lastNonEmailAt = k;
+      } else {
+        const h = src.slice(afterAtPos, scanLimit);
+        const hm = h ? matchHostPortPrefix(h) : null;
+        if (hm) {
+          const h1 = hm[1];
+          const hCp = cpLenStr(h1);
+          const maxLen = h1.includes('%') ? 759 : 253;
+          if (hCp >= 1 && hCp <= maxLen) {
+            lastAt = k;
+            lastColonBeforeAt = lastColon;
+            const hp = hm[0];
+            const checkDom = hp.endsWith('.') ? hp.slice(0, -1) : hp;
+            if (!RE_PII_EMAIL_DOMAIN_ONLY.test(checkDom)) {
+              lastNonEmailAt = k;
+            }
+          }
+        }
+      }
+    }
+  }
+  const hasTail =
+    k < scanLimit &&
+    (src[k] === '/' ||
+      src[k] === '\\' ||
+      ((src[k] === '?' || src[k] === '#') && k + 1 < scanLimit && !/[\s"'<>]/.test(src[k + 1])));
+  if (memo) {
+    memo.start = fromIdx;
+    memo.stop = k;
+    memo.lastAt = lastAt;
+    memo.lastColonBeforeAt = lastColonBeforeAt;
+    memo.hasTail = hasTail;
+    memo.lastNonEmailAt = lastNonEmailAt;
+  }
+  return lastAt >= fromIdx && (lastColonBeforeAt >= fromIdx || hasTail || lastNonEmailAt >= fromIdx);
+}
+
+function cpLenStr(s) {
+  let n = 0;
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+      const lo = s.charCodeAt(i + 1);
+      if (lo >= 0xdc00 && lo <= 0xdfff) i += 1;
+    }
+    n += 1;
+  }
+  return n;
+}
+
+function hasUrlAuthorityBeforeEmail(src, spStart, spEnd = spStart, tailFail = null) {
+  if (tailFail && spStart >= tailFail[2]) {
+    let p = tailFail[2];
+    let sep = tailFail[3];
+    while (p < spStart) {
+      const c = src.charCodeAt(p);
+      if (c === 47 || c === 92 || c === 58) sep = p;
+      p += 1;
+    }
+    tailFail[2] = p;
+    tailFail[3] = sep;
+    if (sep === -1 || spStart - sep > 514) return false;
+  }
+  let i = spStart - 1;
+  let cps = 0;
+  let authStart = -1;
+  let zeroSlashStart = -1;
+  while (i >= 0 && cps <= 256) {
+    const ch = src[i];
+    if (ch === '>') {
+      let j = i - 1;
+      let innerCps = 0;
+      while (j >= 0 && cps + innerCps <= 256 && !/\s/.test(src[j]) && src[j] !== '<') {
+        if (j > 0 && src.charCodeAt(j) >= 0xdc00 && src.charCodeAt(j) <= 0xdfff && src.charCodeAt(j - 1) >= 0xd800 && src.charCodeAt(j - 1) <= 0xdbff) {
+          j -= 2;
+        } else {
+          j -= 1;
+        }
+        innerCps += 1;
+      }
+      if (j >= 0 && src[j] === '<') {
+        while (j > 0 && src[j - 1] === '<') { j -= 1; innerCps += 1; }
+        i = j - 1;
+        cps += innerCps + 2;
+        continue;
+      }
+    }
+    if (RE_PII_AUTH_WS_OR_QUOTE.test(ch) || ch === '?' || ch === '#') break;
+    if (ch === '/' || ch === '\\') {
+      let slashStart = i;
+      while (slashStart > 0 && (src[slashStart - 1] === '/' || src[slashStart - 1] === '\\')) {
+        slashStart -= 1;
+      }
+      const slashCount = i + 1 - slashStart;
+      if (slashStart > 0 && src[slashStart - 1] === ':') {
+        if (
+          slashCount >= 2
+            ? hasPiiSchemeBefore2Slash(src, slashStart - 1)
+            : RE_PII_SPECIAL_SCHEME_BEFORE_COLON.test(src.slice(Math.max(0, slashStart - 16), slashStart))
+        ) {
+          authStart = i + 1;
+        }
+      } else if (slashCount >= 2 && (slashStart === 0 || !/[A-Za-z0-9:/\\]/.test(src[slashStart - 1]))) {
+        authStart = i + 1;
+      }
+      break;
+    }
+    if (ch === ':') {
+      if (RE_PII_SPECIAL_SCHEME_BEFORE_COLON.test(src.slice(Math.max(0, i - 16), i + 1))) {
+        zeroSlashStart = i + 1;
+      }
+    }
+    if (i > 0 && src.charCodeAt(i) >= 0xdc00 && src.charCodeAt(i) <= 0xdfff && src.charCodeAt(i - 1) >= 0xd800 && src.charCodeAt(i - 1) <= 0xdbff) {
+      i -= 2;
+    } else {
+      i -= 1;
+    }
+    cps += 1;
+  }
+  const hasAuthSlashes = authStart !== -1;
+  if (authStart === -1) authStart = zeroSlashStart;
+  if (authStart === -1) return false;
+  const isFileZeroSlash = !hasAuthSlashes && authStart >= 5 && src.slice(authStart - 5, authStart).toLowerCase() === 'file:';
+  const pre = src.slice(authStart, spStart);
+  if (cpLenStr(pre) > 256) return false;
+  let inB = 0;
+  let inP = 0;
+  let inC = 0;
+  let seenColon = false;
+  let hostStart = 0;
+  let hostDirty = false;
+  const hasTailAfterEmail = (pos) => {
+    if (tailFail && tailFail[0] !== -1 && tailFail[0] <= pos && pos < tailFail[1]) return false;
+    const lim = Math.min(src.length, pos + 4096);
+    let pb = 0, pp = 0, pc = 0;
+    let sawOpen = false;
+    let nextColon = -2;
+    const failAt = (q) => {
+      if (tailFail && !sawOpen && q < lim) {
+        tailFail[0] = pos;
+        tailFail[1] = q;
+      }
+      return false;
+    };
+    for (let q = pos; q < lim; q += 1) {
+      const ch = src[q];
+      if (ch === '/' || ch === '\\') return true;
+      if (ch === '?' || ch === '#') {
+        return q + 1 < src.length && !/[\s"'<>]/.test(src[q + 1]) ? true : failAt(q);
+      }
+      if (RE_PII_AUTH_WS_OR_QUOTE.test(ch) || ch === '<' || ch === '>') return failAt(q);
+      if (q > pos && ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z'))) {
+        if (nextColon !== -1 && nextColon < q) nextColon = src.indexOf(':', q);
+        if (
+          nextColon !== -1 &&
+          nextColon - q <= 26 &&
+          (RE_PII_AFTER_DELIM_SCHEME.test(src.slice(q, Math.min(src.length, q + 13))) ||
+            RE_PII_GENERIC_SCHEME_AT.test(src.slice(q, Math.min(src.length, q + 30))))
+        ) {
+          return failAt(q);
+        }
+      }
+      if (ch === '[') { pb += 1; sawOpen = true; }
+      else if (ch === '(') { pp += 1; sawOpen = true; }
+      else if (ch === '{') { pc += 1; sawOpen = true; }
+      else if (ch === ']') { if (pb > 0) pb -= 1; else return failAt(q); }
+      else if (ch === ')') { if (pp > 0) pp -= 1; else return failAt(q); }
+      else if (ch === '}') { if (pc > 0) pc -= 1; else return failAt(q); }
+      else if (ch === '|' && !pb && !pp && !pc) return failAt(q);
+    }
+    return false;
+  };
+  const emailHasTail = hasTailAfterEmail(spEnd);
+  const emailLimit = Math.min(src.length, spEnd + 1);
+  const isHostDone = (idx) => !hostDirty && idx > hostStart && idx - hostStart <= 260 && RE_PLAIN_PII_HOST.test(pre.slice(hostStart, idx));
+  const shouldBreakPreHost = (idx, nextIdx) =>
+    isHostDone(idx) && !(emailHasTail || continuesPiiCredAuthority(src, authStart + nextIdx, emailLimit, null));
+  for (let k = 0; k < pre.length; k += 1) {
+    const ch = pre[k];
+    if (ch === '>') {
+      if (
+        shouldBreakPreHost(k, k + 1) ||
+        RE_PII_AFTER_DELIM_SCHEME.test(pre.slice(k + 1, k + 13))
+      ) {
+        return false;
+      }
+      hostDirty = true;
+      continue;
+    }
+    if (ch === '@') {
+      hostStart = k + 1;
+      hostDirty = false;
+      continue;
+    }
+    if (ch === '<') {
+      let g = k + 1;
+      while (g < pre.length && pre[g] !== '>' && pre[g] !== '<' && pre[g] !== '@') g += 1;
+      if (g < pre.length && pre[g] === '>') {
+        let gEnd = g;
+        while (gEnd + 1 < pre.length && pre[gEnd + 1] === '>') gEnd += 1;
+        if (shouldBreakPreHost(k, gEnd + 1)) return false;
+        hostDirty = true;
+        k = gEnd;
+        continue;
+      }
+      if (RE_PII_AFTER_DELIM_SCHEME.test(pre.slice(k + 1, k + 13))) return false;
+      hostDirty = true;
+      continue;
+    }
+    if (ch === '[') {
+      inB += 1;
+    } else if (ch === ']') {
+      if (inB > 0) {
+        inB -= 1;
+      } else if (
+        (k + 1 < pre.length && pre[k + 1] === '(') ||
+        shouldBreakPreHost(k, k + 1) ||
+        RE_PII_AFTER_DELIM_SCHEME.test(pre.slice(k + 1, k + 13))
+      ) {
+        return false;
+      } else {
+        hostDirty = true;
+      }
+    } else if (ch === '(') {
+      inP += 1;
+    } else if (ch === ')') {
+      if (inP > 0) {
+        inP -= 1;
+      } else if (
+        shouldBreakPreHost(k, k + 1) ||
+        RE_PII_AFTER_DELIM_SCHEME.test(pre.slice(k + 1, k + 13))
+      ) {
+        return false;
+      } else {
+        hostDirty = true;
+      }
+    } else if (ch === '{') {
+      inC += 1;
+    } else if (ch === '}') {
+      if (inC > 0) {
+        inC -= 1;
+      } else if (
+        shouldBreakPreHost(k, k + 1) ||
+        RE_PII_AFTER_DELIM_SCHEME.test(pre.slice(k + 1, k + 13))
+      ) {
+        return false;
+      } else {
+        hostDirty = true;
+      }
+    } else if (ch === '|') {
+      if (
+        shouldBreakPreHost(k, k + 1) ||
+        RE_PII_AFTER_DELIM_SCHEME.test(pre.slice(k + 1, k + 13))
+      ) {
+        return false;
+      }
+      hostDirty = true;
+    } else if (ch === ',' || ch === ';') {
+      if (
+        shouldBreakPreHost(k, k + 1) ||
+        RE_PII_AFTER_DELIM_SCHEME.test(pre.slice(k + 1, k + 13)) ||
+        (!seenColon && (isFileZeroSlash || !(emailHasTail || continuesPiiCredAuthority(src, authStart + k + 1, emailLimit, null))))
+      ) {
+        return false;
+      }
+      hostDirty = true;
+    }
+    if (ch === ':') seenColon = true;
+  }
+  return true;
+}
+
+function isUrlTailEligiblePiiSpan(src, sp, tailFail = null) {
+  if (sp.kind === 'credentialed_uri') return true;
+  if (sp.kind === 'email_address' && sp.start >= 2) {
+    return hasUrlAuthorityBeforeEmail(src, sp.start, sp.end, tailFail);
+  }
+  return false;
+}
+
+function extendCredentialedUriEnd(src, start, end, sharedFail = null) {
+  const n = src.length;
+  const hasLeadLt = start > 0 && src[start - 1] === '<';
+  let b = 0, p = 0, c = 0;
+  for (let k = start; k < end; k += 1) {
+    const ch = src[k];
+    if (ch === '[') b += 1;
+    else if (ch === ']') { if (b > 0) b -= 1; }
+    else if (ch === '(') p += 1;
+    else if (ch === ')') { if (p > 0) p -= 1; }
+    else if (ch === '{') c += 1;
+    else if (ch === '}') { if (c > 0) c -= 1; }
+  }
+  let pb = b, pp = p, pc = c;
+  const probeLimit = Math.min(n, end + 4096);
+  let probe = end;
+  let tailStart = -1;
+  let probeUncl = false;
+  let probeUnclLim = -1;
+  let probeMisFail = -1;
+  let probeTildeFail = -1;
+  let probeGtOkEnd = -1;
+  let probeNoGtBefore = -1;
+  let probeLastCue = -2;
+  let probePipeNoGt = -1;
+  const probeDelimFail = { c: -1, p: -1 };
+  const probePipeFail = sharedFail || { f: -1, base: end };
+  if (probePipeFail.base < 0 || end < probePipeFail.base) probePipeFail.base = end;
+  const hasProbeCueAfter = (pos) => {
+    if (probeLastCue === -2) {
+      RE_PII_WS_ONLY.lastIndex = pos;
+      const wm = RE_PII_WS_ONLY.exec(src);
+      const wsE = Math.min(probeLimit, wm ? wm.index : n);
+      let lc = -1;
+      for (let k = wsE - 1; k >= end; k -= 1) {
+        const ck = src[k];
+        if (ck === '/' || ck === '\\' || ((ck === '?' || ck === '#') && k + 1 < wsE && !RE_PII_AUTH_WS_OR_QUOTE.test(src[k + 1]))) { lc = k; break; }
+      }
+      probeLastCue = lc;
+    }
+    return probeLastCue >= pos;
+  };
+  const getProbeUnclLim = () => {
+    if (probeUnclLim === -1) {
+      let wsE = probe;
+      while (wsE < probeLimit && !/\s/.test(src[wsE])) wsE += 1;
+      probeUnclLim = wsE;
+      while (probeUnclLim > end && '\'")]}|'.includes(src[probeUnclLim - 1])) probeUnclLim -= 1;
+    }
+    return probeUnclLim;
+  };
+  while (probe < probeLimit) {
+    const ch = src[probe];
+    if (ch === '/' || ch === '\\') {
+      tailStart = probe;
+      break;
+    }
+    if (ch === '?' || ch === '#' || ch === ':') {
+      if (probe + 1 < n && !RE_PII_AUTH_WS_OR_QUOTE.test(src[probe + 1])) {
+        tailStart = probe;
+      }
+      break;
+    }
+    if (RE_PII_AUTH_WS_OR_QUOTE.test(ch)) {
+      if (ch === '"' || ch === "'") {
+        if (probeUncl && probe < getProbeUnclLim()) {
+          probe += 1;
+          continue;
+        }
+        let cq = probe;
+        while (cq < probeLimit && (src[cq] === "'" || src[cq] === '"')) cq += 1;
+        const dtQ = piiDelimTailEnd(src, cq, probeLimit, probeDelimFail);
+        if (dtQ !== -1) {
+          tailStart = dtQ;
+          break;
+        }
+      }
+      break;
+    }
+    if (
+      probe > end &&
+      (RE_PII_AFTER_DELIM_SCHEME.test(src.slice(probe, Math.min(n, probe + 13))) ||
+        RE_PII_GENERIC_SCHEME_AT.test(src.slice(probe, Math.min(n, probe + 30))))
+    ) {
+      break;
+    }
+    if (ch === '<') {
+      if (RE_PII_AFTER_DELIM_SCHEME.test(src.slice(probe + 1, Math.min(n, probe + 14)))) break;
+      let g = probe + 1;
+      let ad = 1;
+      if (probe >= probeNoGtBefore) {
+        while (g < probeLimit && ad > 0 && !RE_PII_AUTH_WS_OR_QUOTE.test(src[g])) {
+          if (src[g] === '<') ad += 1;
+          else if (src[g] === '>') ad -= 1;
+          if (ad > 0) g += 1;
+        }
+      } else {
+        g = probeLimit;
+      }
+      if (ad === 0 && g < probeLimit && src[g] === '>') {
+        const probeSeg = src.slice(probe, Math.min(g + 1, probe + 20));
+        const isBenignProbeTag =
+          RE_PII_SAFE_HTML_TAG.test(probeSeg) ||
+          (probe + 1 < g && src[probe + 1] === '/' && /^<\/[A-Za-z][A-Za-z0-9]{0,15}>$/.test(probeSeg));
+        let innerPath = false;
+        if (!isBenignProbeTag) {
+          for (let k = probe + 1; k < g; k += 1) {
+            const ck = src[k];
+            if (ck === '\\' || ck === '=' || ((ck === '/' || ck === '?' || ck === '#') && k + 1 < g)) {
+              innerPath = true;
+              break;
+            }
+          }
+        }
+        const nonBenignProbeCapture =
+          !isBenignProbeTag &&
+          (innerPath ||
+            src.startsWith('<!--', probe) ||
+            (g + 1 < probeLimit &&
+              !RE_PII_AUTH_WS_OR_QUOTE.test(src[g + 1]) &&
+              !RE_PII_AFTER_DELIM_SCHEME.test(src.slice(g + 1, Math.min(n, g + 14)))) ||
+            !(g - probe <= 18 && /^<[A-Za-z][A-Za-z0-9]{0,15}>$/.test(probeSeg)));
+        if (nonBenignProbeCapture) {
+          tailStart = probe;
+          break;
+        }
+        while (g < probeLimit && src[g] === '>') g += 1;
+        if (!hasLeadLt && g < probeLimit) {
+          const pt = skipPiiCloserChainEnd(src, g, probeLimit, probePipeFail, true, true);
+          if (pt !== -1) {
+            tailStart = pt;
+            break;
+          }
+        }
+        probe = g;
+        continue;
+      }
+      if (g > probeNoGtBefore) probeNoGtBefore = g;
+      if (hasLeadLt && !hasProbeCueAfter(probe + 1)) break;
+      probeUncl = true;
+      probe += 1;
+      continue;
+    }
+    if (ch === '>') {
+      if (RE_PII_AFTER_DELIM_SCHEME.test(src.slice(probe + 1, Math.min(n, probe + 14)))) break;
+      let ge = probe + 1;
+      while (ge < probeLimit && src[ge] === '>') ge += 1;
+      if (hasLeadLt) {
+        const isCommentClose = isPiiCommentCloseGt(src, probe, start) || (probe > start && src[probe - 1] === '|');
+        if (
+          isCommentClose &&
+          ge < probeLimit &&
+          !RE_PII_AUTH_WS_OR_QUOTE.test(src[ge]) &&
+          !RE_PII_AFTER_DELIM_SCHEME.test(src.slice(ge, Math.min(n, ge + 13)))
+        ) {
+          tailStart = ge;
+          break;
+        }
+        if (pb || pp || pc || isCommentClose) {
+          if (ge < probeGtOkEnd) {
+            probe = ge;
+            continue;
+          }
+          const pt = skipPiiCloserChainEnd(src, ge, probeLimit, probePipeFail, true, true);
+          if (pt !== -1) {
+            probeGtOkEnd = pt;
+            if (isCommentClose) { tailStart = pt; break; }
+            probe = ge;
+            continue;
+          }
+        }
+        break;
+      }
+      const pt = skipPiiCloserChainEnd(src, ge, probeLimit, probePipeFail, true, true);
+      if (pt !== -1) {
+        tailStart = pt;
+        break;
+      }
+      probe = ge;
+      continue;
+    }
+    if (ch === '[') {
+      const dLen = src.startsWith('[DEFANGED_DELIMITER]', probe) ? 20 : src.startsWith('[img:DEFANGED_DELIMITER]', probe) ? 24 : 0;
+      if (dLen > 0) {
+        const tokEnd = probe + dLen;
+        const pt = skipPiiCloserChainEnd(src, tokEnd, probeLimit, probePipeFail, true, true);
+        if (pt !== -1) {
+          tailStart = pt;
+          break;
+        }
+        probe = tokEnd;
+        continue;
+      }
+      pb += 1;
+      probe += 1;
+      continue;
+    }
+    if (ch === '(') { pp += 1; probe += 1; continue; }
+    if (ch === '{') { pc += 1; probe += 1; continue; }
+    if (ch === ']' || ch === ')' || ch === '}' || ch === '|') {
+      if (RE_PII_AFTER_DELIM_SCHEME.test(src.slice(probe + 1, Math.min(n, probe + 14)))) break;
+      if (ch === ']' && pb > 0) { pb -= 1; probe += 1; continue; }
+      if (ch === ')' && pp > 0) { pp -= 1; probe += 1; continue; }
+      if (ch === '}' && pc > 0) { pc -= 1; probe += 1; continue; }
+      if (probeUncl && probe < getProbeUnclLim() && !(ch === ']' && probe + 1 < probeLimit && src[probe + 1] === '(')) {
+        probe += 1;
+        continue;
+      }
+      if (ch === '|') {
+        const pt = pipePiiGtPathEndCached(src, probe, probeLimit, probePipeFail, true);
+        if (pt !== -1) {
+          tailStart = pt;
+          break;
+        }
+        if (probe >= probePipeNoGt) {
+          let pg = probe;
+          while (pg < probeLimit && src[pg] === '|') pg += 1;
+          if (pg < probeLimit && (src[pg] === '>' || src[pg] === '~')) {
+            while (pg < probeLimit && (src[pg] === '>' || src[pg] === '~')) pg += 1;
+            if (
+              pg < probeLimit &&
+              !RE_PII_AUTH_WS_OR_QUOTE.test(src[pg]) &&
+              !RE_PII_AFTER_DELIM_SCHEME.test(src.slice(pg, Math.min(n, pg + 13)))
+            ) {
+              tailStart = pg;
+              break;
+            }
+          }
+          if (pg > probePipeNoGt) probePipeNoGt = pg;
+        }
+      }
+      if (ch !== '|') {
+        const dtEnd = piiDelimTailEnd(src, probe + 1, probeLimit, probeDelimFail);
+        if (dtEnd !== -1) {
+          tailStart = dtEnd;
+          break;
+        }
+      }
+      if (ch !== '|' && probe + 1 < probeLimit && '/\\?#)]}>'.includes(src[probe + 1])) {
+        probe += 1;
+        continue;
+      }
+      if (ch !== '|' && (pb || pp || pc) && probe + 1 >= probeMisFail) {
+        let pk = probe + 1;
+        while (pk < probeLimit && ',;.!'.includes(src[pk])) pk += 1;
+        let pOk =
+          pk < probeLimit &&
+          ('/\\'.includes(src[pk]) ||
+            ('?#'.includes(src[pk]) && pk + 1 < n && !RE_PII_AUTH_WS_OR_QUOTE.test(src[pk + 1])) ||
+            (src[pk] === '|' && pipePiiGtPathEndCached(src, pk, probeLimit, probePipeFail, true) !== -1) ||
+            ((src[pk] === '<' ||
+              src[pk] === '>' ||
+              (src[pk] === '[' && (src.startsWith('[DEFANGED_DELIMITER]', pk) || src.startsWith('[img:DEFANGED_DELIMITER]', pk)))) &&
+              skipPiiCloserChainEnd(src, pk, probeLimit, probePipeFail, true, true) !== -1));
+        if (!pOk && pk < probeLimit && src[pk] === '~' && pk >= probeTildeFail) {
+          let tk = pk;
+          while (tk < probeLimit && !RE_PII_AUTH_WS_OR_QUOTE.test(src[tk]) && !'/\\?#'.includes(src[tk])) tk += 1;
+          if (tk > pk && src[tk - 1] === '~' && tk < probeLimit && ('/\\'.includes(src[tk]) || ('?#'.includes(src[tk]) && tk + 1 < n && !RE_PII_AUTH_WS_OR_QUOTE.test(src[tk + 1])))) {
+            pOk = true;
+          } else if (tk > probeTildeFail) {
+            probeTildeFail = tk;
+          }
+        }
+        if (pOk) {
+          probe += 1;
+          continue;
+        }
+        if (pk > probeMisFail) probeMisFail = pk;
+      }
+      break;
+    }
+    probe += 1;
+  }
+  if (tailStart === -1) return end;
+  b = pb;
+  p = pp;
+  c = pc;
+  let i = tailStart;
+  let noGtBefore = -1;
+  let inUncl = probeUncl;
+  let unclLim = -1;
+  let ncPos = -1;
+  let pmPos = -1;
+  let pmOk = false;
+  let tildeFail = -1;
+  let gtOkEnd = -1;
+  let tailLastCue = -2;
+  let pipeNoGt = -1;
+  const pipeFail = sharedFail || { f: -1, base: tailStart };
+  if (pipeFail.base < 0 || tailStart < pipeFail.base) pipeFail.base = tailStart;
+  const hasTailCueAfter = (pos) => {
+    if (tailLastCue === -2) {
+      RE_PII_WS_ONLY.lastIndex = pos;
+      const wm = RE_PII_WS_ONLY.exec(src);
+      const wsE = wm ? wm.index : n;
+      let lc = -1;
+      for (let k = wsE - 1; k >= tailStart; k -= 1) {
+        const ck = src[k];
+        if (ck === '/' || ck === '\\' || ((ck === '?' || ck === '#') && k + 1 < wsE && !RE_PII_AUTH_WS_OR_QUOTE.test(src[k + 1]))) { lc = k; break; }
+      }
+      tailLastCue = lc;
+    }
+    return tailLastCue >= pos;
+  };
+  if (!hasLeadLt && !inUncl) {
+    let ad0 = 0;
+    for (let q = start; q < end; q += 1) {
+      if (src[q] === '<') ad0 += 1;
+      else if (src[q] === '>' && ad0 > 0) ad0 -= 1;
+    }
+    if (ad0 > 0) inUncl = true;
+  }
+  const getUnclLim = () => {
+    if (unclLim === -1) {
+      let wsE = i;
+      while (wsE < n && !/\s/.test(src[wsE])) wsE += 1;
+      unclLim = wsE;
+      while (unclLim > tailStart && '\'")]}|'.includes(src[unclLim - 1])) unclLim -= 1;
+    }
+    return unclLim;
+  };
+  const hasMisTail = (k) => {
+    if (!(b || p || c) || k + 1 >= n) return false;
+    if (ncPos <= k) { ncPos = k + 1; while (ncPos < n && ')]}'.includes(src[ncPos])) ncPos += 1; }
+    if (ncPos >= n || /\s/.test(src[ncPos])) return false;
+    const nc = src[ncPos];
+    if (nc === '?') return ncPos + 1 < n && !RE_PII_AUTH_WS_OR_QUOTE.test(src[ncPos + 1]);
+    if (',;.!'.includes(nc)) {
+      if (pmPos !== ncPos) {
+        pmPos = ncPos;
+        let pk = ncPos;
+        while (pk < n && ',;.!'.includes(src[pk])) pk += 1;
+        let ok =
+          pk < n &&
+          ('/\\'.includes(src[pk]) ||
+            ('?#'.includes(src[pk]) && pk + 1 < n && !RE_PII_AUTH_WS_OR_QUOTE.test(src[pk + 1])) ||
+            (src[pk] === '|' && pipePiiGtPathEndCached(src, pk, n, pipeFail, true) !== -1) ||
+            ((src[pk] === '<' ||
+              src[pk] === '>' ||
+              (src[pk] === '[' && (src.startsWith('[DEFANGED_DELIMITER]', pk) || src.startsWith('[img:DEFANGED_DELIMITER]', pk)))) &&
+              skipPiiCloserChainEnd(src, pk, n, pipeFail, true, true) !== -1));
+        if (!ok && pk < n && src[pk] === '~' && pk >= tildeFail) {
+          let tk = pk;
+          while (tk < n && !RE_PII_AUTH_WS_OR_QUOTE.test(src[tk]) && !'/\\?#'.includes(src[tk])) tk += 1;
+          if (tk > pk && src[tk - 1] === '~' && tk < n && ('/\\'.includes(src[tk]) || ('?#'.includes(src[tk]) && tk + 1 < n && !RE_PII_AUTH_WS_OR_QUOTE.test(src[tk + 1])))) {
+            ok = true;
+          } else if (tk > tildeFail) {
+            tildeFail = tk;
+          }
+        }
+        pmOk = ok;
+      }
+      return pmOk;
+    }
+    return !'"\''.includes(nc) && !RE_PII_AFTER_DELIM_SCHEME.test(src.slice(ncPos, Math.min(n, ncPos + 13)));
+  };
+  let tailDelimFail = { c: -1, p: -1 };
+  while (i < n) {
+    const ch = src[i];
+    if (RE_PII_AUTH_WS_OR_QUOTE.test(ch)) {
+      if (ch === '"' || ch === "'") {
+        if (inUncl && i < getUnclLim()) {
+          i += 1;
+          continue;
+        }
+        let cq = i;
+        while (cq < n && (src[cq] === "'" || src[cq] === '"')) cq += 1;
+        const dtQ = piiDelimTailEnd(src, cq, n, tailDelimFail);
+        if (dtQ !== -1) {
+          i = dtQ;
+          continue;
+        }
+      }
+      break;
+    }
+    if (ch === '>') {
+      let ge = i + 1;
+      while (ge < n && src[ge] === '>') ge += 1;
+      if (hasLeadLt) {
+        const isCommentClose = isPiiCommentCloseGt(src, i, start) || (i > start && src[i - 1] === '|');
+        if (
+          isCommentClose &&
+          ge < n &&
+          !RE_PII_AUTH_WS_OR_QUOTE.test(src[ge]) &&
+          !RE_PII_AFTER_DELIM_SCHEME.test(src.slice(ge, Math.min(n, ge + 13)))
+        ) {
+          i = ge;
+          continue;
+        }
+        if (b || p || c || isCommentClose) {
+          if (ge < gtOkEnd) { i = ge; continue; }
+          const pt = skipPiiCloserChainEnd(src, ge, n, pipeFail, true, true);
+          if (pt !== -1) { gtOkEnd = pt; i = ge; continue; }
+        }
+        break;
+      }
+      const pt = skipPiiCloserChainEnd(src, ge, n, pipeFail, true, true);
+      if (pt !== -1) { i = pt; continue; }
+      i = ge;
+      continue;
+    }
+    if (ch === '<') {
+      if (i >= noGtBefore) {
+        let g = i + 1;
+        let ad = 1;
+        while (g < n && ad > 0 && !RE_PII_AUTH_WS_OR_QUOTE.test(src[g])) {
+          if (src[g] === '<') ad += 1;
+          else if (src[g] === '>') ad -= 1;
+          if (ad > 0) g += 1;
+        }
+        if (ad === 0 && g < n && src[g] === '>') {
+          if (hasLeadLt) {
+            const seg = src.slice(i, Math.min(g + 1, i + 20));
+            const isBenignHtml =
+              RE_PII_SAFE_HTML_TAG.test(seg) ||
+              (i + 1 < g && src[i + 1] === '/' && /^<\/[A-Za-z][A-Za-z0-9]{0,15}>$/.test(seg));
+            if (isBenignHtml) {
+              if (g + 1 < n && skipPiiCloserChainEnd(src, g + 1, n, pipeFail, true, true) !== -1) {
+                i = g + 1;
+                continue;
+              }
+              break;
+            }
+            if (i < gtOkEnd || (g + 1 < n && !/\s/.test(src[g + 1]))) {
+              i = g + 1;
+              continue;
+            }
+            if (src.startsWith('<!--', i)) {
+              i = g + 1;
+              continue;
+            }
+            if (!(g - i <= 18 && /^<[A-Za-z][A-Za-z0-9]{0,15}>$/.test(seg))) {
+              i = g;
+              continue;
+            }
+            break;
+          }
+          while (g < n && src[g] === '>') g += 1;
+          const pt = skipPiiCloserChainEnd(src, g, n, pipeFail, true, true);
+          if (pt !== -1) g = pt;
+          i = g;
+          continue;
+        }
+        noGtBefore = g;
+        if (hasLeadLt && !hasTailCueAfter(i + 1)) break;
+        inUncl = true;
+      } else {
+        if (hasLeadLt && !hasTailCueAfter(i + 1)) break;
+        inUncl = true;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === '[') {
+      const dLen = src.startsWith('[DEFANGED_DELIMITER]', i) ? 20 : src.startsWith('[img:DEFANGED_DELIMITER]', i) ? 24 : 0;
+      if (dLen > 0) {
+        const tokEnd = i + dLen;
+        const pt = skipPiiCloserChainEnd(src, tokEnd, n, pipeFail, true, true);
+        i = pt !== -1 ? pt : tokEnd;
+        continue;
+      }
+      b += 1;
+    }
+    else if (ch === ']') {
+      if (b > 0) b -= 1;
+      else if (
+        (inUncl && i < getUnclLim()) ||
+        (!(i + 1 < n && src[i + 1] === '(') &&
+          (hasMisTail(i) || piiDelimTailEnd(src, i + 1, n, tailDelimFail) !== -1))
+      ) { i += 1; continue; }
+      else break;
+    } else if (ch === '(') p += 1;
+    else if (ch === ')') {
+      if (p > 0) p -= 1;
+      else if (
+        (inUncl && i < getUnclLim()) ||
+        hasMisTail(i) ||
+        piiDelimTailEnd(src, i + 1, n, tailDelimFail) !== -1
+      ) { i += 1; continue; }
+      else break;
+    } else if (ch === '{') c += 1;
+    else if (ch === '}') {
+      if (c > 0) c -= 1;
+      else if (
+        (inUncl && i < getUnclLim()) ||
+        hasMisTail(i) ||
+        piiDelimTailEnd(src, i + 1, n, tailDelimFail) !== -1
+      ) { i += 1; continue; }
+      else break;
+    } else if (ch === '|' && !b && !p && !c) {
+      if (inUncl && i < getUnclLim()) { i += 1; continue; }
+      const pt = pipePiiGtPathEndCached(src, i, n, pipeFail, true);
+      if (pt !== -1) { i = pt; continue; }
+      if (i >= pipeNoGt) {
+        let pg = i;
+        while (pg < n && src[pg] === '|') pg += 1;
+        if (pg < n && (src[pg] === '>' || src[pg] === '~')) {
+          while (pg < n && (src[pg] === '>' || src[pg] === '~')) pg += 1;
+          if (
+            pg < n &&
+            !RE_PII_AUTH_WS_OR_QUOTE.test(src[pg]) &&
+            !RE_PII_AFTER_DELIM_SCHEME.test(src.slice(pg, Math.min(n, pg + 13)))
+          ) {
+            i = pg;
+            continue;
+          }
+        }
+        if (pg > pipeNoGt) pipeNoGt = pg;
+      }
+      break;
+    }
+    i += 1;
+  }
+  return i;
+}
+
 function redactInlineSecrets(rawText) {
   const src = wellFormed(rawText);
   if (!src) return '';
@@ -743,10 +3256,26 @@ function redactInlineSecrets(rawText) {
   if (accepted.length === 0) return src;
   const out = [];
   let cursor = 0;
+  let coveredUntil = 0;
+  const emailTailFail = [-1, -1, 0, -1];
+  const extPipeFail = { f: -1, base: -1 };
   for (const sp of accepted) {
-    if (sp.start > cursor) out.push(src.slice(cursor, sp.start));
-    out.push(sp.masked);
-    cursor = sp.end;
+    let extEnd = sp.end;
+    const isUrlTail = isUrlTailEligiblePiiSpan(src, sp, emailTailFail);
+    if (isUrlTail && sp.end > coveredUntil) {
+      extEnd = extendCredentialedUriEnd(src, sp.start, sp.end, extPipeFail);
+      if (extEnd > coveredUntil) coveredUntil = extEnd;
+    }
+    const token = isUrlTail && extEnd > sp.end ? `${sp.masked}/...` : sp.masked;
+    if (sp.start >= cursor) {
+      if (sp.start > cursor) out.push(src.slice(cursor, sp.start));
+      out.push(token);
+      cursor = extEnd;
+    } else if (extEnd > cursor) {
+      if (out.length > 0) out.push(' ');
+      out.push(token);
+      cursor = extEnd;
+    }
   }
   if (cursor < src.length) out.push(src.slice(cursor));
   return out.join('');
@@ -758,22 +3287,48 @@ function redactSummaryTagPreview(rawTag) {
   const cpIdx = buildCodepointIndex(src);
   const totalCp = cpIdx ? cpIdx.cpLen : src.length;
   const accepted = collectMatchesInText(src, cpIdx);
+  const extEnds = new Array(accepted.length);
+  const urlTails = new Array(accepted.length);
+  let coveredUntil = 0;
+  const emailTailFail = [-1, -1, 0, -1];
+  const extPipeFail = { f: -1, base: -1 };
+  for (let i = 0; i < accepted.length; i += 1) {
+    const sp = accepted[i];
+    let extEnd = sp.end;
+    const isUrlTail = isUrlTailEligiblePiiSpan(src, sp, emailTailFail);
+    urlTails[i] = isUrlTail;
+    if (isUrlTail && sp.end > coveredUntil) {
+      extEnd = extendCredentialedUriEnd(src, sp.start, sp.end, extPipeFail);
+      if (extEnd > coveredUntil) coveredUntil = extEnd;
+    }
+    extEnds[i] = extEnd;
+  }
   // Prevent shrink-replacements beyond char 200 from pulling bisected tails near the 4096 cap into the 200-char summary
   let previewEndUtf16 = cpIdx ? cpIdx.cpToUtf16[Math.min(200, totalCp)] : Math.min(200, src.length);
-  for (const sp of accepted) {
+  for (let i = 0; i < accepted.length; i += 1) {
+    const sp = accepted[i];
     const startCp = cpIdx ? cpIdx.utf16ToCp[sp.start] : sp.start;
-    if (startCp < 200 && sp.end > previewEndUtf16) {
-      previewEndUtf16 = sp.end;
+    if (startCp < 200 && extEnds[i] > previewEndUtf16) {
+      previewEndUtf16 = extEnds[i];
     }
   }
   const bounded = src.slice(0, previewEndUtf16);
   const out = [];
   let cursor = 0;
-  for (const sp of accepted) {
-    if (sp.end > previewEndUtf16) continue;
-    if (sp.start > cursor) out.push(bounded.slice(cursor, sp.start));
-    out.push(sp.masked);
-    cursor = sp.end;
+  for (let i = 0; i < accepted.length; i += 1) {
+    const sp = accepted[i];
+    const extEnd = extEnds[i];
+    if (extEnd > previewEndUtf16) continue;
+    const token = urlTails[i] && extEnd > sp.end ? `${sp.masked}/...` : sp.masked;
+    if (sp.start >= cursor) {
+      if (sp.start > cursor) out.push(bounded.slice(cursor, sp.start));
+      out.push(token);
+      cursor = extEnd;
+    } else if (extEnd > cursor) {
+      if (out.length > 0) out.push(' ');
+      out.push(token);
+      cursor = extEnd;
+    }
   }
   if (cursor < bounded.length) out.push(bounded.slice(cursor));
   return out.join('');
@@ -790,22 +3345,35 @@ function buildGloballyRedactedFindings(unit, includeHidden, maxToEmit, stripInvi
     const accepted = collectMatchesInText(src, cpIdx);
     if (accepted.length === 0) continue;
 
-    // Two-pass global redaction: scrub ALL accepted matches in this chunk BEFORE slicing ANY context_snippet
+    // Two-pass global redaction: scrub ALL accepted matches (incl. credentialed URI tails) BEFORE slicing ANY context_snippet
     const parts = [];
     const mappedRanges = [];
     let cursor = 0;
+    let coveredUntil = 0;
     let redUtf16Len = 0;
+    const emailTailFail = [-1, -1, 0, -1];
+    const extPipeFail = { f: -1, base: -1 };
     for (const sp of accepted) {
+      let extEnd = sp.end;
+      const isUrlTail = isUrlTailEligiblePiiSpan(src, sp, emailTailFail);
+      if (isUrlTail && sp.end > coveredUntil) {
+        extEnd = extendCredentialedUriEnd(src, sp.start, sp.end, extPipeFail);
+        if (extEnd > coveredUntil) coveredUntil = extEnd;
+      }
+      const token = isUrlTail && extEnd > sp.end ? `${sp.masked}/...` : sp.masked;
       if (sp.start > cursor) {
         const seg = src.slice(cursor, sp.start);
         parts.push(seg);
         redUtf16Len += seg.length;
+      } else if (sp.start < cursor && parts.length > 0) {
+        parts.push(' ');
+        redUtf16Len += 1;
       }
       const rStart = redUtf16Len;
-      parts.push(sp.masked);
-      redUtf16Len += sp.masked.length;
+      parts.push(token);
+      redUtf16Len += token.length;
       mappedRanges.push({ rStart, rEnd: redUtf16Len });
-      cursor = sp.end;
+      if (extEnd > cursor) cursor = extEnd;
     }
     if (cursor < src.length) parts.push(src.slice(cursor));
     const redactedText = parts.join('');
@@ -2455,29 +5023,44 @@ export function collectPiiSpansForPrepare(rawText) {
   const src = wellFormed(rawText);
   if (!src) return [];
   const cpIdx = buildCodepointIndex(src);
-  return collectMatchesInText(src, cpIdx).map((sp) => ({
-    start: sp.start,
-    end: sp.end,
-    rule_id: sp.ruleId,
-    kind: sp.kind,
-    severity: sp.severity,
-    masked_preview: sp.masked,
-  }));
+  const accepted = collectMatchesInText(src, cpIdx);
+  let coveredUntil = 0;
+  const emailTailFail = [-1, -1, 0, -1];
+  const extPipeFail = { f: -1, base: -1 };
+  return accepted.map((sp) => {
+    let extEnd = sp.end;
+    if (isUrlTailEligiblePiiSpan(src, sp, emailTailFail) && sp.end > coveredUntil) {
+      extEnd = extendCredentialedUriEnd(src, sp.start, sp.end, extPipeFail);
+      if (extEnd > coveredUntil) coveredUntil = extEnd;
+    }
+    return {
+      start: sp.start,
+      end: extEnd,
+      rule_id: sp.ruleId,
+      kind: sp.kind,
+      severity: sp.severity,
+      masked_preview: sp.masked,
+    };
+  });
 }
 
-export function maskVisibleTextPiiForPrepare(rawText, counterState = { count: 0 }) {
-  const src = wellFormed(rawText);
-  if (!src) return { text: '', maskedSpans: [] };
-  const cpIdx = buildCodepointIndex(src);
-  const accepted = collectMatchesInText(src, cpIdx);
-  if (accepted.length === 0) {
-    return { text: src, maskedSpans: [] };
-  }
+function applyMaskPassForPrepare(src, accepted, counterState, maskedSpans) {
   const out = [];
-  const maskedSpans = [];
   let cursor = 0;
+  let coveredUntil = 0;
+  const emailTailFail = [-1, -1, 0, -1];
+  const extPipeFail = { f: -1, base: -1 };
   for (const sp of accepted) {
-    if (sp.start > cursor) out.push(src.slice(cursor, sp.start));
+    let extEnd = sp.end;
+    if (isUrlTailEligiblePiiSpan(src, sp, emailTailFail) && sp.end > coveredUntil) {
+      extEnd = extendCredentialedUriEnd(src, sp.start, sp.end, extPipeFail);
+      if (extEnd > coveredUntil) coveredUntil = extEnd;
+    }
+    if (sp.start > cursor) {
+      out.push(src.slice(cursor, sp.start));
+    } else if (sp.start < cursor && out.length > 0) {
+      out.push(' ');
+    }
     counterState.count += 1;
     const placeholder = `[REDACTED:${sp.ruleId}#${counterState.count}]`;
     out.push(placeholder);
@@ -2488,32 +5071,27 @@ export function maskVisibleTextPiiForPrepare(rawText, counterState = { count: 0 
       placeholder,
       masked_preview: sp.masked,
     });
-    cursor = sp.end;
+    if (extEnd > cursor) cursor = extEnd;
   }
   if (cursor < src.length) out.push(src.slice(cursor));
-  let result = out.join('');
+  return out.join('');
+}
+
+export function maskVisibleTextPiiForPrepare(rawText, counterState = { count: 0 }) {
+  const src = wellFormed(rawText);
+  if (!src) return { text: '', maskedSpans: [] };
+  const cpIdx = buildCodepointIndex(src);
+  const accepted = collectMatchesInText(src, cpIdx);
+  if (accepted.length === 0) {
+    return { text: src, maskedSpans: [] };
+  }
+  const maskedSpans = [];
+  let result = applyMaskPassForPrepare(src, accepted, counterState, maskedSpans);
   // Mandatory second-pass zero-echo check in case adjacent tokens formed a residual pattern
   const verifyCpIdx = buildCodepointIndex(result);
   const residual = collectMatchesInText(result, verifyCpIdx);
   if (residual.length > 0) {
-    const out2 = [];
-    let cur2 = 0;
-    for (const sp of residual) {
-      if (sp.start > cur2) out2.push(result.slice(cur2, sp.start));
-      counterState.count += 1;
-      const placeholder = `[REDACTED:${sp.ruleId}#${counterState.count}]`;
-      out2.push(placeholder);
-      maskedSpans.push({
-        rule_id: sp.ruleId,
-        kind: sp.kind,
-        severity: sp.severity,
-        placeholder,
-        masked_preview: sp.masked,
-      });
-      cur2 = sp.end;
-    }
-    if (cur2 < result.length) out2.push(result.slice(cur2));
-    result = out2.join('');
+    result = applyMaskPassForPrepare(result, residual, counterState, maskedSpans);
   }
   return { text: result, maskedSpans };
 }

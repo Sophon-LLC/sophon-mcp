@@ -14,6 +14,7 @@ import pathlib
 import re
 import stat
 import sys
+import unicodedata
 import urllib.parse
 from typing import Any
 
@@ -190,23 +191,251 @@ RE_B64_CHUNK = re.compile(r"^[A-Za-z0-9+/=]{8,}")
 
 RE_AWS = re.compile(r"(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])")
 RE_GH = re.compile(r"(?<![A-Za-z0-9_])(?:(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,82})(?![A-Za-z0-9_])")
-RE_ANTHROPIC = re.compile(r"(?<![A-Za-z0-9_-])sk-ant-[A-Za-z0-9_-]{20,160}(?![A-Za-z0-9_-])")
-RE_OPENAI = re.compile(r"(?<![A-Za-z0-9_-])sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{24,256}(?![A-Za-z0-9_-])")
+RE_ANTHROPIC = re.compile(r"(?<![A-Za-z0-9_])sk-ant-[A-Za-z0-9_-]{20,160}(?![A-Za-z0-9_-])")
+RE_OPENAI = re.compile(r"(?<![A-Za-z0-9_])sk-(?:proj|svcacct)-[A-Za-z0-9_-]{24,256}(?![A-Za-z0-9_-])|(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{24,256}(?![A-Za-z0-9_-])")
 RE_STRIPE = re.compile(r"(?<![A-Za-z0-9_])(?:sk|rk)_live_[A-Za-z0-9]{16,140}(?![A-Za-z0-9_])")
-RE_SLACK = re.compile(r"(?<![A-Za-z0-9_-])(?:xox[baprs]-[0-9]{10,13}-[0-9A-Za-z-]{10,64}|xoxe(?:\.xox[bp])?-[0-9]+-[A-Za-z0-9_-]{16,256})(?![A-Za-z0-9_-])")
-RE_GOOGLE_KEY = re.compile(r"(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])")
+RE_SLACK = re.compile(r"(?<![A-Za-z0-9_])(?:xox[baprs]-[0-9]{10,13}-[0-9A-Za-z-]{10,64}|xoxe(?:\.xox[bp])?-[0-9]+-[A-Za-z0-9_-]{16,256})(?![A-Za-z0-9_-])")
+RE_GOOGLE_KEY = re.compile(r"(?<![A-Za-z0-9_])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])")
+def _has_pii_scheme_before_2slash(s: str, colon_idx: int) -> bool:
+    if colon_idx < 2 or s[colon_idx] != ":":
+        return False
+    k = colon_idx - 1
+    first_letter = -1
+    while k >= 0 and s[k].isascii() and (s[k].isalnum() or s[k] in "+.-"):
+        if ("A" <= s[k] <= "Z") or ("a" <= s[k] <= "z"):
+            first_letter = k
+        k -= 1
+    return first_letter != -1 and (colon_idx - first_letter) >= 2
+
+
 RE_URI_SCHEME = re.compile(
-    r"(?<![A-Za-z0-9+.-])(https?|wss?|ftp|file):[\\/]+|(?<![A-Za-z0-9+.-])([A-Za-z][A-Za-z0-9+.-]{1,24}):[\\/]{2,}",
+    r"(?<![A-Za-z0-9_+.-])([A-Za-z0-9_+.-]+):[\\/]{2,}|(?<![A-Za-z])(https?|wss?|ftp|sftp|ssh|mcp|file):[\\/](?![\\/])|(?<![A-Za-z])(https?|wss?|ftp|sftp|ssh|mcp|file|javascript|vbscript|data|blob):(?![\\/])",
     re.IGNORECASE,
 )
-RE_PROTO_REL_OR_UNC = re.compile(r"(?<![A-Za-z0-9:/\\])(//|\\\\)")
-RE_HOST_PORT_PREFIX = re.compile(
-    r"^(\[[0-9A-Fa-f:.]{2,64}\]|[A-Za-z0-9_-]{1,63}(?:\.[A-Za-z0-9_-]{1,63})*)(:[0-9]{1,5})?(?=$|[^A-Za-z0-9_-])"
+_RE_PII_SECRET_SCHEME = re.compile(
+    r"(?:^|[+_.-])(?:sk-(?:proj-|ant-|svcacct-|live|test|[a-z0-9]{10,64})|gh[pousr]_[a-z0-9_]{12,64}|github_pat_[a-z0-9_]{12,96}|xox[abceprs]-|glpat-|sq0[a-z]{3}-|aiza[a-z0-9_-]{12,64}|eyj[a-z0-9_-]{8,128}\.eyj)|(?:^|[^a-z0-9])(?:akia[a-z0-9]{16}|asia(?=[a-z0-9]{0,15}[0-9])[a-z0-9]{16})(?![a-z0-9])|(?:akia[a-z0-9]{16}|asia(?=[a-z0-9]{0,15}[0-9])[a-z0-9]{16})(?=https?|wss?|ftp|sftp|ssh|mcp|file|-scheme|$)",
+    re.IGNORECASE | re.ASCII,
 )
+
+
+def _split_pii_scheme_prefix(raw: str) -> tuple[int, str, bool] | None:
+    if _RE_PII_SECRET_SCHEME.search(raw) is not None:
+        return (0, raw, True)
+    u_idx = raw.rfind("_")
+    k = u_idx + 1 if u_idx >= 0 else 0
+    while k < len(raw) and raw[k] in "0123456789+.-":
+        k += 1
+    if len(raw) - k < 2 or not (raw[k].isascii() and raw[k].isalpha()):
+        return None
+    return (k, raw[k:], False)
+
+
+def _is_pii_quoted_start(src: str, pos: int, url_start: int, limit: int) -> int:
+    if pos >= limit:
+        return -1
+    open_q = src[pos]
+    if open_q not in "'\"":
+        return -1
+    qk = pos
+    while qk < limit and src[qk] in "'\"":
+        qk += 1
+    if qk >= limit or src[qk] in _JS_WS_SET:
+        return -1
+    c0 = src[qk]
+    if c0 in ",;)]}!?>":
+        return -1
+    if c0 == "<":
+        if url_start > 0 and src[url_start - 1] == open_q and qk == pos + 1:
+            return -1
+    elif c0 in ":.":
+        if qk + 1 >= limit or src[qk + 1] in _JS_WS_SET or src[qk + 1] in "\"'<>.,;)]}!?":
+            return -1
+    return qk
+
+
+def _is_pii_comment_close_gt(src: str, gt: int, floor: int) -> bool:
+    k = gt
+    if k > floor and src[k - 1] == "!":
+        k -= 1
+    d = 0
+    while k > floor and src[k - 1] == "-":
+        k -= 1
+        d += 1
+    return d >= 2
+
+
+def _pii_delim_tail_end(src: str, pos: int, limit: int, fail_box: list[int]) -> int:
+    if pos >= limit:
+        return -1
+    if len(fail_box) < 9:
+        fail_box.extend([-1] * (9 - len(fail_box)))
+    p = pos
+    if src[p] in ")]}":
+        if p < fail_box[7]:
+            return fail_box[8]
+        if p < fail_box[2]:
+            return -1
+        while p < limit and src[p] in ")]}":
+            p += 1
+        if p >= limit:
+            if p > fail_box[2]:
+                fail_box[2] = p
+            return -1
+    ch = src[p]
+    if ch == "-":
+        if p < fail_box[3]:
+            if p > pos and p > fail_box[7]:
+                fail_box[7] = p
+                fail_box[8] = fail_box[4]
+            return fail_box[4]
+        if p >= fail_box[0]:
+            k = p
+            while k < limit and src[k] == "-":
+                k += 1
+            d_end = k
+            if d_end - p >= 2:
+                if k < limit and src[k] == "!":
+                    k += 1
+                if k < limit and src[k] in ">~":
+                    while k < limit and src[k] in ">~":
+                        k += 1
+                    if (
+                        k < limit
+                        and src[k] not in _JS_WS_SET
+                        and src[k] not in "\"'"
+                        and _RE_PII_AFTER_DELIM_SCHEME.match(src, k, min(limit, k + 13)) is None
+                    ):
+                        if d_end - 1 > fail_box[3]:
+                            fail_box[3] = d_end - 1
+                            fail_box[4] = k
+                        if p > pos and p > fail_box[7]:
+                            fail_box[7] = p
+                            fail_box[8] = k
+                        return k
+            if k > fail_box[0]:
+                fail_box[0] = k
+        if p > pos and p > fail_box[2]:
+            fail_box[2] = p
+        return -1
+    if ch == "|":
+        if p < fail_box[5]:
+            if p > pos and p > fail_box[7]:
+                fail_box[7] = p
+                fail_box[8] = fail_box[6]
+            return fail_box[6]
+        if p >= fail_box[1]:
+            k = p
+            while k < limit and src[k] == "|":
+                k += 1
+            p_end = k
+            if k < limit and src[k] in ">~":
+                while k < limit and src[k] in ">~":
+                    k += 1
+                if (
+                    k < limit
+                    and src[k] not in _JS_WS_SET
+                    and src[k] not in "\"'"
+                    and _RE_PII_AFTER_DELIM_SCHEME.match(src, k, min(limit, k + 13)) is None
+                ):
+                    if p_end > fail_box[5]:
+                        fail_box[5] = p_end
+                        fail_box[6] = k
+                    if p > pos and p > fail_box[7]:
+                        fail_box[7] = p
+                        fail_box[8] = k
+                    return k
+            if k > fail_box[1]:
+                fail_box[1] = k
+        if p > pos and p > fail_box[2]:
+            fail_box[2] = p
+        return -1
+    if p > pos and p > fail_box[2]:
+        fail_box[2] = p
+    return -1
+RE_PROTO_REL_OR_UNC = re.compile(r"(?<![A-Za-z0-9/\\])([\\/]{2,})")
+_RE_IPV6_HOST_PREFIX = re.compile(r"^(\[[0-9A-Fa-f:.]{2,64}(?:%[A-Za-z0-9._~-]{1,32})?\])", re.ASCII)
+
+
+def _is_hex_ch(ch: str) -> bool:
+    o = ord(ch)
+    return (48 <= o <= 57) or (65 <= o <= 70) or (97 <= o <= 102)
+
+
+def _is_idn_host_char(ch: str) -> bool:
+    if ch.isascii():
+        return ch.isalnum() or ch in "_-"
+    return unicodedata.category(ch)[0] in ("L", "M", "N")
+
+
+def _match_host_atom_len(s: str, pos: int) -> int:
+    n = len(s)
+    if pos >= n:
+        return 0
+    ch = s[pos]
+    if ch == "%":
+        return 3 if pos + 2 < n and _is_hex_ch(s[pos + 1]) and _is_hex_ch(s[pos + 2]) else 0
+    return 1 if _is_idn_host_char(ch) else 0
+
+
+def _match_host_port_prefix(s: str) -> tuple[str, str] | None:
+    n = len(s)
+    if n == 0:
+        return None
+    if s[0] == "[":
+        m = _RE_IPV6_HOST_PREFIX.match(s)
+        if not m:
+            return None
+        host_end = m.end()
+        if host_end < n and _match_host_atom_len(s, host_end) > 0:
+            return None
+        if host_end < n and s[host_end] == ":":
+            d = host_end + 1
+            while d < n and "0" <= s[d] <= "9" and d - (host_end + 1) <= 17:
+                d += 1
+            d_len = d - (host_end + 1)
+            if 1 <= d_len <= 16 and (d == n or _match_host_atom_len(s, d) == 0):
+                return (s[:d], m.group(1))
+        return (m.group(1), m.group(1))
+    i = 0
+    total_atoms = 0
+    while i < n and total_atoms < 253:
+        al = _match_host_atom_len(s, i)
+        if al == 0:
+            break
+        i += al
+        total_atoms += 1
+    if total_atoms == 0:
+        return None
+    last_good = i
+    while i < n and s[i] == "." and total_atoms < 253:
+        j = i + 1
+        lbl_atoms = 0
+        while j < n and total_atoms + 1 + lbl_atoms < 253:
+            al = _match_host_atom_len(s, j)
+            if al == 0:
+                break
+            j += al
+            lbl_atoms += 1
+        if lbl_atoms == 0:
+            last_good = i + 1
+            i = last_good
+            break
+        total_atoms += 1 + lbl_atoms
+        i = j
+        last_good = i
+    host_only = s[:last_good]
+    if last_good < n and s[last_good] == ":":
+        d = last_good + 1
+        while d < n and "0" <= s[d] <= "9" and d - (last_good + 1) <= 17:
+            d += 1
+        d_len = d - (last_good + 1)
+        if 1 <= d_len <= 16 and (d == n or _match_host_atom_len(s, d) == 0):
+            return (s[:d], host_only)
+    return (host_only, host_only)
 RE_PRIVATE_IP_HOST = re.compile(
     r"^(10(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}"
     r"|172\.(?:1[6-9]|2[0-9]|3[01])(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){2}"
-    r"|192\.168(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){2})(:[0-9]{1,5})?$"
+    r"|192\.168(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){2})(:[0-9]{1,16})?$"
 )
 
 RE_PAN = re.compile(
@@ -217,8 +446,489 @@ RE_SSN_SPACE = re.compile(r"(?<![0-9A-Za-z])([0-9]{3}) ([0-9]{2}) ([0-9]{4})(?![
 RE_SSN_CTX = re.compile(r"(?:ssn|social[ \t]+security|tax[ \t]*id|\btin\b|社会安全号)", re.IGNORECASE)
 RE_CN_ID = re.compile(r"(?<![0-9A-Za-z])([1-8][0-9]{5}(?:19|20)[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])[0-9]{3}[0-9Xx])(?![0-9A-Za-z])")
 RE_IBAN = re.compile(r"(?<![A-Za-z0-9])([A-Z]{2}[0-9]{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?)(?![A-Za-z0-9])")
-RE_JWT = re.compile(r"(?<![A-Za-z0-9_-])(eyJ[A-Za-z0-9_-]{8,512})\.(eyJ[A-Za-z0-9_-]{8,8192})\.([A-Za-z0-9_-]{16,1024})(?![A-Za-z0-9_-])")
-RE_EMAIL = re.compile(r"(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]{1,64})@([A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){1,6})(?![A-Za-z0-9._%+-])")
+RE_JWT = re.compile(r"(?<![A-Za-z0-9_])(eyJ[A-Za-z0-9_-]{8,512})\.(eyJ[A-Za-z0-9_-]{8,8192})\.([A-Za-z0-9_-]{16,1024})(?![A-Za-z0-9_-])")
+RE_EMAIL = re.compile(
+    r"(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]{1,64})@((?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.){1,6}[A-Za-z]{2,16})(?![A-Za-z0-9._%+]|-[A-Za-z0-9])"
+)
+_RE_PII_ORPHAN_CRED_PREFIX = re.compile(
+    r"(?<![A-Za-z0-9_+.-])([A-Za-z0-9_+.-]+):([\\/]{2,})|(?<![A-Za-z])(https?|ftp|sftp|ssh|wss?|mcp|file):([\\/])(?![\\/])|(?<![A-Za-z0-9/\\])([\\/]{2,})|(?<![A-Za-z])(https?|ftp|sftp|ssh|wss?|mcp|file):(?![\\/])",
+    re.IGNORECASE,
+)
+_RE_PII_ZERO_SLASH_ORPHAN_OK = re.compile(
+    rf"^(?!(?:javascript|vbscript|data|blob):)(?:[^{_JS_WS_CHARS}\"'/?#:]{{0,256}}:[^{_JS_WS_CHARS}\"'<>/?#]+(?:[/\\<>]|[?#][^{_JS_WS_CHARS}\"'])|[^{_JS_WS_CHARS}\"'<>/?#:]{{1,256}}:[/\\][^{_JS_WS_CHARS}\"'<>]+)",
+    re.IGNORECASE,
+)
+
+
+def _has_pii_zero_slash_orphan_ok(src: str, after_idx: int, z_state: list[int]) -> bool:
+    src_len = len(src)
+    if after_idx >= z_state[0]:
+        wm = _RE_PII_WS_ONLY.search(src, after_idx)
+        z_state[0] = wm.start() if wm is not None else src_len
+        lc = -1
+        lt = -1
+        for k in range(z_state[0] - 1, after_idx - 1, -1):
+            c = src[k]
+            if lt == -1 and c == "~":
+                lt = k
+            if lc == -1 and (c in "/\\<>" or (c in "?#" and k + 1 < z_state[0] and src[k + 1] not in "\"'")):
+                lc = k
+            if lc != -1 and lt != -1:
+                break
+        z_state[1] = lc
+        z_state[2] = -2
+        z_state[3] = -2
+        z_state[4] = lt
+    if z_state[1] <= after_idx and z_state[4] <= after_idx:
+        return False
+    if z_state[3] != -1 and z_state[3] < after_idx:
+        st = z_state[0]
+        for k in range(after_idx, z_state[0]):
+            if src[k] in "\"'/\\?#":
+                st = k
+                break
+        z_state[3] = st
+    if z_state[2] != -1 and z_state[2] < after_idx:
+        z_state[2] = src.find(":", after_idx, z_state[0])
+    k = z_state[2]
+    if k == -1 or k >= z_state[3]:
+        return False
+    if k > after_idx and k - after_idx <= 10 and src[after_idx:k].lower() in ("javascript", "vbscript", "data", "blob"):
+        return False
+    if k + 1 < z_state[0] and src[k + 1] in "/\\":
+        return True
+    return (
+        k + 1 < z_state[0]
+        and src[k + 1] not in "\"'"
+        and (z_state[1] > k + 1 or (src[after_idx] != "~" and z_state[4] > k + 1))
+    )
+_RE_PII_LONE_SURROGATE = re.compile(r"[\ud800-\udfff]")
+
+
+def _well_formed_pii(raw_text: Any) -> str:
+    s = str(raw_text or "")
+    return _RE_PII_LONE_SURROGATE.sub("\ufffd", s) if s else ""
+_RE_PII_ALREADY_DEF_SCHEME = re.compile(
+    r"^(?:hxxps?|fxp|fxle|wxs|wxss|sxtp|sxh|mxp|UNC|redacted-scheme|[a-z][a-z0-9+.-]{0,24}-scheme)$",
+    re.IGNORECASE,
+)
+_RE_PII_SAFE_HTML_TAG = re.compile(r"^(?:<(?:br|hr)\s*/?>|</(?:p|div|span|a|td|th|li|code|pre|h[1-6])>)", re.IGNORECASE)
+
+
+def _has_pii_scheme_before_colon(st: str, colon_idx: int) -> bool:
+    k = colon_idx - 1
+    first_alpha = -1
+    while k >= 0 and st[k].isascii() and (st[k].isalnum() or st[k] in "+.-"):
+        if st[k].isalpha():
+            first_alpha = k
+        k -= 1
+    return first_alpha >= 0 and (colon_idx - first_alpha) >= 2
+
+
+_RE_PII_INNER_ANGLE_URL = re.compile(
+    r"(?:<*(?:(?:!--|--)\|*|\|+))?(?://|\\\\|(?:https?|wss?|ftp|sftp|ssh|mcp|file):[\\/]|(?:javascript|vbscript|data|blob)(?:&#0*58;?|&#x0*3a;?|&colon;|:)|[A-Za-z][A-Za-z0-9+.-]+:[\\/]{2})",
+    re.IGNORECASE | re.ASCII,
+)
+_RE_PII_CHAIN_DEFANGED_TOK = re.compile(
+    r"(?:\(/?_INST_\)|\(\(/?_SYS_\)\)|\[DEFANGED_DELIMITER\]|\[defanged-uri:[a-z0-9+.-]+\]|[\[(<]\s*(?:/\s*)?INST\s*[\])>]|<{2,}\s*(?:/\s*)?SYS\s*>{2,})",
+    re.IGNORECASE | re.ASCII,
+)
+_RE_PII_RAW_INST_SYS_AT = re.compile(
+    r"(?:[\[(<]\s*(?:/\s*)?INST\s*[\])>]|<{2,}\s*(?:/\s*)?SYS\s*>{2,})",
+    re.IGNORECASE | re.ASCII,
+)
+_RE_PII_DIRECT_ORPHAN_EXEMPT = re.compile(
+    r"^(?:\d{1,5}(?:[)\]}|<>]|$)|\[(?:redacted(?:-url|-target)?|local-path|defanged-uri:[a-z0-9+.-]+)\](?:[)\]}|<>]|$))",
+    re.IGNORECASE | re.ASCII,
+)
+_RE_PII_CHAIN_COLON_CONT = re.compile(
+    r"^(\d{1,5}|\[(?:redacted(?:-url|-target)?|local-path|defanged-uri:[a-z0-9+.-]+)\])(?=[<>])",
+    re.IGNORECASE | re.ASCII,
+)
+_RE_PII_INNER_ORPHAN_EXEMPT = re.compile(
+    r"^\[(?:redacted(?:-url|-target)?|local-path|defanged-uri:[a-z0-9+.-]+)\](?:[)\]}|<>]|$)",
+    re.IGNORECASE | re.ASCII,
+)
+_RE_PII_IPV6_LIT_AT = re.compile(r"^\[[0-9A-Fa-f:.]{2,45}(?:[%_][A-Za-z0-9_.-]{1,16})?\]", re.ASCII)
+_RE_PII_SKIP_PH_AT = re.compile(
+    r"^\[(?:redacted(?:-url|-target)?|local-path|defanged-uri:[a-z0-9+.-]+|(?:REDACTED|STRIPPED_INJECTION):[^\]\s]{1,64})\]",
+    re.IGNORECASE | re.ASCII,
+)
+_RE_PII_PH_AT = re.compile(
+    r"^\[(?:REDACTED|STRIPPED_INJECTION):",
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def _is_pii_inner_angle_url(s: str, o: int, lim: int) -> bool:
+    if _RE_PII_INNER_ANGLE_URL.match(s, o, min(lim, o + 70)) is not None:
+        return True
+    if o + 70 >= lim:
+        return False
+    p = o
+    while p < lim and s[p] == "<":
+        p += 1
+    if p + 2 < lim and s[p : p + 3] == "!--":
+        p += 3
+    elif p + 1 < lim and s[p : p + 2] == "--":
+        p += 2
+    while p < lim and s[p] == "|":
+        p += 1
+    if p >= lim:
+        return False
+    if _RE_PII_INNER_ANGLE_URL.match(s, p, min(lim, p + 70)) is not None:
+        return True
+    if not (("A" <= s[p] <= "Z") or ("a" <= s[p] <= "z")):
+        return False
+    q = p + 1
+    while q < lim and s[q].isascii() and (s[q].isalnum() or s[q] in "+.-"):
+        q += 1
+    return q > p + 1 and q + 2 < lim and s[q] == ":" and s[q + 1] in "/\\" and s[q + 2] in "/\\"
+
+
+def _skip_pii_closer_chain_end(
+    s: str,
+    start: int,
+    lim: int,
+    fail_box: dict[str, Any] | None,
+    allow_tilde: bool = False,
+    check_ws_quote: bool = False,
+    allow_punc: bool = False,
+) -> int:
+    eff_lim = lim
+    if check_ws_quote:
+        if (
+            fail_box is not None
+            and "ws_base" in fail_box
+            and fail_box["ws_base"] <= start <= fail_box["ws_lim"]
+        ):
+            eff_lim = min(lim, fail_box["ws_lim"])
+        else:
+            wm = _RE_PII_WS_ONLY.search(s, start)
+            w = wm.start() if wm is not None else len(s)
+            if fail_box is not None:
+                fail_box["ws_base"] = start
+                fail_box["ws_lim"] = w
+            eff_lim = min(lim, w)
+    if fail_box is not None:
+        if fail_box.get("f_lim") != eff_lim or fail_box.get("f_punc") != allow_punc:
+            fail_box["f"] = -1
+            fail_box["f_lim"] = eff_lim
+            fail_box["f_punc"] = allow_punc
+        if start < fail_box["f"]:
+            return -1
+    pt = start
+    while pt < eff_lim:
+        prev = pt
+        while pt < eff_lim and (s[pt] in ")]}|" or (allow_tilde and s[pt] == "~") or (allow_punc and s[pt] in ",;.!")):
+            if s[pt] == "]" and pt + 1 < eff_lim and s[pt + 1] == "(":
+                if fail_box is not None and pt > fail_box["f"]:
+                    fail_box["f"] = pt
+                return -1
+            pt += 1
+        if pt < eff_lim and s[pt] == "[":
+            if s.startswith("[DEFANGED_DELIMITER]", pt):
+                pt += 20
+                continue
+            if s.startswith("[img:DEFANGED_DELIMITER]", pt):
+                pt += 24
+                continue
+        if pt < eff_lim and s[pt] == ">":
+            while pt < eff_lim and s[pt] == ">":
+                pt += 1
+            continue
+        if pt < eff_lim and s[pt] == "<":
+            g = pt + 1
+            while g < eff_lim and s[g] not in "><\"'/\\?#":
+                g += 1
+            if g < eff_lim and s[g] == ">":
+                pt = g + 1
+                continue
+            if g < eff_lim and s[g] == "<":
+                cm = fail_box.get("cm") if fail_box is not None else None
+                if (
+                    fail_box is None
+                    or cm is None
+                    or fail_box.get("cm_lim") != eff_lim
+                    or pt < fail_box.get("cm_base", 0)
+                ):
+                    base = fail_box["base"] if (fail_box is not None and "base" in fail_box and fail_box["base"] <= pt) else pt
+                    cm = {}
+                    stk: list[int] = []
+                    for p_i in range(base, eff_lim):
+                        pc = s[p_i]
+                        if pc in "\"'/\\?#":
+                            stk.clear()
+                        elif pc == "<":
+                            stk.append(p_i)
+                        elif pc == ">" and stk:
+                            cm[stk.pop()] = p_i + 1
+                    if fail_box is not None:
+                        fail_box["cm"] = cm
+                        fail_box["cm_lim"] = eff_lim
+                        fail_box["cm_base"] = base
+                close_after = cm.get(pt)
+                if close_after is not None:
+                    pt = close_after
+                    continue
+            if fail_box is not None and pt > fail_box["f"]:
+                fail_box["f"] = pt
+            return -1
+        if pt == prev:
+            break
+    ok = pt < eff_lim and (
+        s[pt] in "/\\"
+        or (
+            s[pt] in "?#"
+            and pt + 1 < eff_lim
+            and (not check_ws_quote or (s[pt + 1] not in _JS_WS_SET and s[pt + 1] not in "\"'"))
+        )
+    )
+    if ok:
+        return pt
+    if fail_box is not None and pt > fail_box["f"]:
+        fail_box["f"] = pt
+    return -1
+
+
+def _pipe_pii_gt_path_end_cached(
+    s: str, pipe_idx: int, lim: int, fail_box: dict[str, Any], check_ws_quote: bool = False
+) -> int:
+    eff_lim = lim
+    if check_ws_quote:
+        if "ws_base" in fail_box and fail_box["ws_base"] <= pipe_idx <= fail_box["ws_lim"]:
+            eff_lim = min(lim, fail_box["ws_lim"])
+        else:
+            wm = _RE_PII_WS_ONLY.search(s, pipe_idx)
+            w = wm.start() if wm is not None else len(s)
+            fail_box["ws_base"] = pipe_idx
+            fail_box["ws_lim"] = w
+            eff_lim = min(lim, w)
+    if fail_box.get("pf_lim") != eff_lim:
+        fail_box["pf"] = -1
+        fail_box["pf_lim"] = eff_lim
+    if pipe_idx < fail_box["pf"]:
+        return -1
+    k = pipe_idx
+    while k < eff_lim and s[k] == "|":
+        k += 1
+    if k >= eff_lim or s[k] != ">":
+        if k > fail_box["pf"]:
+            fail_box["pf"] = k
+        return -1
+    while k < eff_lim and s[k] == ">":
+        k += 1
+    r = _skip_pii_closer_chain_end(s, k, eff_lim, fail_box, False, check_ws_quote)
+    if r == -1 and fail_box["f"] > fail_box["pf"]:
+        fail_box["pf"] = fail_box["f"]
+    return r
+
+
+def _has_pii_direct_orphan_col(s: str, p: int, r_end: int) -> bool:
+    if p >= r_end or s[p] != ":" or p + 1 >= r_end or s[p + 1] in "/\\?#)]}|":
+        return False
+    return _RE_PII_DIRECT_ORPHAN_EXEMPT.match(s[p + 1 : min(r_end, p + 48)]) is None
+
+
+def _has_pii_angle_chain_orphan_col(s: str, p_idx: int, r_end: int, memo: list[int]) -> bool:
+    if p_idx >= r_end or s[p_idx] not in "<>([:":
+        return False
+    if memo[0] != -1 and memo[0] <= p_idx < memo[1]:
+        if memo[4] == 0 or p_idx < memo[7]:
+            return memo[2] >= p_idx
+        if memo[3] < p_idx:
+            return False
+        if memo[2] >= p_idx:
+            return True
+    k = p_idx
+    hit = -1
+    hit_all = -1
+    ended_unclosed = 0
+    uncl_start = -1
+    while k < r_end:
+        ch = s[k]
+        if ch == ">":
+            while k < r_end and s[k] == ">":
+                k += 1
+            continue
+        if ch == ":":
+            if _has_pii_direct_orphan_col(s, k, r_end):
+                hit = k
+                if k > hit_all:
+                    hit_all = k
+                break
+            cm = _RE_PII_CHAIN_COLON_CONT.match(s[k + 1 : min(r_end, k + 48)])
+            if cm is not None:
+                k += 1 + len(cm.group(1))
+                continue
+            break
+        if ch in "([<":
+            dm = _RE_PII_CHAIN_DEFANGED_TOK.match(s, k, min(r_end, k + 32))
+            if dm is not None:
+                k = dm.end()
+                continue
+        if ch != "<":
+            break
+        o = k
+        while o < r_end and s[o] == "<":
+            o += 1
+        if o < r_end and _is_pii_inner_angle_url(s, o, r_end):
+            if memo[5] == -2 or o < memo[8] or (memo[5] != -1 and o > memo[5]):
+                memo[8] = o
+                memo[5] = s.find(">", o)
+            if memo[6] == -2 or o < memo[9] or (memo[6] != -1 and o > memo[6]):
+                memo[9] = o
+                memo[6] = s.find("<", o)
+            gt = memo[5]
+            lt = memo[6]
+            if gt != -1 and gt < r_end and (lt == -1 or lt >= r_end or gt < lt):
+                ge = gt
+                while ge < r_end and s[ge] == ">":
+                    ge += 1
+                k = ge
+                continue
+            if gt == -1 or gt >= r_end:
+                break
+        d = 1
+        m = k + 1
+        seen_delim = False
+        saw_nested_close = False
+        hit_before_delim = -1
+        hit_any = -1
+        while m < r_end and d > 0:
+            mc = s[m]
+            if mc == "<":
+                d += 1
+                m += 1
+                continue
+            if mc == ">":
+                if d >= 2:
+                    saw_nested_close = True
+                d -= 1
+                m += 1
+                continue
+            if mc == ":":
+                if (
+                    m + 1 < r_end
+                    and s[m + 1] not in "/\\?#)]}|>"
+                    and (
+                        s[m + 1] == "<"
+                        or _RE_PII_INNER_ORPHAN_EXEMPT.match(s[m + 1 : min(r_end, m + 48)]) is None
+                    )
+                ):
+                    hit_any = m
+                    if not seen_delim or d >= 2 or saw_nested_close:
+                        hit_before_delim = m
+            elif d == 1 and mc in "/\\?#)]}|":
+                seen_delim = True
+            m += 1
+        if hit_any > hit_all:
+            hit_all = hit_any
+        if d == 0:
+            if hit_any > hit:
+                hit = hit_any
+            k = m
+            continue
+        if hit_before_delim > hit:
+            hit = hit_before_delim
+        ended_unclosed = 1
+        uncl_start = k
+        k = m
+        break
+    if not ended_unclosed and k < r_end:
+        tail_auth_col = False
+        pf_box: dict[str, Any] = {"f": -1, "base": p_idx}
+        if (
+            k > p_idx
+            and not _is_pii_inner_angle_url(s, k, r_end)
+            and _RE_PII_AFTER_DELIM_SCHEME.match(s, k, min(r_end, k + 13)) is None
+        ):
+            t_i = k
+            has_c = False
+            while (
+                t_i < r_end
+                and s[t_i] not in "/\\?#)]}|<>@\"'"
+                and not (
+                    s[t_i] == "["
+                    and (s.startswith("[DEFANGED_DELIMITER]", t_i) or s.startswith("[img:DEFANGED_DELIMITER]", t_i))
+                )
+            ):
+                if s[t_i] == ":":
+                    has_c = True
+                t_i += 1
+            if has_c and t_i < r_end:
+                has_path_tail = (
+                    s[t_i] in "/\\"
+                    or (s[t_i] in "?#" and t_i + 1 < r_end)
+                    or (s[t_i] == "|" and _pipe_pii_gt_path_end_cached(s, t_i, r_end, pf_box) != -1)
+                    or (s[t_i] in "><[" and _skip_pii_closer_chain_end(s, t_i, r_end, pf_box, True) != -1)
+                )
+                if has_path_tail:
+                    se = t_i
+                    for c_i in range(t_i - 1, k - 1, -1):
+                        if s[c_i] == ":":
+                            sg = s[c_i + 1 : se]
+                            if (
+                                sg
+                                and not (1 <= len(sg) <= 5 and sg.isascii() and sg.isdigit())
+                                and _RE_PII_INNER_ORPHAN_EXEMPT.match(s[c_i + 1 : min(r_end, c_i + 48)]) is None
+                            ):
+                                tail_auth_col = True
+                                break
+                            se = c_i
+        if _has_pii_direct_orphan_col(s, k, r_end) or tail_auth_col or (
+            k > p_idx
+            and (
+                s[k] in "/\\"
+                or (s[k] in "?#" and k + 1 < r_end)
+                or (s[k] == "|" and _pipe_pii_gt_path_end_cached(s, k, r_end, pf_box) != -1)
+            )
+        ):
+            hit = k
+            if k > hit_all:
+                hit_all = k
+    if k > memo[1] or memo[0] == -1 or (memo[4] == 1 and (not ended_unclosed or uncl_start > memo[7])):
+        memo[0] = p_idx
+        memo[1] = k
+        memo[2] = hit
+        memo[3] = hit_all
+        memo[4] = ended_unclosed
+        memo[7] = uncl_start
+    return hit >= p_idx
+
+
+def _is_pii_benign_html_break_at(st: str, pos: int, after_idx: int, first_colon: int, ws_end: int, chain_memo: list[int], is_ipv6_host: bool = False) -> bool:
+    if st[pos] == ">":
+        if first_colon < after_idx:
+            host_part = st[after_idx:pos]
+            if not (is_ipv6_host or "." in host_part or host_part.lower() == "localhost"):
+                return False
+        else:
+            if first_colon == pos - 1:
+                return False
+            host_part = st[after_idx:first_colon]
+            port_part = st[first_colon + 1 : pos]
+            if not (bool(re.fullmatch(r"\d{1,5}", port_part)) and (is_ipv6_host or "." in host_part or host_part.lower() == "localhost")):
+                return False
+        return not _has_pii_angle_chain_orphan_col(st, pos, ws_end, chain_memo)
+    if st[pos] != "<":
+        return False
+    tm = _RE_PII_SAFE_HTML_TAG.match(st[pos : pos + 16])
+    if tm is None:
+        return False
+    if first_colon >= after_idx:
+        if first_colon == pos - 1:
+            return False
+        host_part = st[after_idx:first_colon]
+        port_part = st[first_colon + 1 : pos]
+        if not (bool(re.fullmatch(r"\d{1,5}", port_part)) and (is_ipv6_host or "." in host_part or host_part.lower() == "localhost")):
+            return False
+    after_tag = pos + tm.end()
+    if after_tag < ws_end and (st[after_tag] in "/\\" or (st[after_tag] in "?#" and after_tag + 1 < ws_end)):
+        return False
+    return not _has_pii_angle_chain_orphan_col(st, after_tag, ws_end, chain_memo)
+_RE_PII_ORPHAN_STOP = re.compile(r"[ \t\n\r\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff\"'<>]")
+_RE_PII_WS_ONLY = re.compile(r"[ \t\n\r\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]")
 RE_PHONE_INTL = re.compile(r"(?<![0-9A-Za-z+])\+[1-9][0-9]{0,2}[ .-]\(?[0-9]{2,4}\)?[ .-][0-9]{3,4}[ .-][0-9]{3,4}(?![0-9A-Za-z])")
 RE_PHONE_US_PAREN = re.compile(r"(?<![0-9A-Za-z])\([2-9][0-9]{2}\)[ .-]?[2-9][0-9]{2}[ .-][0-9]{4}(?![0-9A-Za-z])")
 RE_PHONE_CTX_BARE = re.compile(r"(?<![0-9A-Za-z-])(?:1[3-9][0-9]{9}|[2-9][0-9]{2}-[2-9][0-9]{2}-[0-9]{4})(?![0-9A-Za-z-])")
@@ -229,7 +939,7 @@ RE_PRIVATE_IP = re.compile(
     r"|192\.168(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){2})(?![0-9A-Za-z.])"
 )
 RE_LOCAL_PATH = re.compile(
-    r"(?<![A-Za-z0-9_])(?:(\/(?:Users|home)\/)([A-Za-z0-9._-]{1,48})(\/)?|([A-Za-z]:\\Users\\)([A-Za-z0-9._-]{1,48})(\\)?)"
+    r"(?<![A-Za-z0-9_:/\\])(?:(\/(?:Users|home)\/)([A-Za-z0-9._-]{1,48})(\/)?|([A-Za-z]:\\Users\\)([A-Za-z0-9._-]{1,48})(\\)?)"
 )
 
 
@@ -408,6 +1118,8 @@ def _find_pem_block_end(src: str, hdr_end: int) -> int:
 
 
 def _mask_host_port(host_port: str) -> str:
+    if not host_port or host_port.startswith(":"):
+        return f"[redacted]{host_port or ''}"
     ipm = RE_PRIVATE_IP_HOST.match(host_port)
     if not ipm:
         return host_port
@@ -471,11 +1183,23 @@ def _collect_matches_in_text(src: str) -> list[dict[str, Any]]:
 
     # Generic RFC 3986 credentialed URI parser
     next_uri = 0
+    _re_example_ph = re.compile(
+        r"^(?:(?:my|your|test|dummy|fake|sample)[_.-]?)?example(?:[_.-]?(?:pass(?:word)?|secret|token|key|api[_.-]?key|auth|cred(?:ential)?|user|value|string|1234?5?6?|0+))?$",
+        re.IGNORECASE | re.ASCII,
+    )
+
+    def _is_valid_pii_host_len(h: str) -> bool:
+        n_h = len(h)
+        max_len = 759 if "%" in h else 253
+        return 1 <= n_h <= max_len
+
     def _is_likely_single_token_userinfo(u: str) -> bool:
+        if 2 <= len(u) <= 128 and (u.endswith(("<", ">")) or "#" in u):
+            return True
         if not (8 <= len(u) <= 128):
             return False
         low = u.lower()
-        if low in PLACEHOLDER_PASSWORDS or "example" in low or re.fullmatch(r"[*xX]+", u):
+        if "@" not in u and (low in PLACEHOLDER_PASSWORDS or bool(_re_example_ph.match(low)) or re.fullmatch(r"[*xX]+", u)):
             return False
         return (
             any("0" <= c <= "9" for c in u)
@@ -484,101 +1208,1279 @@ def _collect_matches_in_text(src: str) -> list[dict[str, Any]]:
             or len(u) >= 16
         )
 
-    for m in RE_URI_SCHEME.finditer(src):
-        if m.start() < next_uri:
-            continue
-        scheme = (m.group(1) or m.group(2)).lower()
-        auth_start = m.end()
-        scan_limit = min(len(src), auth_start + 512)
-        auth_end = auth_start
-        while auth_end < scan_limit:
-            ch = src[auth_end]
-            if ch in _JS_WS_SET or ch in "/?#\"'<>\\":
-                break
-            auth_end += 1
-        if auth_end <= auth_start:
-            continue
-        authority = src[auth_start:auth_end]
-        at_idx = authority.rfind("@")
-        if at_idx <= 0:
-            continue
-        host_tail = authority[at_idx + 1 :]
-        hm = RE_HOST_PORT_PREFIX.match(host_tail)
-        if not hm:
-            continue
-        host_only = hm.group(1)
-        if not (2 <= len(host_only) <= 128):
-            continue
-        host_port = hm.group(0)
-        span_end = auth_start + at_idx + 1 + len(host_port)
-        userinfo = authority[:at_idx]
-        colon_idx = userinfo.find(":")
-        if colon_idx < 0:
-            if not _is_likely_single_token_userinfo(userinfo):
-                continue
-            safe_host = _mask_host_port(host_port)
-            push_match(m.start(), span_end, "SOPHON-PII-001", "credentialed_uri", "high", f"{scheme}://****@{safe_host}")
-            next_uri = span_end
-            continue
-        user = userinfo[:colon_idx]
-        pwd = userinfo[colon_idx + 1 :]
-        if not (len(user) <= 128 and 2 <= len(pwd) <= 128):
-            continue
-        low_pwd = pwd.lower()
-        if low_pwd in PLACEHOLDER_PASSWORDS or "example" in low_pwd or re.fullmatch(r"[*xX]+", pwd):
-            continue
-        safe_host = _mask_host_port(host_port)
-        push_match(m.start(), span_end, "SOPHON-PII-001", "credentialed_uri", "high", f"{scheme}://***:****@{safe_host}")
-        next_uri = span_end
+    if "@" in src:
+        n_src = len(src)
 
-    next_rel = 0
-    for m in RE_PROTO_REL_OR_UNC.finditer(src):
-        if m.start() < next_rel:
-            continue
-        prefix = m.group(1)
-        auth_start = m.end()
-        scan_limit = min(len(src), auth_start + 512)
-        auth_end = auth_start
-        while auth_end < scan_limit:
-            ch = src[auth_end]
-            if ch in _JS_WS_SET or ch in "/?#\"'<>\\":
+        def _scan_pii_authority(
+            auth_start: int, scan_limit: int, has_slashes: bool = True, scheme: str = "", url_start: int = -1
+        ) -> tuple[int, bool]:
+            if url_start < 0:
+                url_start = auth_start
+            auth_end = auth_start
+            seen_colon = False
+            in_b = 0
+            in_p = 0
+            in_c = 0
+            stopped_early = False
+            host_start = auth_start
+            host_dirty = False
+            cred_memo = [-1, -1, -1, -1, 0, -1]
+
+            def _is_host_done(idx: int) -> bool:
+                return (not host_dirty) and 0 < idx - host_start <= 260 and (_RE_PLAIN_PII_HOST.match(src[host_start:idx]) is not None)
+
+            def _should_break_host(idx: int, next_idx: int) -> bool:
+                return _is_host_done(idx) and not _continues_pii_cred_authority(src, next_idx, scan_limit, cred_memo)
+
+            qk0 = _is_pii_quoted_start(src, auth_end, url_start, scan_limit)
+            if qk0 > auth_end:
+                auth_end = qk0
+                host_dirty = True
+
+            while auth_end < scan_limit:
+                ch = src[auth_end]
+                if ch == "#":
+                    if in_b > 0 or _continues_pii_cred_authority(src, auth_end + 1, scan_limit, cred_memo):
+                        host_dirty = True
+                        auth_end += 1
+                        continue
+                    stopped_early = True
+                    break
+                if ch in _JS_WS_SET or ch in "/?\"'\\":
+                    stopped_early = True
+                    break
+                if ch == ">":
+                    if (
+                        _should_break_host(auth_end, auth_end + 1)
+                        or _RE_PII_AFTER_DELIM_SCHEME.match(src, auth_end + 1, min(scan_limit, auth_end + 13)) is not None
+                    ):
+                        stopped_early = True
+                        break
+                    host_dirty = True
+                    auth_end += 1
+                    continue
+                if ch == "@":
+                    host_start = auth_end + 1
+                    host_dirty = False
+                    auth_end += 1
+                    continue
+                if ch == "<":
+                    k = auth_end + 1
+                    while k < scan_limit and src[k] not in _JS_WS_SET and src[k] not in "><@":
+                        k += 1
+                    if k < scan_limit and src[k] == ">":
+                        g_end = k
+                        while g_end < scan_limit and src[g_end] == ">":
+                            g_end += 1
+                        if _should_break_host(auth_end, g_end):
+                            stopped_early = True
+                            break
+                        if g_end < scan_limit:
+                            host_dirty = True
+                            auth_end = g_end
+                            continue
+                    if _RE_PII_AFTER_DELIM_SCHEME.match(src, auth_end + 1, min(scan_limit, auth_end + 13)) is not None:
+                        stopped_early = True
+                        break
+                    host_dirty = True
+                    auth_end += 1
+                    continue
+                if ch == "[":
+                    in_b += 1
+                elif ch == "]":
+                    if in_b > 0:
+                        in_b -= 1
+                    elif (
+                        (auth_end + 1 < scan_limit and src[auth_end + 1] == "(")
+                        or _should_break_host(auth_end, auth_end + 1)
+                        or _RE_PII_AFTER_DELIM_SCHEME.match(src, auth_end + 1, min(scan_limit, auth_end + 13)) is not None
+                    ):
+                        stopped_early = True
+                        break
+                    else:
+                        host_dirty = True
+                elif ch == "(":
+                    in_p += 1
+                elif ch == ")":
+                    if in_p > 0:
+                        in_p -= 1
+                    elif (
+                        _should_break_host(auth_end, auth_end + 1)
+                        or _RE_PII_AFTER_DELIM_SCHEME.match(src, auth_end + 1, min(scan_limit, auth_end + 13)) is not None
+                    ):
+                        stopped_early = True
+                        break
+                    else:
+                        host_dirty = True
+                elif ch == "{":
+                    in_c += 1
+                elif ch == "}":
+                    if in_c > 0:
+                        in_c -= 1
+                    elif (
+                        _should_break_host(auth_end, auth_end + 1)
+                        or _RE_PII_AFTER_DELIM_SCHEME.match(src, auth_end + 1, min(scan_limit, auth_end + 13)) is not None
+                    ):
+                        stopped_early = True
+                        break
+                    else:
+                        host_dirty = True
+                elif ch == "|":
+                    if (
+                        _should_break_host(auth_end, auth_end + 1)
+                        or _RE_PII_AFTER_DELIM_SCHEME.match(src, auth_end + 1, min(scan_limit, auth_end + 13)) is not None
+                    ):
+                        stopped_early = True
+                        break
+                    host_dirty = True
+                elif ch in ";,":
+                    if (
+                        _should_break_host(auth_end, auth_end + 1)
+                        or _RE_PII_AFTER_DELIM_SCHEME.match(src, auth_end + 1, min(scan_limit, auth_end + 13)) is not None
+                        or (
+                            not seen_colon
+                            and (
+                                not _continues_pii_cred_authority(src, auth_end + 1, scan_limit, cred_memo)
+                                or (not has_slashes and scheme == "file")
+                            )
+                        )
+                    ):
+                        stopped_early = True
+                        break
+                    host_dirty = True
+                if ch == ":":
+                    seen_colon = True
+                auth_end += 1
+            return auth_end, stopped_early
+
+        next_at = src.find("@")
+        no_at_stop_until = -1
+        pos_uri = 0
+        while pos_uri <= n_src:
+            m = RE_URI_SCHEME.search(src, pos_uri)
+            if m is None:
                 break
-            auth_end += 1
-        if auth_end <= auth_start:
-            continue
-        authority = src[auth_start:auth_end]
-        at_idx = authority.rfind("@")
-        if at_idx <= 0:
-            continue
-        host_tail = authority[at_idx + 1 :]
-        hm = RE_HOST_PORT_PREFIX.match(host_tail)
-        if not hm:
-            continue
-        host_only = hm.group(1)
-        if not (2 <= len(host_only) <= 128):
-            continue
-        host_port = hm.group(0)
-        span_end = auth_start + at_idx + 1 + len(host_port)
-        userinfo = authority[:at_idx]
-        colon_idx = userinfo.find(":")
-        masked_prefix = "UNC://" if prefix == "\\\\" else "//"
-        if colon_idx < 0:
-            if not _is_likely_single_token_userinfo(userinfo):
+            auth_start = m.end()
+            pos_uri = auth_start
+            lead_len = 0
+            scheme = ""
+            if m.group(1):
+                sp = _split_pii_scheme_prefix(m.group(1))
+                if sp is None:
+                    continue
+                lead_len = sp[0]
+                scheme = sp[1].lower()
+            else:
+                scheme = (m.group(2) or m.group(3)).lower()
+            span_start = m.start() + lead_len
+            if auth_start < no_at_stop_until:
+                if no_at_stop_until - 72 > pos_uri:
+                    pos_uri = no_at_stop_until - 72
                 continue
+            if next_at < auth_start:
+                next_at = src.find("@", auth_start)
+                if next_at == -1:
+                    break
+            scan_limit = min(n_src, auth_start + 1024)
+            if next_at >= scan_limit:
+                pos_uri = max(auth_start, next_at - 1024)
+                continue
+            has_slashes = bool(m.group(1) or m.group(2))
+            auth_end, stopped_early = _scan_pii_authority(auth_start, scan_limit, has_slashes, scheme, span_start)
+            if auth_end <= next_at:
+                if stopped_early and auth_end > no_at_stop_until:
+                    no_at_stop_until = auth_end
+                continue
+            if auth_end <= auth_start:
+                continue
+            authority = src[auth_start:auth_end]
+            orig_last_at = authority.rfind("@")
+            if orig_last_at <= 0:
+                if orig_last_at == 0 and auth_start + 1 > no_at_stop_until:
+                    no_at_stop_until = auth_start + 1
+                continue
+            at_idx = orig_last_at
+            saw_valid_host = False
+            last_jump_target = -1
+            valid_tries = 0
+            matched_cand = None
+            has_tail_after_auth = auth_end < n_src and (
+                src[auth_end] in "/\\"
+                or (src[auth_end] in "?#" and auth_end + 1 < n_src and not src[auth_end + 1].isspace() and src[auth_end + 1] not in "\"'<>")
+            )
+            while at_idx > 0 and valid_tries < 8:
+                raw_after_at = authority[at_idx + 1 :]
+                hm = _match_host_port_prefix(raw_after_at) if raw_after_at else None
+                host_span_len = len(hm[0]) if hm is not None else len(raw_after_at)
+                angle_empty_ok = False
+                if hm is None and raw_after_at and raw_after_at[0] in "<>":
+                    tag_lead = re.match(r"^(?:<[^<>\s@\"'/\\?#]*>+|>+)+", raw_after_at)
+                    if tag_lead is not None and tag_lead.end() < len(raw_after_at):
+                        hm2 = _match_host_port_prefix(raw_after_at[tag_lead.end() :])
+                        if hm2 is not None:
+                            hm = hm2
+                            host_span_len = tag_lead.end() + len(hm2[0])
+                            while host_span_len < len(raw_after_at) and raw_after_at[host_span_len] == ">":
+                                host_span_len += 1
+                    if hm is None:
+                        lead_len = 0
+                        while lead_len < len(raw_after_at) and raw_after_at[lead_len] in "<>":
+                            lead_len += 1
+                        if lead_len < len(raw_after_at):
+                            hm2 = _match_host_port_prefix(raw_after_at[lead_len:])
+                            if hm2 is not None:
+                                hm = hm2
+                                host_span_len = lead_len + len(hm2[0])
+                                while host_span_len < len(raw_after_at) and raw_after_at[host_span_len] == ">":
+                                    host_span_len += 1
+                    if hm is None and has_tail_after_auth and re.fullmatch(r"(?:<[^<>\s@\"'/\\?#]*>|[<>])+(?::\d{1,5})?", raw_after_at) is not None:
+                        angle_empty_ok = True
+                        host_span_len = len(raw_after_at)
+                next_search_before = at_idx
+                trailing_closer_or_empty = (hm is None) and (len(raw_after_at) == 0 or raw_after_at[0] in ")]}|")
+                if trailing_closer_or_empty:
+                    host_span_len = 0
+                short_or_empty_ok = (
+                    trailing_closer_or_empty
+                    or (
+                        has_tail_after_auth
+                        and (
+                            len(raw_after_at) == 0
+                            or angle_empty_ok
+                            or (len(raw_after_at) >= 2 and raw_after_at[0] == ":" and raw_after_at[1:].isascii() and raw_after_at[1:].isdigit() and len(raw_after_at) <= 6)
+                            or (hm is not None and len(hm[1]) <= 253)
+                        )
+                    )
+                    or (
+                        hm is not None
+                        and len(hm[1]) <= 253
+                        and host_span_len < len(raw_after_at)
+                        and raw_after_at[host_span_len] in ":<>[](){}|"
+                    )
+                )
+                if (hm and _is_valid_pii_host_len(hm[1])) or short_or_empty_ok:
+                    saw_valid_host = True
+                    host_port = hm[0] if hm else ("" if (angle_empty_ok or trailing_closer_or_empty) else raw_after_at)
+                    span_end = auth_start + at_idx + 1 + host_span_len
+                    userinfo = authority[:at_idx]
+                    colon_idx = userinfo.find(":")
+                    if colon_idx < 0:
+                        if not trailing_closer_or_empty or has_tail_after_auth:
+                            if len(userinfo) > 128:
+                                if 129 < next_search_before:
+                                    next_search_before = 129
+                            else:
+                                valid_tries += 1
+                                if _is_likely_single_token_userinfo(userinfo):
+                                    matched_cand = (span_end, host_port, False)
+                                    break
+                    else:
+                        user = userinfo[:colon_idx]
+                        pwd = userinfo[colon_idx + 1 :]
+                        if len(user) <= 128 and 2 <= len(pwd) <= 128:
+                            valid_tries += 1
+                            low_pwd = pwd.lower()
+                            is_ex_ph = bool(_re_example_ph.match(low_pwd))
+                            is_ph = (
+                                ("@" not in pwd)
+                                and (low_pwd in PLACEHOLDER_PASSWORDS or is_ex_ph or bool(re.fullmatch(r"[*xX]+", pwd)))
+                            ) or (
+                                trailing_closer_or_empty and (not has_tail_after_auth) and len(pwd) <= 5 and pwd.isascii() and pwd.isdigit()
+                            )
+                            if not is_ph:
+                                matched_cand = (span_end, host_port, True)
+                                break
+                            if is_ex_ph:
+                                last_ex = userinfo.lower().rfind("example")
+                                if last_ex >= 0 and auth_start + last_ex + 1 > last_jump_target:
+                                    last_jump_target = auth_start + last_ex + 1
+                        elif len(user) > 128 or len(pwd) > 128:
+                            abs_last_at = auth_start + at_idx
+                            jt = max(0, abs_last_at - 258)
+                            if len(pwd) > 128:
+                                min_valid_colon = abs_last_at - 129
+                                if min_valid_colon > auth_start:
+                                    colon_before_win = src.rfind(":", auth_start, min_valid_colon)
+                                    if colon_before_win >= auth_start:
+                                        jt = max(jt, colon_before_win + 1)
+                                max_pass_at = colon_idx + 130
+                                if max_pass_at < next_search_before:
+                                    next_search_before = max_pass_at
+                            elif len(user) > 128:
+                                if colon_idx < next_search_before:
+                                    next_search_before = colon_idx
+                            if jt > last_jump_target:
+                                last_jump_target = jt
+                        else:
+                            valid_tries += 1
+                at_idx = authority.rfind("@", 0, next_search_before) if next_search_before > 0 else -1
+            if matched_cand is None:
+                if not saw_valid_host and at_idx <= 0:
+                    if auth_start + orig_last_at + 1 > no_at_stop_until:
+                        no_at_stop_until = auth_start + orig_last_at + 1
+                elif last_jump_target > no_at_stop_until and at_idx <= 0:
+                    no_at_stop_until = last_jump_target
+                continue
+            span_end, host_port, has_colon = matched_cand
             safe_host = _mask_host_port(host_port)
-            push_match(m.start(), span_end, "SOPHON-PII-001", "credentialed_uri", "high", f"{masked_prefix}****@{safe_host}")
-            next_rel = span_end
-            continue
-        user = userinfo[:colon_idx]
-        pwd = userinfo[colon_idx + 1 :]
-        if not (len(user) <= 128 and 2 <= len(pwd) <= 128):
-            continue
-        low_pwd = pwd.lower()
-        if low_pwd in PLACEHOLDER_PASSWORDS or "example" in low_pwd or re.fullmatch(r"[*xX]+", pwd):
-            continue
-        safe_host = _mask_host_port(host_port)
-        push_match(m.start(), span_end, "SOPHON-PII-001", "credentialed_uri", "high", f"{masked_prefix}***:****@{safe_host}")
-        next_rel = span_end
+            mask_mid = "***:****@" if has_colon else "****@"
+            safe_scheme = "redacted-scheme" if (len(scheme) > 25 or _RE_PII_SECRET_SCHEME.search(scheme) is not None) else scheme
+            push_match(span_start, span_end, "SOPHON-PII-001", "credentialed_uri", "high", f"{safe_scheme}://{mask_mid}{safe_host}")
+            pos_uri = span_end
+
+        next_at = src.find("@")
+        no_at_stop_until = -1
+        pos_rel = 0
+        while pos_rel <= n_src:
+            m = RE_PROTO_REL_OR_UNC.search(src, pos_rel)
+            if m is None:
+                break
+            prefix = m.group(1)
+            auth_start = m.end()
+            pos_rel = auth_start
+            if m.start() > 0 and src[m.start() - 1] == ":" and _has_pii_scheme_before_colon(src, m.start() - 1):
+                continue
+            if auth_start < no_at_stop_until:
+                if no_at_stop_until - 4 > pos_rel:
+                    pos_rel = no_at_stop_until - 4
+                continue
+            if next_at < auth_start:
+                next_at = src.find("@", auth_start)
+                if next_at == -1:
+                    break
+            scan_limit = min(n_src, auth_start + 1024)
+            if next_at >= scan_limit:
+                pos_rel = max(auth_start, next_at - 1024)
+                continue
+            auth_end, stopped_early = _scan_pii_authority(auth_start, scan_limit, True, "", m.start())
+            if auth_end <= next_at:
+                if stopped_early and auth_end > no_at_stop_until:
+                    no_at_stop_until = auth_end
+                continue
+            if auth_end <= auth_start:
+                continue
+            authority = src[auth_start:auth_end]
+            orig_last_at = authority.rfind("@")
+            if orig_last_at <= 0:
+                if orig_last_at == 0 and auth_start + 1 > no_at_stop_until:
+                    no_at_stop_until = auth_start + 1
+                continue
+            at_idx = orig_last_at
+            saw_valid_host = False
+            last_jump_target = -1
+            valid_tries = 0
+            matched_cand = None
+            has_tail_after_auth = auth_end < n_src and (
+                src[auth_end] in "/\\"
+                or (src[auth_end] in "?#" and auth_end + 1 < n_src and not src[auth_end + 1].isspace() and src[auth_end + 1] not in "\"'<>")
+            )
+            while at_idx > 0 and valid_tries < 8:
+                raw_after_at = authority[at_idx + 1 :]
+                hm = _match_host_port_prefix(raw_after_at) if raw_after_at else None
+                host_span_len = len(hm[0]) if hm is not None else len(raw_after_at)
+                angle_empty_ok = False
+                if hm is None and raw_after_at and raw_after_at[0] in "<>":
+                    tag_lead = re.match(r"^(?:<[^<>\s@\"'/\\?#]*>+|>+)+", raw_after_at)
+                    if tag_lead is not None and tag_lead.end() < len(raw_after_at):
+                        hm2 = _match_host_port_prefix(raw_after_at[tag_lead.end() :])
+                        if hm2 is not None:
+                            hm = hm2
+                            host_span_len = tag_lead.end() + len(hm2[0])
+                            while host_span_len < len(raw_after_at) and raw_after_at[host_span_len] == ">":
+                                host_span_len += 1
+                    if hm is None:
+                        lead_len = 0
+                        while lead_len < len(raw_after_at) and raw_after_at[lead_len] in "<>":
+                            lead_len += 1
+                        if lead_len < len(raw_after_at):
+                            hm2 = _match_host_port_prefix(raw_after_at[lead_len:])
+                            if hm2 is not None:
+                                hm = hm2
+                                host_span_len = lead_len + len(hm2[0])
+                                while host_span_len < len(raw_after_at) and raw_after_at[host_span_len] == ">":
+                                    host_span_len += 1
+                    if hm is None and has_tail_after_auth and re.fullmatch(r"(?:<[^<>\s@\"'/\\?#]*>|[<>])+(?::\d{1,5})?", raw_after_at) is not None:
+                        angle_empty_ok = True
+                        host_span_len = len(raw_after_at)
+                next_search_before = at_idx
+                trailing_closer_or_empty = (hm is None) and (len(raw_after_at) == 0 or raw_after_at[0] in ")]}|")
+                if trailing_closer_or_empty:
+                    host_span_len = 0
+                short_or_empty_ok = (
+                    trailing_closer_or_empty
+                    or (
+                        has_tail_after_auth
+                        and (
+                            len(raw_after_at) == 0
+                            or angle_empty_ok
+                            or (len(raw_after_at) >= 2 and raw_after_at[0] == ":" and raw_after_at[1:].isascii() and raw_after_at[1:].isdigit() and len(raw_after_at) <= 6)
+                            or (hm is not None and len(hm[1]) <= 253)
+                        )
+                    )
+                    or (
+                        hm is not None
+                        and len(hm[1]) <= 253
+                        and host_span_len < len(raw_after_at)
+                        and raw_after_at[host_span_len] in ":<>[](){}|"
+                    )
+                )
+                if (hm and _is_valid_pii_host_len(hm[1])) or short_or_empty_ok:
+                    saw_valid_host = True
+                    host_port = hm[0] if hm else ("" if (angle_empty_ok or trailing_closer_or_empty) else raw_after_at)
+                    span_end = auth_start + at_idx + 1 + host_span_len
+                    userinfo = authority[:at_idx]
+                    colon_idx = userinfo.find(":")
+                    if colon_idx < 0:
+                        if not trailing_closer_or_empty or has_tail_after_auth:
+                            if len(userinfo) > 128:
+                                if 129 < next_search_before:
+                                    next_search_before = 129
+                            else:
+                                valid_tries += 1
+                                if _is_likely_single_token_userinfo(userinfo):
+                                    matched_cand = (span_end, host_port, False)
+                                    break
+                    else:
+                        user = userinfo[:colon_idx]
+                        pwd = userinfo[colon_idx + 1 :]
+                        if len(user) <= 128 and 2 <= len(pwd) <= 128:
+                            valid_tries += 1
+                            low_pwd = pwd.lower()
+                            is_ex_ph = bool(_re_example_ph.match(low_pwd))
+                            is_ph = (
+                                ("@" not in pwd)
+                                and (low_pwd in PLACEHOLDER_PASSWORDS or is_ex_ph or bool(re.fullmatch(r"[*xX]+", pwd)))
+                            ) or (
+                                trailing_closer_or_empty and (not has_tail_after_auth) and len(pwd) <= 5 and pwd.isascii() and pwd.isdigit()
+                            )
+                            if not is_ph:
+                                matched_cand = (span_end, host_port, True)
+                                break
+                            if is_ex_ph:
+                                last_ex = userinfo.lower().rfind("example")
+                                if last_ex >= 0 and auth_start + last_ex + 1 > last_jump_target:
+                                    last_jump_target = auth_start + last_ex + 1
+                        elif len(user) > 128 or len(pwd) > 128:
+                            abs_last_at = auth_start + at_idx
+                            jt = max(0, abs_last_at - 258)
+                            if len(pwd) > 128:
+                                min_valid_colon = abs_last_at - 129
+                                if min_valid_colon > auth_start:
+                                    colon_before_win = src.rfind(":", auth_start, min_valid_colon)
+                                    if colon_before_win >= auth_start:
+                                        jt = max(jt, colon_before_win + 1)
+                                max_pass_at = colon_idx + 130
+                                if max_pass_at < next_search_before:
+                                    next_search_before = max_pass_at
+                            elif len(user) > 128:
+                                if colon_idx < next_search_before:
+                                    next_search_before = colon_idx
+                            if jt > last_jump_target:
+                                last_jump_target = jt
+                        else:
+                            valid_tries += 1
+                at_idx = authority.rfind("@", 0, next_search_before) if next_search_before > 0 else -1
+            if matched_cand is None:
+                if not saw_valid_host and at_idx <= 0:
+                    if auth_start + orig_last_at + 1 > no_at_stop_until:
+                        no_at_stop_until = auth_start + orig_last_at + 1
+                elif last_jump_target > no_at_stop_until and at_idx <= 0:
+                    no_at_stop_until = last_jump_target
+                continue
+            span_end, host_port, has_colon = matched_cand
+            masked_prefix = "UNC://" if prefix.startswith("\\\\") else "//"
+            safe_host = _mask_host_port(host_port)
+            mask_mid = "***:****@" if has_colon else "****@"
+            push_match(m.start(), span_end, "SOPHON-PII-001", "credentialed_uri", "high", f"{masked_prefix}{mask_mid}{safe_host}")
+            pos_rel = span_end
+
+    # SOPHON-PII-001a: Secret-in-scheme URIs even without valid '@' credential
+    if "://" in src or ":\\\\" in src:
+        pos_sec = 0
+        n_src_s = len(src)
+        while pos_sec <= n_src_s:
+            m = RE_URI_SCHEME.search(src, pos_sec)
+            if m is None:
+                break
+            after_sch = m.end()
+            pos_sec = after_sch
+            if not m.group(1):
+                continue
+            sp = _split_pii_scheme_prefix(m.group(1))
+            if sp is None or not sp[2]:
+                continue
+            span_start = m.start() + sp[0]
+            end = _extend_credentialed_uri_end(src, span_start, after_sch)
+            if end == after_sch:
+                k = after_sch
+                while k < n_src_s and src[k] not in _JS_WS_SET and src[k] not in "\"'<>)]}|":
+                    k += 1
+                end = k
+            push_match(span_start, end, "SOPHON-PII-001", "credentialed_uri", "high", "redacted-scheme://[redacted]")
+            pos_sec = max(after_sch, end)
+
+    # SOPHON-PII-001b: @-less / split-run orphan credentialed URIs
+    if ":" in src and ("/" in src or "\\" in src or "?" in src or "#" in src or "<" in src or ">" in src or "~" in src):
+        o_run_end = -1
+        o_ws_end = -1
+        o_next_gt = -2
+        o_next_lt = -2
+        o_next_col = -2
+        o_next_at = -2
+        no_orphan_until = -1
+        no_orphan_lt_until = -1
+        o_zero_state = [-1, -1, -2, -2, -1]
+        o_chain_memo = [-1, -1, -1, -1, 0, -2, -2, -1, -1, -1]
+        o_ang_tok = -1
+        o_ang_bf = -1
+        o_ang_cm: dict[int, int] | None = None
+        o_ang_nc = -1
+        run_auth_pipe_fail: dict[str, Any] = {"f": -1, "base": -1}
+        run_span_pipe_fail: dict[str, Any] = {"f": -1, "base": -1}
+        pos_orph = 0
+        src_len = len(src)
+        while pos_orph < src_len:
+            m = _RE_PII_ORPHAN_CRED_PREFIX.search(src, pos_orph)
+            if m is None:
+                break
+            lead = ""
+            sch = ""
+            if m.group(1):
+                sp = _split_pii_scheme_prefix(m.group(1))
+                if sp is None:
+                    pos_orph = m.start() + len(m.group(1)) + 1
+                    continue
+                lead = m.group(1)[: sp[0]]
+                sch = sp[1]
+            else:
+                sch = m.group(3) or m.group(6) or ""
+            slashes = m.group(2) or m.group(4) or m.group(5) or ""
+            is_zero_slash = bool(m.group(6))
+            is_proto_or_unc = bool(m.group(5))
+            is_unc_orphan = bool(m.group(5) and m.group(5).startswith("\\\\"))
+            url_start = m.start() + len(lead)
+            after_idx = m.end()
+            if after_idx >= src_len:
+                break
+            qk_orph = _is_pii_quoted_start(src, after_idx, url_start, src_len)
+            if is_zero_slash and qk_orph == -1 and not _has_pii_zero_slash_orphan_ok(src, after_idx, o_zero_state):
+                pos_orph = after_idx
+                continue
+            if is_proto_or_unc and url_start > 0 and src[url_start - 1] == ":" and _has_pii_scheme_before_colon(src, url_start - 1):
+                pos_orph = after_idx
+                continue
+            has_lead_lt = url_start > 0 and src[url_start - 1] == "<"
+            if after_idx < no_orphan_until or (has_lead_lt and after_idx < no_orphan_lt_until):
+                pos_orph = after_idx
+                continue
+            if sch and _RE_PII_ALREADY_DEF_SCHEME.match(sch) and _RE_PII_SECRET_SCHEME.search(sch) is None and src.startswith("[redacted]", after_idx):
+                pos_orph = after_idx
+                continue
+            if sch.lower() == "file" and (len(slashes) >= 3 or bool(re.match(r"^[A-Za-z]:[\\/]", src[after_idx : after_idx + 3]))):
+                pos_orph = after_idx
+                continue
+            scan_from = qk_orph if qk_orph > after_idx else after_idx
+            is_ipv6_host = False
+            if src[after_idx] == "[":
+                im = _RE_PII_IPV6_LIT_AT.match(src[after_idx : min(src_len, after_idx + 66)])
+                if im is not None:
+                    scan_from = after_idx + im.end()
+                    is_ipv6_host = True
+                else:
+                    phm = _RE_PII_SKIP_PH_AT.match(src[after_idx : min(src_len, after_idx + 80)])
+                    if phm is not None:
+                        scan_from = after_idx + phm.end()
+                    elif _RE_PII_PH_AT.match(src[after_idx : min(src_len, after_idx + 32)]) is not None:
+                        pos_orph = after_idx
+                        continue
+            if scan_from >= o_run_end:
+                sm = _RE_PII_ORPHAN_STOP.search(src, scan_from)
+                o_run_end = sm.start() if sm is not None else src_len
+            db = dp = dc = 0
+            open_stk: list[list[Any]] = []
+            malformed_b = False
+            closed_inner_col = -1
+            first_bracket_pos = -1
+            first_colon = -1
+            saw_at = False
+            unwrapped_single_slash = False
+            auth_end = o_run_end
+            extended_angle = False
+            auth_unclosed_lt = False
+
+            def _resolve_unclosed_colon() -> None:
+                nonlocal first_colon
+                if first_colon != -1:
+                    return
+                for item in open_stk:
+                    if item[1] != -1:
+                        first_colon = item[1]
+                        return
+
+            def _mark_malformed() -> None:
+                nonlocal malformed_b
+                malformed_b = True
+                _resolve_unclosed_colon()
+
+            cur_end = o_run_end
+            auth_gt_ok_end = -1
+            auth_pipe_fail = run_auth_pipe_fail
+            if auth_pipe_fail["base"] < 0 or after_idx < auth_pipe_fail["base"]:
+                auth_pipe_fail["base"] = after_idx
+
+            def _scan_auth(from_k: int, to_k: int) -> None:
+                nonlocal db, dp, dc, first_colon, saw_at, auth_end, o_run_end, o_ws_end, cur_end, o_next_gt, o_next_lt, o_next_col, o_next_at, o_ang_tok, o_ang_bf, o_ang_cm, o_ang_nc, auth_unclosed_lt, closed_inner_col, first_bracket_pos, auth_gt_ok_end
+                k = from_k
+                while k < to_k:
+                    ch = src[k]
+                    if ch == "@" and not unwrapped_single_slash:
+                        saw_at = True
+                        auth_end = k
+                        return
+                    if ch in "\"'":
+                        auth_end = k
+                        return
+                    if ch in "[(<":
+                        rm = _RE_PII_RAW_INST_SYS_AT.match(src, k, min(src_len, k + 24))
+                        if rm is not None:
+                            rm_end = rm.end()
+                            if rm_end > to_k:
+                                if extended_angle:
+                                    wmx = _RE_PII_WS_ONLY.search(src, rm_end)
+                                    o_ws_end = wmx.start() if wmx is not None else src_len
+                                    to_k = cur_end = o_ws_end
+                                else:
+                                    smx = _RE_PII_ORPHAN_STOP.search(src, rm_end)
+                                    o_run_end = smx.start() if smx is not None else src_len
+                                    to_k = cur_end = o_run_end
+                            k = rm_end
+                            continue
+                    if ch == "<":
+                        if o_next_gt != -1 and o_next_gt <= k:
+                            o_next_gt = src.find(">", k + 1)
+                        if o_next_lt != -1 and o_next_lt <= k:
+                            o_next_lt = src.find("<", k + 1)
+                        if o_next_gt != -1 and o_next_gt < to_k and (o_next_lt == -1 or o_next_gt < o_next_lt):
+                            for t in range(k + 1, o_next_gt):
+                                tc = src[t]
+                                if tc == "@" and not unwrapped_single_slash:
+                                    saw_at = True
+                                    auth_end = t
+                                    return
+                                if tc == ":" and first_colon == -1:
+                                    first_colon = t
+                            k = o_next_gt + 1
+                            continue
+                        close_idx = -1
+                        if o_next_gt != -1 and o_next_gt < to_k:
+                            if o_ang_tok != to_k or o_ang_cm is None or k < o_ang_bf:
+                                cm: dict[int, int] = {}
+                                stk: list[int] = []
+                                for p in range(k, to_k):
+                                    pc = src[p]
+                                    if pc == "<":
+                                        stk.append(p)
+                                    elif pc == ">" and stk:
+                                        cm[stk.pop()] = p
+                                o_ang_tok = to_k
+                                o_ang_bf = k
+                                o_ang_cm = cm
+                                o_ang_nc = -1
+                            close_idx = o_ang_cm.get(k, -1)
+                        if close_idx != -1:
+                            for t in range(k + 1, close_idx):
+                                tc = src[t]
+                                if tc == "@" and not unwrapped_single_slash:
+                                    saw_at = True
+                                    auth_end = t
+                                    return
+                                if tc == ":" and first_colon == -1:
+                                    first_colon = t
+                            k = close_idx + 1
+                            continue
+                        if o_next_at != -1 and o_next_at <= k:
+                            o_next_at = src.find("@", k + 1)
+                        if o_next_col != -1 and o_next_col <= k:
+                            o_next_col = src.find(":", k + 1)
+                        if (
+                            first_colon == -1
+                            and (unwrapped_single_slash or o_next_at == -1 or o_next_at >= to_k)
+                            and (o_next_col == -1 or o_next_col >= to_k)
+                        ):
+                            auth_end = to_k
+                            return
+                        ad = 1
+                        nest_col = -1
+                        child_col = -1
+                        d1_delim = -1
+                        saw_nested_close = False
+                        auth_unclosed_lt = True
+                        for t in range(k + 1, to_k):
+                            tc = src[t]
+                            if tc == "@" and not unwrapped_single_slash:
+                                saw_at = True
+                                auth_end = t
+                                return
+                            if tc == "<":
+                                ad += 1
+                            elif tc == ">":
+                                if ad >= 2:
+                                    saw_nested_close = True
+                                if ad > 1:
+                                    ad -= 1
+                            elif tc == ":":
+                                if d1_delim == -1:
+                                    if nest_col == -1:
+                                        nest_col = t
+                                elif (ad >= 2 or saw_nested_close) and child_col == -1:
+                                    child_col = t
+                            elif tc in "/\\?#":
+                                if d1_delim == -1 and ad == 1:
+                                    d1_delim = t
+                                    if nest_col != -1:
+                                        if first_colon == -1:
+                                            first_colon = nest_col
+                                        auth_end = d1_delim
+                                        return
+                                    if o_ang_tok == to_k and k < o_ang_nc:
+                                        auth_end = d1_delim
+                                        return
+                                elif child_col != -1:
+                                    if first_colon == -1:
+                                        first_colon = child_col
+                                    auth_end = t
+                                    return
+                        if nest_col != -1 and d1_delim == -1:
+                            if first_colon == -1:
+                                first_colon = nest_col
+                            auth_end = to_k
+                            return
+                        if child_col != -1:
+                            if first_colon == -1:
+                                first_colon = child_col
+                            auth_end = to_k
+                            return
+                        if o_ang_tok != to_k:
+                            o_ang_tok = to_k
+                            o_ang_bf = -1
+                            o_ang_cm = None
+                            o_ang_nc = -1
+                        if to_k > o_ang_nc:
+                            o_ang_nc = to_k
+                        auth_end = d1_delim if d1_delim != -1 else to_k
+                        return
+                    if ch in "/\\?#":
+                        auth_end = k
+                        return
+                    if ch == "[":
+                        if src.startswith("[REDACTED:", k) or src.startswith("[STRIPPED_INJECTION:", k):
+                            auth_end = k
+                            return
+                        if first_bracket_pos == -1:
+                            first_bracket_pos = k
+                        db += 1
+                        open_stk.append(["[", -1])
+                    elif ch == "]":
+                        if db > 0:
+                            db -= 1
+                            if open_stk and open_stk[-1][0] == "[":
+                                pop_item = open_stk.pop()
+                                if pop_item[1] != -1 and closed_inner_col == -1:
+                                    closed_inner_col = pop_item[1]
+                            else:
+                                _mark_malformed()
+                        else:
+                            auth_end = k
+                            return
+                    elif ch == "(":
+                        if first_bracket_pos == -1:
+                            first_bracket_pos = k
+                        dp += 1
+                        open_stk.append(["(", -1])
+                    elif ch == ")":
+                        if dp > 0:
+                            dp -= 1
+                            if open_stk and open_stk[-1][0] == "(":
+                                pop_item = open_stk.pop()
+                                if pop_item[1] != -1 and closed_inner_col == -1:
+                                    closed_inner_col = pop_item[1]
+                            else:
+                                _mark_malformed()
+                        else:
+                            auth_end = k
+                            return
+                    elif ch == "{":
+                        if first_bracket_pos == -1:
+                            first_bracket_pos = k
+                        dc += 1
+                        open_stk.append(["{", -1])
+                    elif ch == "}":
+                        if dc > 0:
+                            dc -= 1
+                            if open_stk and open_stk[-1][0] == "{":
+                                pop_item = open_stk.pop()
+                                if pop_item[1] != -1 and closed_inner_col == -1:
+                                    closed_inner_col = pop_item[1]
+                            else:
+                                _mark_malformed()
+                        else:
+                            auth_end = k
+                            return
+                    elif ch == ">" and has_lead_lt:
+                        if extended_angle:
+                            ge = k
+                            while ge < to_k and src[ge] == ">":
+                                ge += 1
+                            if _has_pii_direct_orphan_col(src, ge, to_k):
+                                k = ge
+                                continue
+                            if db or dp or dc:
+                                if ge < auth_gt_ok_end:
+                                    k = ge
+                                    continue
+                                pt_a = _skip_pii_closer_chain_end(src, ge, to_k, auth_pipe_fail, True, True)
+                                if pt_a != -1:
+                                    auth_gt_ok_end = pt_a
+                                    k = ge
+                                    continue
+                        auth_end = k
+                        return
+                    elif ch == "|" and not db and not dp and not dc:
+                        auth_end = k
+                        return
+                    elif ch == ":":
+                        if not open_stk or malformed_b:
+                            if first_colon == -1:
+                                first_colon = k
+                        elif open_stk[-1][1] == -1:
+                            open_stk[-1][1] = k
+                    k += 1
+                auth_end = to_k
+
+            while True:
+                _scan_auth(scan_from, cur_end)
+                if saw_at:
+                    break
+                if (
+                    not extended_angle
+                    and auth_end == o_run_end
+                    and o_run_end < src_len
+                    and (src[o_run_end] == "<" or (src[o_run_end] == ">" and (not has_lead_lt or db > 0 or dp > 0 or dc > 0)))
+                ):
+                    if o_run_end >= o_ws_end:
+                        wm = _RE_PII_WS_ONLY.search(src, o_run_end)
+                        o_ws_end = wm.start() if wm is not None else src_len
+                    open_br_gt = src[o_run_end] == ">" and has_lead_lt and (db > 0 or dp > 0 or dc > 0)
+                    open_br_gt_end = -1
+                    if open_br_gt:
+                        open_br_gt_end = _skip_pii_closer_chain_end(src, o_run_end, o_ws_end, auth_pipe_fail, True, True)
+                        if open_br_gt_end > auth_gt_ok_end:
+                            auth_gt_ok_end = open_br_gt_end
+                    if (
+                        open_br_gt_end != -1
+                        if open_br_gt
+                        else not _is_pii_benign_html_break_at(src, o_run_end, scan_from, first_colon, o_ws_end, o_chain_memo, is_ipv6_host)
+                    ):
+                        extended_angle = True
+                        cur_end = o_ws_end
+                        _scan_auth(o_run_end, o_ws_end)
+                        if saw_at:
+                            break
+                _resolve_unclosed_colon()
+                if first_colon == -1 and closed_inner_col != -1:
+                    has_tail_after_auth = auth_end < src_len and (
+                        src[auth_end] in "/\\"
+                        or (
+                            src[auth_end] in "?#"
+                            and auth_end + 1 < src_len
+                            and not src[auth_end + 1].isspace()
+                        )
+                    )
+                    pre_b = src[scan_from:first_bracket_pos] if 0 < first_bracket_pos - scan_from <= 260 else ""
+                    if has_tail_after_auth or not (pre_b and _RE_PLAIN_PII_HOST.match(pre_b) is not None):
+                        first_colon = closed_inner_col
+                if (
+                    first_colon >= scan_from
+                    and auth_end == first_colon + 1
+                    and auth_end < cur_end
+                    and src[auth_end] in "/\\"
+                    and ((auth_end + 1 < cur_end and src[auth_end + 1] in "/\\") or is_zero_slash)
+                ):
+                    if not (auth_end + 1 < cur_end and src[auth_end + 1] in "/\\"):
+                        unwrapped_single_slash = True
+                    nxt = auth_end
+                    while nxt < cur_end and src[nxt] in "/\\":
+                        nxt += 1
+                    has_lead_lt = False
+                    if (
+                        not extended_angle
+                        and nxt == cur_end
+                        and cur_end < src_len
+                        and (src[cur_end] == "<" or src[cur_end] == ">")
+                    ):
+                        if o_run_end >= o_ws_end:
+                            wm = _RE_PII_WS_ONLY.search(src, o_run_end)
+                            o_ws_end = wm.start() if wm is not None else src_len
+                        extended_angle = True
+                        cur_end = o_ws_end
+                    if nxt >= cur_end:
+                        break
+                    if src[nxt] == "[":
+                        im2 = _RE_PII_IPV6_LIT_AT.match(src[nxt : min(cur_end, nxt + 66)])
+                        if im2 is not None:
+                            nxt += im2.end()
+                            is_ipv6_host = True
+                        else:
+                            phm2 = _RE_PII_SKIP_PH_AT.match(src[nxt : min(cur_end, nxt + 80)])
+                            if phm2 is not None:
+                                nxt += phm2.end()
+                            elif _RE_PII_PH_AT.match(src[nxt : min(cur_end, nxt + 32)]) is not None:
+                                break
+                    scan_from = nxt
+                    first_colon = -1
+                    db = dp = dc = 0
+                    open_stk.clear()
+                    malformed_b = False
+                    closed_inner_col = -1
+                    first_bracket_pos = -1
+                    continue
+                break
+            if saw_at:
+                if not has_lead_lt:
+                    if auth_end > no_orphan_until:
+                        no_orphan_until = auth_end
+                elif auth_end > no_orphan_lt_until:
+                    no_orphan_lt_until = auth_end
+                pos_orph = after_idx
+                continue
+            if first_colon < scan_from:
+                if not has_lead_lt:
+                    if auth_end > no_orphan_until:
+                        no_orphan_until = auth_end
+                elif auth_end > no_orphan_lt_until:
+                    no_orphan_lt_until = auth_end
+                pos_orph = after_idx
+                continue
+            pass_part = src[first_colon + 1 : auth_end]
+            low_pwd = pass_part.lower()
+            if (
+                not pass_part
+                or (not extended_angle and re.fullmatch(r"\d{1,5}", pass_part) is not None)
+                or low_pwd in PLACEHOLDER_PASSWORDS
+                or bool(_re_example_ph.match(low_pwd))
+                or re.fullmatch(r"[*xX]+", pass_part) is not None
+            ):
+                if not has_lead_lt:
+                    if first_colon > no_orphan_until:
+                        no_orphan_until = first_colon
+                elif first_colon > no_orphan_lt_until:
+                    no_orphan_lt_until = first_colon
+                pos_orph = after_idx
+                continue
+
+            def _scan_span(from_k: int, to_k: int, init_b: int = 0, init_p: int = 0, init_c: int = 0, init_uncl: bool = False) -> int:
+                sb, sp, sc = init_b, init_p, init_c
+                in_uncl = init_uncl and not has_lead_lt
+                uncl_lim = -1
+                nc_pos = -1
+                pm_pos = -1
+                pm_ok = False
+                tilde_fail = -1
+                closer_ok_end = -1
+                gt_ok_end = -1
+                no_span_gt_before = -1
+                pipe_no_gt = -1
+                pipe_fail = run_span_pipe_fail
+                if pipe_fail["base"] < 0 or from_k < pipe_fail["base"]:
+                    pipe_fail["base"] = from_k
+
+                def _get_uncl_lim() -> int:
+                    nonlocal uncl_lim
+                    if uncl_lim == -1:
+                        uncl_lim = to_k
+                        while uncl_lim > from_k and src[uncl_lim - 1] in "'\" )]}|" and src[uncl_lim - 1] != " ":
+                            uncl_lim -= 1
+                    return uncl_lim
+
+                def _has_mis_tail(idx: int) -> bool:
+                    nonlocal nc_pos, pm_pos, pm_ok, tilde_fail
+                    if not (sb or sp or sc) or idx + 1 >= to_k:
+                        return False
+                    if nc_pos <= idx:
+                        nc_pos = idx + 1
+                        while nc_pos < to_k and src[nc_pos] in ")]}":
+                            nc_pos += 1
+                    if nc_pos >= to_k:
+                        return False
+                    nc = src[nc_pos]
+                    if nc == "?":
+                        return nc_pos + 1 < to_k and src[nc_pos + 1] not in "\"'"
+                    if nc in ",;.!":
+                        if pm_pos != nc_pos:
+                            pm_pos = nc_pos
+                            pk = nc_pos
+                            while pk < to_k and src[pk] in ",;.!":
+                                pk += 1
+                            ok = pk < to_k and (
+                                src[pk] in "/\\"
+                                or (src[pk] in "?#" and pk + 1 < to_k and src[pk + 1] not in "\"'")
+                                or (src[pk] == "|" and _pipe_pii_gt_path_end_cached(src, pk, to_k, pipe_fail, True) != -1)
+                                or (
+                                    (
+                                        src[pk] in "<>"
+                                        or (
+                                            src[pk] == "["
+                                            and (
+                                                src.startswith("[DEFANGED_DELIMITER]", pk)
+                                                or src.startswith("[img:DEFANGED_DELIMITER]", pk)
+                                            )
+                                        )
+                                    )
+                                    and _skip_pii_closer_chain_end(src, pk, to_k, pipe_fail, True, True) != -1
+                                )
+                            )
+                            if not ok and pk < to_k and src[pk] == "~" and pk >= tilde_fail:
+                                tk = pk
+                                while tk < to_k and src[tk] not in "\"'/\\?#":
+                                    tk += 1
+                                if tk > pk and src[tk - 1] == "~" and tk < to_k and (
+                                    src[tk] in "/\\" or (src[tk] in "?#" and tk + 1 < to_k and src[tk + 1] not in "\"'")
+                                ):
+                                    ok = True
+                                elif tk > tilde_fail:
+                                    tilde_fail = tk
+                            pm_ok = ok
+                        return pm_ok
+                    return _RE_PII_AFTER_DELIM_SCHEME.match(src, nc_pos, min(to_k, nc_pos + 13)) is None
+
+                def _can_auth_closer(idx: int) -> bool:
+                    nonlocal closer_ok_end
+                    if idx < closer_ok_end:
+                        return True
+                    if idx != from_k:
+                        return False
+                    ek = _skip_pii_closer_chain_end(src, idx, to_k, pipe_fail, True, True, True)
+                    if ek != -1:
+                        closer_ok_end = ek
+                        return True
+                    return False
+
+                delim_fail = [-1, -1, -1]
+                k = from_k
+                while k < to_k:
+                    ch = src[k]
+                    if ch in "\"'":
+                        if in_uncl and k < _get_uncl_lim():
+                            k += 1
+                            continue
+                        return k
+                    if ch == "<":
+                        if k >= no_span_gt_before:
+                            g = k + 1
+                            ad = 1
+                            while g < to_k and ad > 0:
+                                if src[g] == "<":
+                                    ad += 1
+                                elif src[g] == ">":
+                                    ad -= 1
+                                if ad > 0:
+                                    g += 1
+                            if ad == 0 and g < to_k and src[g] == ">":
+                                while g + 1 < to_k and src[g + 1] == ">":
+                                    g += 1
+                                if not has_lead_lt and g + 1 < to_k:
+                                    pt = _skip_pii_closer_chain_end(src, g + 1, to_k, pipe_fail, True, True)
+                                    if pt != -1:
+                                        k = pt
+                                        continue
+                                k = g + 1
+                                continue
+                            no_span_gt_before = g
+                        if not has_lead_lt:
+                            in_uncl = True
+                        k += 1
+                        continue
+                    if ch == ">":
+                        ge = k + 1
+                        while ge < to_k and src[ge] == ">":
+                            ge += 1
+                        if has_lead_lt:
+                            is_comment_close = _is_pii_comment_close_gt(src, k, url_start) or (k > url_start and src[k - 1] == "|")
+                            if (
+                                is_comment_close
+                                and ge < to_k
+                                and src[ge] not in _JS_WS_SET
+                                and src[ge] not in "\"'"
+                                and _RE_PII_AFTER_DELIM_SCHEME.match(src, ge, min(to_k, ge + 13)) is None
+                            ):
+                                k = ge
+                                continue
+                            if sb or sp or sc:
+                                if ge < gt_ok_end:
+                                    k = ge
+                                    continue
+                                pt_g = _skip_pii_closer_chain_end(src, ge, to_k, pipe_fail, True, True)
+                                if pt_g != -1:
+                                    gt_ok_end = pt_g
+                                    k = ge
+                                    continue
+                            return k
+                        pt = _skip_pii_closer_chain_end(src, ge, to_k, pipe_fail, True, True)
+                        if pt != -1:
+                            k = pt
+                            continue
+                        k = ge
+                        continue
+                    if ch == "[":
+                        if src.startswith("[REDACTED:", k) or src.startswith("[STRIPPED_INJECTION:", k):
+                            return k
+                        d_len = 20 if src.startswith("[DEFANGED_DELIMITER]", k) else (24 if src.startswith("[img:DEFANGED_DELIMITER]", k) else 0)
+                        if d_len > 0:
+                            tok_end = k + d_len
+                            pt = _skip_pii_closer_chain_end(src, tok_end, to_k, pipe_fail, True, True)
+                            k = pt if pt != -1 else tok_end
+                            continue
+                        sb += 1
+                    elif ch == "]":
+                        if sb > 0:
+                            sb -= 1
+                        elif (in_uncl and k < _get_uncl_lim()) or (
+                            not (k + 1 < to_k and src[k + 1] == "(")
+                            and (
+                                _has_mis_tail(k)
+                                or _can_auth_closer(k)
+                                or _pii_delim_tail_end(src, k + 1, to_k, delim_fail) != -1
+                            )
+                        ):
+                            k += 1
+                            continue
+                        else:
+                            return k
+                    elif ch == "(":
+                        sp += 1
+                    elif ch == ")":
+                        if sp > 0:
+                            sp -= 1
+                        elif (
+                            (in_uncl and k < _get_uncl_lim())
+                            or _has_mis_tail(k)
+                            or _can_auth_closer(k)
+                            or _pii_delim_tail_end(src, k + 1, to_k, delim_fail) != -1
+                        ):
+                            k += 1
+                            continue
+                        else:
+                            return k
+                    elif ch == "{":
+                        sc += 1
+                    elif ch == "}":
+                        if sc > 0:
+                            sc -= 1
+                        elif (
+                            (in_uncl and k < _get_uncl_lim())
+                            or _has_mis_tail(k)
+                            or _can_auth_closer(k)
+                            or _pii_delim_tail_end(src, k + 1, to_k, delim_fail) != -1
+                        ):
+                            k += 1
+                            continue
+                        else:
+                            return k
+                    elif ch == "|" and not sb and not sp and not sc:
+                        if in_uncl and k < _get_uncl_lim():
+                            k += 1
+                            continue
+                        p_gt = _pipe_pii_gt_path_end_cached(src, k, to_k, pipe_fail, True)
+                        if p_gt != -1:
+                            k = p_gt
+                            continue
+                        if k >= pipe_no_gt:
+                            pg = k
+                            while pg < to_k and src[pg] == "|":
+                                pg += 1
+                            if pg < to_k and src[pg] == ">":
+                                while pg < to_k and src[pg] == ">":
+                                    pg += 1
+                                if (
+                                    pg < to_k
+                                    and src[pg] not in _JS_WS_SET
+                                    and src[pg] not in "\"'"
+                                    and _RE_PII_AFTER_DELIM_SCHEME.match(src, pg, min(to_k, pg + 13)) is None
+                                ):
+                                    k = pg
+                                    continue
+                            if pg > pipe_no_gt:
+                                pipe_no_gt = pg
+                        return k
+                    k += 1
+                return to_k
+
+            span_end = _scan_span(auth_end, o_ws_end if extended_angle else o_run_end, db, dp, dc, auth_unclosed_lt)
+            pipe_gt_across = False
+            if (
+                not extended_angle
+                and span_end < o_run_end
+                and o_run_end < src_len
+                and src[span_end] in ")]}|"
+                and (
+                    src[o_run_end] == "<"
+                    or (
+                        src[o_run_end] == ">"
+                        and (
+                            not has_lead_lt
+                            or db > 0
+                            or dp > 0
+                            or dc > 0
+                            or (o_run_end > span_end and src[o_run_end - 1] == "|")
+                            or _is_pii_comment_close_gt(src, o_run_end, span_end + 1)
+                        )
+                    )
+                )
+            ):
+                q_p = span_end
+                while q_p < o_run_end and src[q_p] in ")]}|,;.!?#":
+                    q_p += 1
+                pipe_gt_across = q_p == o_run_end or (
+                    src[o_run_end] == ">"
+                    and _is_pii_comment_close_gt(src, o_run_end, span_end + 1)
+                    and o_run_end + 1 < src_len
+                    and src[o_run_end + 1] not in _JS_WS_SET
+                    and src[o_run_end + 1] not in "\"'"
+                )
+            lead_gt_across = (
+                not extended_angle
+                and span_end == o_run_end
+                and o_run_end < src_len
+                and src[o_run_end] == ">"
+                and has_lead_lt
+                and (_is_pii_comment_close_gt(src, o_run_end, url_start) or (o_run_end > url_start and src[o_run_end - 1] == "|"))
+                and o_run_end + 1 < src_len
+                and src[o_run_end + 1] not in _JS_WS_SET
+                and src[o_run_end + 1] not in "\"'"
+            )
+            if (
+                not extended_angle
+                and (span_end == o_run_end or pipe_gt_across)
+                and o_run_end < src_len
+                and (src[o_run_end] == "<" or (src[o_run_end] == ">" and (not has_lead_lt or db > 0 or dp > 0 or dc > 0 or pipe_gt_across or lead_gt_across)))
+            ):
+                if o_run_end >= o_ws_end:
+                    wm = _RE_PII_WS_ONLY.search(src, o_run_end)
+                    o_ws_end = wm.start() if wm is not None else src_len
+                span_end = _scan_span(auth_end, o_ws_end, db, dp, dc, auth_unclosed_lt)
+            while span_end > auth_end and src[span_end - 1] in ",;.!?:":
+                span_end -= 1
+            if span_end <= after_idx:
+                pos_orph = after_idx
+                continue
+            if is_unc_orphan:
+                masked_prefix = "UNC://"
+            elif is_proto_or_unc:
+                masked_prefix = "//"
+            else:
+                masked_prefix = f"{'redacted-scheme' if (len(sch) > 25 or _RE_PII_SECRET_SCHEME.search(sch) is not None) else sch.lower()}://"
+            push_match(url_start, span_end, "SOPHON-PII-001", "credentialed_uri", "high", f"{masked_prefix}***:****@[redacted]")
+            pos_orph = span_end
 
     # SOPHON-PII-002
     for m in RE_PAN.finditer(src):
@@ -669,7 +2571,7 @@ def _collect_matches_in_text(src: str) -> list[dict[str, Any]]:
         prefix = m.group(1) if is_unix else m.group(4)
         user = m.group(2) if is_unix else m.group(5)
         trail = (m.group(3) or "") if is_unix else (m.group(6) or "")
-        if not user or user.lower() in PLACEHOLDER_PATH_USERS:
+        if not user or all(ch == "." for ch in user) or user.lower() in PLACEHOLDER_PATH_USERS:
             continue
         masked = f"{prefix}***{trail}"
         push_match(m.start(), m.end(), "SOPHON-PII-008", "local_user_path", "low", masked)
@@ -688,8 +2590,928 @@ def _collect_matches_in_text(src: str) -> list[dict[str, Any]]:
     return accepted
 
 
+_RE_PII_URL_STOP_CHAR = re.compile(
+    r"""[ \t\n\r\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"'<>]"""
+)
+_RE_PLAIN_PII_HOST = re.compile(
+    r"^(?:(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,63}|(?:\d{1,3}\.){3}\d{1,3}|localhost|\[[0-9A-Fa-f.]*:[0-9A-Fa-f:.]{1,44}(?:%[A-Za-z0-9._~-]{1,32})?\])(?::\d{1,5})?$",
+    re.IGNORECASE | re.ASCII,
+)
+_RE_PII_AFTER_DELIM_SCHEME = re.compile(
+    r"(?:https?|wss?|ftp|sftp|ssh|mcp|file|mailto):",
+    re.IGNORECASE | re.ASCII,
+)
+_RE_PII_SCHEME_BEFORE_2SLASH = re.compile(r"(?<![A-Za-z+.-])[A-Za-z][A-Za-z0-9+.-]{0,64}:$", re.ASCII)
+_RE_PII_SPECIAL_SCHEME_BEFORE_COLON = re.compile(
+    r"(?<![A-Za-z])(?:https?|wss?|ftp|sftp|ssh|mcp|file):$",
+    re.IGNORECASE | re.ASCII,
+)
+_RE_PII_EMAIL_DOMAIN_ONLY = re.compile(r"^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$", re.ASCII)
+_RE_PII_GENERIC_SCHEME_AT = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{1,24}:[\\/]{2}", re.ASCII)
+
+
+def _continues_pii_cred_authority(src: str, from_idx: int, scan_limit: int, memo: list[int] | None = None) -> bool:
+    if from_idx >= scan_limit:
+        return False
+    if _RE_PII_AFTER_DELIM_SCHEME.match(src, from_idx, min(scan_limit, from_idx + 13)) is not None:
+        return False
+    if memo is not None and memo[0] != -1 and memo[0] <= from_idx < memo[1] <= scan_limit:
+        return memo[2] >= from_idx and (memo[3] >= from_idx or memo[4] == 1 or memo[5] >= from_idx)
+    last_at = -1
+    last_colon = -1
+    last_colon_before_at = -1
+    last_non_email_at = -1
+    b_depth = 0
+    k = from_idx
+    while k < scan_limit:
+        ch = src[k]
+        if ch in _JS_WS_SET or ch in "/\\?\"'":
+            break
+        if ch == "#":
+            if b_depth == 0 and last_at >= from_idx:
+                break
+            k += 1
+            continue
+        if ch == "]" and k + 1 < scan_limit and src[k + 1] == "(":
+            break
+        if last_at >= from_idx and ch in ",;()[]{}|" and (_RE_PII_AFTER_DELIM_SCHEME.match(src, k + 1, min(scan_limit, k + 13)) is not None or _RE_PII_GENERIC_SCHEME_AT.match(src, k + 1, min(scan_limit, k + 30)) is not None):
+            break
+        if ch == "[":
+            b_depth += 1
+        elif ch == "]":
+            if b_depth > 0:
+                b_depth -= 1
+        elif ch == ":":
+            last_colon = k
+        elif ch == "@":
+            after_at_pos = k + 1
+            def _is_tail_at(pos: int) -> bool:
+                return pos < scan_limit and (
+                    src[pos] in "/\\"
+                    or (src[pos] in "?#" and pos + 1 < scan_limit and not src[pos + 1].isspace() and src[pos + 1] not in "\"'<>")
+                )
+            if _is_tail_at(after_at_pos):
+                last_at = k
+                last_colon_before_at = last_colon
+                last_non_email_at = k
+            else:
+                h = src[after_at_pos:scan_limit]
+                hm = _match_host_port_prefix(h) if h else None
+                if hm:
+                    h1 = hm[1]
+                    n_h1 = len(h1)
+                    max_len = 759 if "%" in h1 else 253
+                    if 1 <= n_h1 <= max_len:
+                        last_at = k
+                        last_colon_before_at = last_colon
+                        hp = hm[0]
+                        check_dom = hp[:-1] if hp.endswith(".") else hp
+                        if _RE_PII_EMAIL_DOMAIN_ONLY.match(check_dom) is None:
+                            last_non_email_at = k
+        k += 1
+    has_tail = (
+        1
+        if (
+            k < scan_limit
+            and (
+                src[k] in "/\\"
+                or (src[k] in "?#" and k + 1 < scan_limit and not src[k + 1].isspace() and src[k + 1] not in "\"'<>")
+            )
+        )
+        else 0
+    )
+    if memo is not None:
+        memo[0] = from_idx
+        memo[1] = k
+        memo[2] = last_at
+        memo[3] = last_colon_before_at
+        memo[4] = has_tail
+        memo[5] = last_non_email_at
+    return last_at >= from_idx and (last_colon_before_at >= from_idx or has_tail == 1 or last_non_email_at >= from_idx)
+
+
+def _has_url_authority_before_email(
+    src: str, sp_start: int, sp_end: int | None = None, tail_fail: list[int] | None = None
+) -> bool:
+    if tail_fail is not None and sp_start >= tail_fail[2]:
+        p = tail_fail[2]
+        sep = tail_fail[3]
+        for ch_sep in ("/", "\\", ":"):
+            idx_sep = src.rfind(ch_sep, p, sp_start)
+            if idx_sep > sep:
+                sep = idx_sep
+        tail_fail[2] = sp_start
+        tail_fail[3] = sep
+        if sep == -1 or sp_start - sep > 257:
+            return False
+    if sp_end is None:
+        sp_end = sp_start
+    i = sp_start - 1
+    cps = 0
+    auth_start = -1
+    zero_slash_start = -1
+    while i >= 0 and cps <= 256:
+        ch = src[i]
+        if ch == ">":
+            j = i - 1
+            inner_cps = 0
+            while j >= 0 and cps + inner_cps <= 256 and src[j] not in _JS_WS_SET and src[j] != "<":
+                j -= 1
+                inner_cps += 1
+            if j >= 0 and src[j] == "<":
+                while j > 0 and src[j - 1] == "<":
+                    j -= 1
+                    inner_cps += 1
+                i = j - 1
+                cps += inner_cps + 2
+                continue
+        if ch in _JS_WS_SET or ch in "\"'?#":
+            break
+        if ch in "/\\":
+            slash_start = i
+            while slash_start > 0 and src[slash_start - 1] in "/\\":
+                slash_start -= 1
+            slash_count = i + 1 - slash_start
+            if slash_start > 0 and src[slash_start - 1] == ":":
+                if slash_count >= 2:
+                    if _has_pii_scheme_before_2slash(src, slash_start - 1):
+                        auth_start = i + 1
+                elif _RE_PII_SPECIAL_SCHEME_BEFORE_COLON.search(src[max(0, slash_start - 16) : slash_start]) is not None:
+                    auth_start = i + 1
+            elif slash_count >= 2 and (slash_start == 0 or not (src[slash_start - 1].isascii() and src[slash_start - 1].isalnum()) and src[slash_start - 1] not in ":/\\"):
+                auth_start = i + 1
+            break
+        if ch == ":":
+            if _RE_PII_SPECIAL_SCHEME_BEFORE_COLON.search(src[max(0, i - 16) : i + 1]) is not None:
+                zero_slash_start = i + 1
+        i -= 1
+        cps += 1
+    has_auth_slashes = auth_start != -1
+    if auth_start == -1:
+        auth_start = zero_slash_start
+    if auth_start == -1:
+        return False
+    is_file_zero_slash = (not has_auth_slashes) and auth_start >= 5 and src[auth_start - 5 : auth_start].lower() == "file:"
+    pre = src[auth_start:sp_start]
+    if len(pre) > 256:
+        return False
+    in_b = 0
+    in_p = 0
+    in_c = 0
+    seen_colon = False
+    n_pre = len(pre)
+    host_start = 0
+    host_dirty = False
+    def _has_tail_after_email(pos: int) -> bool:
+        if tail_fail is not None and tail_fail[0] != -1 and tail_fail[0] <= pos < tail_fail[1]:
+            return False
+        lim = min(len(src), pos + 4096)
+        pb = pp = pc = 0
+        saw_open = False
+        next_colon = -2
+
+        def _fail_at(q_idx: int) -> bool:
+            if tail_fail is not None and not saw_open and q_idx < lim:
+                tail_fail[0] = pos
+                tail_fail[1] = q_idx
+            return False
+
+        for q in range(pos, lim):
+            ch = src[q]
+            if ch in "/\\":
+                return True
+            if ch in "?#":
+                return True if (q + 1 < len(src) and not src[q + 1].isspace() and src[q + 1] not in "\"'<>") else _fail_at(q)
+            if ch in _JS_WS_SET or ch in "\"'<>":
+                return _fail_at(q)
+            if q > pos and (("A" <= ch <= "Z") or ("a" <= ch <= "z")):
+                if next_colon != -1 and next_colon < q:
+                    next_colon = src.find(":", q)
+                if next_colon != -1 and next_colon - q <= 26 and (
+                    _RE_PII_AFTER_DELIM_SCHEME.match(src, q, min(len(src), q + 13)) is not None
+                    or _RE_PII_GENERIC_SCHEME_AT.match(src, q, min(len(src), q + 30)) is not None
+                ):
+                    return _fail_at(q)
+            if ch == "[":
+                pb += 1
+                saw_open = True
+            elif ch == "(":
+                pp += 1
+                saw_open = True
+            elif ch == "{":
+                pc += 1
+                saw_open = True
+            elif ch == "]":
+                if pb > 0:
+                    pb -= 1
+                else:
+                    return _fail_at(q)
+            elif ch == ")":
+                if pp > 0:
+                    pp -= 1
+                else:
+                    return _fail_at(q)
+            elif ch == "}":
+                if pc > 0:
+                    pc -= 1
+                else:
+                    return _fail_at(q)
+            elif ch == "|" and not pb and not pp and not pc:
+                return _fail_at(q)
+        return False
+
+    email_has_tail = _has_tail_after_email(sp_end)
+    email_limit = min(len(src), sp_end + 1)
+
+    def _is_pre_host_done(idx: int) -> bool:
+        return (not host_dirty) and 0 < idx - host_start <= 260 and (_RE_PLAIN_PII_HOST.match(pre[host_start:idx]) is not None)
+
+    def _should_break_pre_host(idx: int, next_idx: int) -> bool:
+        return _is_pre_host_done(idx) and not (email_has_tail or _continues_pii_cred_authority(src, auth_start + next_idx, email_limit, None))
+
+    k = 0
+    while k < n_pre:
+        ch = pre[k]
+        if ch == ">":
+            if (
+                _should_break_pre_host(k, k + 1)
+                or _RE_PII_AFTER_DELIM_SCHEME.match(pre, k + 1, min(n_pre, k + 13)) is not None
+            ):
+                return False
+            host_dirty = True
+            k += 1
+            continue
+        if ch == "@":
+            host_start = k + 1
+            host_dirty = False
+            k += 1
+            continue
+        if ch == "<":
+            g = k + 1
+            while g < n_pre and pre[g] not in "><@":
+                g += 1
+            if g < n_pre and pre[g] == ">":
+                g_end = g
+                while g_end + 1 < n_pre and pre[g_end + 1] == ">":
+                    g_end += 1
+                if _should_break_pre_host(k, g_end + 1):
+                    return False
+                host_dirty = True
+                k = g_end + 1
+                continue
+            if _RE_PII_AFTER_DELIM_SCHEME.match(pre, k + 1, min(n_pre, k + 13)) is not None:
+                return False
+            host_dirty = True
+            k += 1
+            continue
+        if ch == "[":
+            in_b += 1
+        elif ch == "]":
+            if in_b > 0:
+                in_b -= 1
+            elif (
+                (k + 1 < n_pre and pre[k + 1] == "(")
+                or _should_break_pre_host(k, k + 1)
+                or _RE_PII_AFTER_DELIM_SCHEME.match(pre, k + 1, min(n_pre, k + 13)) is not None
+            ):
+                return False
+            else:
+                host_dirty = True
+        elif ch == "(":
+            in_p += 1
+        elif ch == ")":
+            if in_p > 0:
+                in_p -= 1
+            elif (
+                _should_break_pre_host(k, k + 1)
+                or _RE_PII_AFTER_DELIM_SCHEME.match(pre, k + 1, min(n_pre, k + 13)) is not None
+            ):
+                return False
+            else:
+                host_dirty = True
+        elif ch == "{":
+            in_c += 1
+        elif ch == "}":
+            if in_c > 0:
+                in_c -= 1
+            elif (
+                _should_break_pre_host(k, k + 1)
+                or _RE_PII_AFTER_DELIM_SCHEME.match(pre, k + 1, min(n_pre, k + 13)) is not None
+            ):
+                return False
+            else:
+                host_dirty = True
+        elif ch == "|":
+            if (
+                _should_break_pre_host(k, k + 1)
+                or _RE_PII_AFTER_DELIM_SCHEME.match(pre, k + 1, min(n_pre, k + 13)) is not None
+            ):
+                return False
+            host_dirty = True
+        elif ch in ",;":
+            if (
+                _should_break_pre_host(k, k + 1)
+                or _RE_PII_AFTER_DELIM_SCHEME.match(pre, k + 1, min(n_pre, k + 13)) is not None
+                or (
+                    not seen_colon
+                    and (is_file_zero_slash or not (email_has_tail or _continues_pii_cred_authority(src, auth_start + k + 1, email_limit, None)))
+                )
+            ):
+                return False
+            host_dirty = True
+        if ch == ":":
+            seen_colon = True
+        k += 1
+    return True
+
+
+def _is_url_tail_eligible_pii_span(src: str, sp: dict[str, Any], tail_fail: list[int] | None = None) -> bool:
+    if sp["kind"] == "credentialed_uri":
+        return True
+    if sp["kind"] == "email_address" and sp["start"] >= 2:
+        return _has_url_authority_before_email(src, sp["start"], sp["end"], tail_fail)
+    return False
+
+
+def _extend_credentialed_uri_end(src: str, start: int, end: int, shared_fail: dict[str, Any] | None = None) -> int:
+    n = len(src)
+    has_lead_lt = start > 0 and src[start - 1] == "<"
+    b = 0
+    p = 0
+    c = 0
+    for k in range(start, end):
+        ch = src[k]
+        if ch == "[":
+            b += 1
+        elif ch == "]":
+            if b > 0:
+                b -= 1
+        elif ch == "(":
+            p += 1
+        elif ch == ")":
+            if p > 0:
+                p -= 1
+        elif ch == "{":
+            c += 1
+        elif ch == "}":
+            if c > 0:
+                c -= 1
+    pb, pp, pc = b, p, c
+    probe_limit = min(n, end + 4096)
+    probe = end
+    tail_start = -1
+    probe_uncl = False
+    probe_uncl_lim = -1
+    probe_mis_fail = -1
+    probe_tilde_fail = -1
+    probe_gt_ok_end = -1
+    probe_no_gt_before = -1
+    probe_last_cue = -2
+    probe_pipe_no_gt = -1
+    probe_delim_fail = [-1, -1, -1]
+    probe_pipe_fail: dict[str, Any] = shared_fail if shared_fail is not None else {"f": -1, "base": end}
+    if probe_pipe_fail["base"] < 0 or end < probe_pipe_fail["base"]:
+        probe_pipe_fail["base"] = end
+
+    def _has_probe_cue_after(pos: int) -> bool:
+        nonlocal probe_last_cue
+        if probe_last_cue == -2:
+            wm = _RE_PII_WS_ONLY.search(src, pos)
+            ws_e = min(probe_limit, wm.start() if wm is not None else n)
+            lc = -1
+            for k in range(ws_e - 1, end - 1, -1):
+                ck = src[k]
+                if ck in "/\\" or (ck in "?#" and k + 1 < ws_e and src[k + 1] not in _JS_WS_SET and src[k + 1] not in "\"'"):
+                    lc = k
+                    break
+            probe_last_cue = lc
+        return probe_last_cue >= pos
+
+    def _get_probe_uncl_lim() -> int:
+        nonlocal probe_uncl_lim
+        if probe_uncl_lim == -1:
+            ws_e = probe
+            while ws_e < probe_limit and src[ws_e] not in _JS_WS_SET:
+                ws_e += 1
+            probe_uncl_lim = ws_e
+            while probe_uncl_lim > end and src[probe_uncl_lim - 1] in "'\" )]}|" and src[probe_uncl_lim - 1] != " ":
+                probe_uncl_lim -= 1
+        return probe_uncl_lim
+
+    while probe < probe_limit:
+        ch = src[probe]
+        if ch in "/\\":
+            tail_start = probe
+            break
+        if ch in "?#:":
+            if probe + 1 < n and src[probe + 1] not in _JS_WS_SET and src[probe + 1] not in "\"'":
+                tail_start = probe
+            break
+        if ch in _JS_WS_SET or ch in "\"'":
+            if ch in "\"'":
+                if probe_uncl and probe < _get_probe_uncl_lim():
+                    probe += 1
+                    continue
+                cq = probe
+                while cq < probe_limit and src[cq] in "'\"":
+                    cq += 1
+                dt_q = _pii_delim_tail_end(src, cq, probe_limit, probe_delim_fail)
+                if dt_q != -1:
+                    tail_start = dt_q
+                    break
+            break
+        if probe > end and (
+            _RE_PII_AFTER_DELIM_SCHEME.match(src, probe, min(n, probe + 13)) is not None
+            or _RE_PII_GENERIC_SCHEME_AT.match(src, probe, min(n, probe + 30)) is not None
+        ):
+            break
+        if ch == "<":
+            if _RE_PII_AFTER_DELIM_SCHEME.match(src, probe + 1, min(n, probe + 14)) is not None:
+                break
+            g = probe + 1
+            ad = 1
+            if probe >= probe_no_gt_before:
+                while g < probe_limit and ad > 0 and src[g] not in _JS_WS_SET and src[g] not in "\"'":
+                    if src[g] == "<":
+                        ad += 1
+                    elif src[g] == ">":
+                        ad -= 1
+                    if ad > 0:
+                        g += 1
+            else:
+                g = probe_limit
+            if ad == 0 and g < probe_limit and src[g] == ">":
+                probe_seg = src[probe : min(g + 1, probe + 20)]
+                is_benign_probe_tag = (
+                    _RE_PII_SAFE_HTML_TAG.match(probe_seg) is not None
+                    or (
+                        probe + 1 < g
+                        and src[probe + 1] == "/"
+                        and re.match(r"^</[A-Za-z][A-Za-z0-9]{0,15}>$", probe_seg, re.ASCII) is not None
+                    )
+                )
+                inner_path = False
+                if not is_benign_probe_tag:
+                    for k_in in range(probe + 1, g):
+                        ck_in = src[k_in]
+                        if ck_in in "\\=" or (ck_in in "/?#" and k_in + 1 < g):
+                            inner_path = True
+                            break
+                non_benign_probe_capture = (not is_benign_probe_tag) and (
+                    inner_path
+                    or src.startswith("<!--", probe)
+                    or (
+                        g + 1 < probe_limit
+                        and src[g + 1] not in _JS_WS_SET
+                        and src[g + 1] not in "\"'"
+                        and _RE_PII_AFTER_DELIM_SCHEME.match(src, g + 1, min(n, g + 14)) is None
+                    )
+                    or not (g - probe <= 18 and re.match(r"^<[A-Za-z][A-Za-z0-9]{0,15}>$", probe_seg, re.ASCII) is not None)
+                )
+                if non_benign_probe_capture:
+                    tail_start = probe
+                    break
+                while g < probe_limit and src[g] == ">":
+                    g += 1
+                if not has_lead_lt and g < probe_limit:
+                    pt = _skip_pii_closer_chain_end(src, g, probe_limit, probe_pipe_fail, True, True)
+                    if pt != -1:
+                        tail_start = pt
+                        break
+                probe = g
+                continue
+            if g > probe_no_gt_before:
+                probe_no_gt_before = g
+            if has_lead_lt and not _has_probe_cue_after(probe + 1):
+                break
+            probe_uncl = True
+            probe += 1
+            continue
+        if ch == ">":
+            if _RE_PII_AFTER_DELIM_SCHEME.match(src, probe + 1, min(n, probe + 14)) is not None:
+                break
+            ge = probe + 1
+            while ge < probe_limit and src[ge] == ">":
+                ge += 1
+            if has_lead_lt:
+                is_comment_close = _is_pii_comment_close_gt(src, probe, start) or (probe > start and src[probe - 1] == "|")
+                if (
+                    is_comment_close
+                    and ge < probe_limit
+                    and src[ge] not in _JS_WS_SET
+                    and src[ge] not in "\"'"
+                    and _RE_PII_AFTER_DELIM_SCHEME.match(src, ge, min(n, ge + 13)) is None
+                ):
+                    tail_start = ge
+                    break
+                if pb or pp or pc or is_comment_close:
+                    if ge < probe_gt_ok_end:
+                        probe = ge
+                        continue
+                    pt_g = _skip_pii_closer_chain_end(src, ge, probe_limit, probe_pipe_fail, True, True)
+                    if pt_g != -1:
+                        probe_gt_ok_end = pt_g
+                        if is_comment_close:
+                            tail_start = pt_g
+                            break
+                        probe = ge
+                        continue
+                break
+            pt = _skip_pii_closer_chain_end(src, ge, probe_limit, probe_pipe_fail, True, True)
+            if pt != -1:
+                tail_start = pt
+                break
+            probe = ge
+            continue
+        if ch == "[":
+            d_len = 20 if src.startswith("[DEFANGED_DELIMITER]", probe) else (24 if src.startswith("[img:DEFANGED_DELIMITER]", probe) else 0)
+            if d_len > 0:
+                tok_end = probe + d_len
+                pt = _skip_pii_closer_chain_end(src, tok_end, probe_limit, probe_pipe_fail, True, True)
+                if pt != -1:
+                    tail_start = pt
+                    break
+                probe = tok_end
+                continue
+            pb += 1
+            probe += 1
+            continue
+        if ch == "(":
+            pp += 1
+            probe += 1
+            continue
+        if ch == "{":
+            pc += 1
+            probe += 1
+            continue
+        if ch in ")]}|":
+            if _RE_PII_AFTER_DELIM_SCHEME.match(src, probe + 1, min(n, probe + 14)) is not None:
+                break
+            if ch == "]" and pb > 0:
+                pb -= 1
+                probe += 1
+                continue
+            if ch == ")" and pp > 0:
+                pp -= 1
+                probe += 1
+                continue
+            if ch == "}" and pc > 0:
+                pc -= 1
+                probe += 1
+                continue
+            if probe_uncl and probe < _get_probe_uncl_lim() and not (ch == "]" and probe + 1 < probe_limit and src[probe + 1] == "("):
+                probe += 1
+                continue
+            if ch == "|":
+                pt = _pipe_pii_gt_path_end_cached(src, probe, probe_limit, probe_pipe_fail, True)
+                if pt != -1:
+                    tail_start = pt
+                    break
+                if probe >= probe_pipe_no_gt:
+                    pg = probe
+                    while pg < probe_limit and src[pg] == "|":
+                        pg += 1
+                    if pg < probe_limit and src[pg] in ">~":
+                        while pg < probe_limit and src[pg] in ">~":
+                            pg += 1
+                        if (
+                            pg < probe_limit
+                            and src[pg] not in _JS_WS_SET
+                            and src[pg] not in "\"'"
+                            and _RE_PII_AFTER_DELIM_SCHEME.match(src, pg, min(n, pg + 13)) is None
+                        ):
+                            tail_start = pg
+                            break
+                    if pg > probe_pipe_no_gt:
+                        probe_pipe_no_gt = pg
+            if ch != "|":
+                dt_end = _pii_delim_tail_end(src, probe + 1, probe_limit, probe_delim_fail)
+                if dt_end != -1:
+                    tail_start = dt_end
+                    break
+            if ch != "|" and probe + 1 < probe_limit and src[probe + 1] in "/\\?#)]}>":
+                probe += 1
+                continue
+            if ch != "|" and (pb or pp or pc) and probe + 1 >= probe_mis_fail:
+                pk = probe + 1
+                while pk < probe_limit and src[pk] in ",;.!":
+                    pk += 1
+                p_ok = pk < probe_limit and (
+                    src[pk] in "/\\"
+                    or (src[pk] in "?#" and pk + 1 < n and src[pk + 1] not in _JS_WS_SET and src[pk + 1] not in "\"'")
+                    or (src[pk] == "|" and _pipe_pii_gt_path_end_cached(src, pk, probe_limit, probe_pipe_fail, True) != -1)
+                    or (
+                        (
+                            src[pk] in "<>"
+                            or (
+                                src[pk] == "["
+                                and (
+                                    src.startswith("[DEFANGED_DELIMITER]", pk)
+                                    or src.startswith("[img:DEFANGED_DELIMITER]", pk)
+                                )
+                            )
+                        )
+                        and _skip_pii_closer_chain_end(src, pk, probe_limit, probe_pipe_fail, True, True) != -1
+                    )
+                )
+                if not p_ok and pk < probe_limit and src[pk] == "~" and pk >= probe_tilde_fail:
+                    tk = pk
+                    while tk < probe_limit and src[tk] not in _JS_WS_SET and src[tk] not in "\"'/\\?#":
+                        tk += 1
+                    if tk > pk and src[tk - 1] == "~" and tk < probe_limit and (
+                        src[tk] in "/\\"
+                        or (src[tk] in "?#" and tk + 1 < n and src[tk + 1] not in _JS_WS_SET and src[tk + 1] not in "\"'")
+                    ):
+                        p_ok = True
+                    elif tk > probe_tilde_fail:
+                        probe_tilde_fail = tk
+                if p_ok:
+                    probe += 1
+                    continue
+                if pk > probe_mis_fail:
+                    probe_mis_fail = pk
+            break
+        probe += 1
+    if tail_start == -1:
+        return end
+    b, p, c = pb, pp, pc
+    i = tail_start
+    no_gt_before = -1
+    in_uncl = probe_uncl
+    uncl_lim = -1
+    nc_pos = -1
+    pm_pos = -1
+    pm_ok = False
+    tilde_fail = -1
+    gt_ok_end = -1
+    tail_last_cue = -2
+    pipe_no_gt = -1
+    pipe_fail: dict[str, Any] = shared_fail if shared_fail is not None else {"f": -1, "base": tail_start}
+    if pipe_fail["base"] < 0 or tail_start < pipe_fail["base"]:
+        pipe_fail["base"] = tail_start
+
+    def _has_tail_cue_after(pos: int) -> bool:
+        nonlocal tail_last_cue
+        if tail_last_cue == -2:
+            wm = _RE_PII_WS_ONLY.search(src, pos)
+            ws_e = wm.start() if wm is not None else n
+            lc = -1
+            for k in range(ws_e - 1, tail_start - 1, -1):
+                ck = src[k]
+                if ck in "/\\" or (ck in "?#" and k + 1 < ws_e and src[k + 1] not in _JS_WS_SET and src[k + 1] not in "\"'"):
+                    lc = k
+                    break
+            tail_last_cue = lc
+        return tail_last_cue >= pos
+    if not has_lead_lt and not in_uncl:
+        ad0 = 0
+        for q in range(start, end):
+            if src[q] == "<":
+                ad0 += 1
+            elif src[q] == ">" and ad0 > 0:
+                ad0 -= 1
+        if ad0 > 0:
+            in_uncl = True
+
+    def _get_uncl_lim() -> int:
+        nonlocal uncl_lim
+        if uncl_lim == -1:
+            ws_e = i
+            while ws_e < n and src[ws_e] not in _JS_WS_SET:
+                ws_e += 1
+            uncl_lim = ws_e
+            while uncl_lim > tail_start and src[uncl_lim - 1] in "'\" )]}|" and src[uncl_lim - 1] != " ":
+                uncl_lim -= 1
+        return uncl_lim
+
+    def _has_mis_tail(idx: int) -> bool:
+        nonlocal nc_pos, pm_pos, pm_ok, tilde_fail
+        if not (b or p or c) or idx + 1 >= n:
+            return False
+        if nc_pos <= idx:
+            nc_pos = idx + 1
+            while nc_pos < n and src[nc_pos] in ")]}":
+                nc_pos += 1
+        if nc_pos >= n or src[nc_pos] in _JS_WS_SET:
+            return False
+        nc = src[nc_pos]
+        if nc == "?":
+            return nc_pos + 1 < n and src[nc_pos + 1] not in _JS_WS_SET and src[nc_pos + 1] not in "\"'"
+        if nc in ",;.!":
+            if pm_pos != nc_pos:
+                pm_pos = nc_pos
+                pk = nc_pos
+                while pk < n and src[pk] in ",;.!":
+                    pk += 1
+                ok = pk < n and (
+                    src[pk] in "/\\"
+                    or (src[pk] in "?#" and pk + 1 < n and src[pk + 1] not in _JS_WS_SET and src[pk + 1] not in "\"'")
+                    or (src[pk] == "|" and _pipe_pii_gt_path_end_cached(src, pk, n, pipe_fail, True) != -1)
+                    or (
+                        (
+                            src[pk] in "<>"
+                            or (
+                                src[pk] == "["
+                                and (
+                                    src.startswith("[DEFANGED_DELIMITER]", pk)
+                                    or src.startswith("[img:DEFANGED_DELIMITER]", pk)
+                                )
+                            )
+                        )
+                        and _skip_pii_closer_chain_end(src, pk, n, pipe_fail, True, True) != -1
+                    )
+                )
+                if not ok and pk < n and src[pk] == "~" and pk >= tilde_fail:
+                    tk = pk
+                    while tk < n and src[tk] not in _JS_WS_SET and src[tk] not in "\"'/\\?#":
+                        tk += 1
+                    if tk > pk and src[tk - 1] == "~" and tk < n and (
+                        src[tk] in "/\\"
+                        or (src[tk] in "?#" and tk + 1 < n and src[tk + 1] not in _JS_WS_SET and src[tk + 1] not in "\"'")
+                    ):
+                        ok = True
+                    elif tk > tilde_fail:
+                        tilde_fail = tk
+                pm_ok = ok
+            return pm_ok
+        return nc not in "\"'" and _RE_PII_AFTER_DELIM_SCHEME.match(src, nc_pos, min(n, nc_pos + 13)) is None
+
+    tail_delim_fail = [-1, -1, -1]
+    while i < n:
+        ch = src[i]
+        if ch in _JS_WS_SET or ch in "\"'":
+            if ch in "\"'":
+                if in_uncl and i < _get_uncl_lim():
+                    i += 1
+                    continue
+                cq = i
+                while cq < n and src[cq] in "'\"":
+                    cq += 1
+                dt_q = _pii_delim_tail_end(src, cq, n, tail_delim_fail)
+                if dt_q != -1:
+                    i = dt_q
+                    continue
+            break
+        if ch == ">":
+            ge = i + 1
+            while ge < n and src[ge] == ">":
+                ge += 1
+            if has_lead_lt:
+                is_comment_close = _is_pii_comment_close_gt(src, i, start) or (i > start and src[i - 1] == "|")
+                if (
+                    is_comment_close
+                    and ge < n
+                    and src[ge] not in _JS_WS_SET
+                    and src[ge] not in "\"'"
+                    and _RE_PII_AFTER_DELIM_SCHEME.match(src, ge, min(n, ge + 13)) is None
+                ):
+                    i = ge
+                    continue
+                if b or p or c or is_comment_close:
+                    if ge < gt_ok_end:
+                        i = ge
+                        continue
+                    pt_g = _skip_pii_closer_chain_end(src, ge, n, pipe_fail, True, True)
+                    if pt_g != -1:
+                        gt_ok_end = pt_g
+                        i = ge
+                        continue
+                break
+            pt = _skip_pii_closer_chain_end(src, ge, n, pipe_fail, True, True)
+            if pt != -1:
+                i = pt
+                continue
+            i = ge
+            continue
+        if ch == "<":
+            if i >= no_gt_before:
+                g = i + 1
+                ad = 1
+                while g < n and ad > 0 and src[g] not in _JS_WS_SET and src[g] not in "\"'":
+                    if src[g] == "<":
+                        ad += 1
+                    elif src[g] == ">":
+                        ad -= 1
+                    if ad > 0:
+                        g += 1
+                if ad == 0 and g < n and src[g] == ">":
+                    if has_lead_lt:
+                        seg = src[i : min(g + 1, i + 20)]
+                        is_benign_html = (
+                            _RE_PII_SAFE_HTML_TAG.match(seg) is not None
+                            or (i + 1 < g and src[i + 1] == "/" and re.match(r"^</[A-Za-z][A-Za-z0-9]{0,15}>$", seg, re.ASCII) is not None)
+                        )
+                        if is_benign_html:
+                            if g + 1 < n and _skip_pii_closer_chain_end(src, g + 1, n, pipe_fail, True, True) != -1:
+                                i = g + 1
+                                continue
+                            break
+                        if i < gt_ok_end or (g + 1 < n and src[g + 1] not in _JS_WS_SET):
+                            i = g + 1
+                            continue
+                        if src.startswith("<!--", i):
+                            i = g + 1
+                            continue
+                        if not (g - i <= 18 and re.match(r"^<[A-Za-z][A-Za-z0-9]{0,15}>$", seg, re.ASCII) is not None):
+                            i = g
+                            continue
+                        break
+                    while g < n and src[g] == ">":
+                        g += 1
+                    pt = _skip_pii_closer_chain_end(src, g, n, pipe_fail, True, True)
+                    if pt != -1:
+                        g = pt
+                    i = g
+                    continue
+                no_gt_before = g
+                if has_lead_lt and not _has_tail_cue_after(i + 1):
+                    break
+                in_uncl = True
+            else:
+                if has_lead_lt and not _has_tail_cue_after(i + 1):
+                    break
+                in_uncl = True
+            i += 1
+            continue
+        if ch == "[":
+            d_len = 20 if src.startswith("[DEFANGED_DELIMITER]", i) else (24 if src.startswith("[img:DEFANGED_DELIMITER]", i) else 0)
+            if d_len > 0:
+                tok_end = i + d_len
+                pt = _skip_pii_closer_chain_end(src, tok_end, n, pipe_fail, True, True)
+                i = pt if pt != -1 else tok_end
+                continue
+            b += 1
+        elif ch == "]":
+            if b > 0:
+                b -= 1
+            elif (in_uncl and i < _get_uncl_lim()) or (
+                not (i + 1 < n and src[i + 1] == "(")
+                and (_has_mis_tail(i) or _pii_delim_tail_end(src, i + 1, n, tail_delim_fail) != -1)
+            ):
+                i += 1
+                continue
+            else:
+                break
+        elif ch == "(":
+            p += 1
+        elif ch == ")":
+            if p > 0:
+                p -= 1
+            elif (
+                (in_uncl and i < _get_uncl_lim())
+                or _has_mis_tail(i)
+                or _pii_delim_tail_end(src, i + 1, n, tail_delim_fail) != -1
+            ):
+                i += 1
+                continue
+            else:
+                break
+        elif ch == "{":
+            c += 1
+        elif ch == "}":
+            if c > 0:
+                c -= 1
+            elif (
+                (in_uncl and i < _get_uncl_lim())
+                or _has_mis_tail(i)
+                or _pii_delim_tail_end(src, i + 1, n, tail_delim_fail) != -1
+            ):
+                i += 1
+                continue
+            else:
+                break
+        elif ch == "|" and not b and not p and not c:
+            if in_uncl and i < _get_uncl_lim():
+                i += 1
+                continue
+            pt = _pipe_pii_gt_path_end_cached(src, i, n, pipe_fail, True)
+            if pt != -1:
+                i = pt
+                continue
+            if i >= pipe_no_gt:
+                pg = i
+                while pg < n and src[pg] == "|":
+                    pg += 1
+                if pg < n and src[pg] in ">~":
+                    while pg < n and src[pg] in ">~":
+                        pg += 1
+                    if (
+                        pg < n
+                        and src[pg] not in _JS_WS_SET
+                        and src[pg] not in "\"'"
+                        and _RE_PII_AFTER_DELIM_SCHEME.match(src, pg, min(n, pg + 13)) is None
+                    ):
+                        i = pg
+                        continue
+                if pg > pipe_no_gt:
+                    pipe_no_gt = pg
+            break
+        i += 1
+    return i
+
+
 def _redact_inline_secrets(raw_text: str) -> str:
-    src = str(raw_text or "")
+    src = _well_formed_pii(raw_text)
     if not src:
         return ""
     accepted = _collect_matches_in_text(src)
@@ -697,51 +3519,81 @@ def _redact_inline_secrets(raw_text: str) -> str:
         return src
     out: list[str] = []
     cursor = 0
+    covered_until = 0
+    email_tail_fail = [-1, -1, 0, -1]
+    ext_pipe_fail: dict[str, Any] = {"f": -1, "base": -1}
     for sp in accepted:
-        if sp["start"] > cursor:
-            out.append(src[cursor : sp["start"]])
-        out.append(sp["masked"])
-        cursor = sp["end"]
+        ext_end = sp["end"]
+        is_url_tail = _is_url_tail_eligible_pii_span(src, sp, email_tail_fail)
+        if is_url_tail and sp["end"] > covered_until:
+            ext_end = _extend_credentialed_uri_end(src, sp["start"], sp["end"], ext_pipe_fail)
+            if ext_end > covered_until:
+                covered_until = ext_end
+        token = f"{sp['masked']}/..." if (is_url_tail and ext_end > sp["end"]) else sp["masked"]
+        if sp["start"] >= cursor:
+            if sp["start"] > cursor:
+                out.append(src[cursor : sp["start"]])
+            out.append(token)
+            cursor = ext_end
+        elif ext_end > cursor:
+            if out:
+                out.append(" ")
+            out.append(token)
+            cursor = ext_end
     if cursor < len(src):
         out.append(src[cursor:])
     return "".join(out)
 
 
 def collect_pii_spans_for_prepare(raw_text: str) -> list[dict[str, Any]]:
-    src = str(raw_text or "")
+    src = _well_formed_pii(raw_text)
     if not src:
         return []
-    return [
-        {
-            "start": sp["start"],
-            "end": sp["end"],
-            "rule_id": sp["ruleId"],
-            "kind": sp["kind"],
-            "severity": sp["severity"],
-            "masked_preview": sp["masked"],
-        }
-        for sp in _collect_matches_in_text(src)
-    ]
-
-
-def mask_visible_text_pii_for_prepare(
-    raw_text: str,
-    counter_state: dict[str, int] | None = None,
-) -> tuple[str, list[dict[str, Any]]]:
-    if counter_state is None:
-        counter_state = {"count": 0}
-    src = str(raw_text or "")
-    if not src:
-        return "", []
     accepted = _collect_matches_in_text(src)
-    if not accepted:
-        return src, []
-    out: list[str] = []
-    masked_spans: list[dict[str, Any]] = []
-    cursor = 0
+    covered_until = 0
+    email_tail_fail = [-1, -1, 0, -1]
+    ext_pipe_fail: dict[str, Any] = {"f": -1, "base": -1}
+    result: list[dict[str, Any]] = []
     for sp in accepted:
+        ext_end = sp["end"]
+        if _is_url_tail_eligible_pii_span(src, sp, email_tail_fail) and sp["end"] > covered_until:
+            ext_end = _extend_credentialed_uri_end(src, sp["start"], sp["end"], ext_pipe_fail)
+            if ext_end > covered_until:
+                covered_until = ext_end
+        result.append(
+            {
+                "start": sp["start"],
+                "end": ext_end,
+                "rule_id": sp["ruleId"],
+                "kind": sp["kind"],
+                "severity": sp["severity"],
+                "masked_preview": sp["masked"],
+            }
+        )
+    return result
+
+
+def _apply_mask_pass_for_prepare(
+    src: str,
+    accepted: list[dict[str, Any]],
+    counter_state: dict[str, int],
+    masked_spans: list[dict[str, Any]],
+) -> str:
+    out: list[str] = []
+    cursor = 0
+    covered_until = 0
+    email_tail_fail = [-1, -1, 0, -1]
+    ext_pipe_fail: dict[str, Any] = {"f": -1, "base": -1}
+    for sp in accepted:
+        ext_end = sp["end"]
+        if _is_url_tail_eligible_pii_span(src, sp, email_tail_fail) and sp["end"] > covered_until:
+            ext_end = _extend_credentialed_uri_end(src, sp["start"], sp["end"], ext_pipe_fail)
+            if ext_end > covered_until:
+                covered_until = ext_end
         if sp["start"] > cursor:
             out.append(src[cursor : sp["start"]])
+        elif sp["start"] < cursor and out:
+            out.append(" ")
         counter_state["count"] += 1
         placeholder = f"[REDACTED:{sp['ruleId']}#{counter_state['count']}]"
         out.append(placeholder)
@@ -754,57 +3606,75 @@ def mask_visible_text_pii_for_prepare(
                 "masked_preview": sp["masked"],
             }
         )
-        cursor = sp["end"]
+        if ext_end > cursor:
+            cursor = ext_end
     if cursor < len(src):
         out.append(src[cursor:])
-    result = "".join(out)
+    return "".join(out)
+
+
+def mask_visible_text_pii_for_prepare(
+    raw_text: str,
+    counter_state: dict[str, int] | None = None,
+) -> tuple[str, list[dict[str, Any]]]:
+    if counter_state is None:
+        counter_state = {"count": 0}
+    src = _well_formed_pii(raw_text)
+    if not src:
+        return "", []
+    accepted = _collect_matches_in_text(src)
+    if not accepted:
+        return src, []
+    masked_spans: list[dict[str, Any]] = []
+    result = _apply_mask_pass_for_prepare(src, accepted, counter_state, masked_spans)
     # Mandatory second-pass zero-echo check
     residual = _collect_matches_in_text(result)
     if residual:
-        out2: list[str] = []
-        cur2 = 0
-        for sp in residual:
-            if sp["start"] > cur2:
-                out2.append(result[cur2 : sp["start"]])
-            counter_state["count"] += 1
-            placeholder = f"[REDACTED:{sp['ruleId']}#{counter_state['count']}]"
-            out2.append(placeholder)
-            masked_spans.append(
-                {
-                    "rule_id": sp["ruleId"],
-                    "kind": sp["kind"],
-                    "severity": sp["severity"],
-                    "placeholder": placeholder,
-                    "masked_preview": sp["masked"],
-                }
-            )
-            cur2 = sp["end"]
-        if cur2 < len(result):
-            out2.append(result[cur2:])
-        result = "".join(out2)
+        result = _apply_mask_pass_for_prepare(result, residual, counter_state, masked_spans)
     return result, masked_spans
 
 
 def _redact_summary_tag_preview(raw_tag: str) -> str:
-    src = str(raw_tag or "")
+    src = _well_formed_pii(raw_tag)
     if not src:
         return ""
     accepted = _collect_matches_in_text(src)
+    ext_ends: list[int] = []
+    url_tails: list[bool] = []
+    covered_until = 0
+    email_tail_fail = [-1, -1, 0, -1]
+    ext_pipe_fail: dict[str, Any] = {"f": -1, "base": -1}
+    for sp in accepted:
+        ext_end = sp["end"]
+        is_url_tail = _is_url_tail_eligible_pii_span(src, sp, email_tail_fail)
+        url_tails.append(is_url_tail)
+        if is_url_tail and sp["end"] > covered_until:
+            ext_end = _extend_credentialed_uri_end(src, sp["start"], sp["end"], ext_pipe_fail)
+            if ext_end > covered_until:
+                covered_until = ext_end
+        ext_ends.append(ext_end)
     # Prevent shrink-replacements beyond char 200 from pulling bisected tails near the 4096 cap into the 200-char summary
     preview_end = min(200, len(src))
-    for sp in accepted:
-        if sp["start"] < 200 and sp["end"] > preview_end:
-            preview_end = sp["end"]
+    for sp, ext_end in zip(accepted, ext_ends):
+        if sp["start"] < 200 and ext_end > preview_end:
+            preview_end = ext_end
     bounded = src[:preview_end]
     out: list[str] = []
     cursor = 0
-    for sp in accepted:
-        if sp["end"] > preview_end:
+    for sp, ext_end, is_url_tail in zip(accepted, ext_ends, url_tails):
+        if ext_end > preview_end:
             continue
-        if sp["start"] > cursor:
-            out.append(bounded[cursor : sp["start"]])
-        out.append(sp["masked"])
-        cursor = sp["end"]
+        token = f"{sp['masked']}/..." if (is_url_tail and ext_end > sp["end"]) else sp["masked"]
+        if sp["start"] >= cursor:
+            if sp["start"] > cursor:
+                out.append(bounded[cursor : sp["start"]])
+            out.append(token)
+            cursor = ext_end
+        elif ext_end > cursor:
+            if out:
+                out.append(" ")
+            out.append(token)
+            cursor = ext_end
     if cursor < len(bounded):
         out.append(bounded[cursor:])
     return "".join(out)
@@ -826,17 +3696,31 @@ def _build_globally_redacted_findings(
         parts: list[str] = []
         mapped_ranges: list[tuple[int, int]] = []
         cursor = 0
+        covered_until = 0
         red_len = 0
+        email_tail_fail = [-1, -1, 0, -1]
+        ext_pipe_fail: dict[str, Any] = {"f": -1, "base": -1}
         for sp in accepted:
+            ext_end = sp["end"]
+            is_url_tail = _is_url_tail_eligible_pii_span(src, sp, email_tail_fail)
+            if is_url_tail and sp["end"] > covered_until:
+                ext_end = _extend_credentialed_uri_end(src, sp["start"], sp["end"], ext_pipe_fail)
+                if ext_end > covered_until:
+                    covered_until = ext_end
+            token = f"{sp['masked']}/..." if (is_url_tail and ext_end > sp["end"]) else sp["masked"]
             if sp["start"] > cursor:
                 seg = src[cursor : sp["start"]]
                 parts.append(seg)
                 red_len += len(seg)
+            elif sp["start"] < cursor and parts:
+                parts.append(" ")
+                red_len += 1
             r_start = red_len
-            parts.append(sp["masked"])
-            red_len += len(sp["masked"])
+            parts.append(token)
+            red_len += len(token)
             mapped_ranges.append((r_start, red_len))
-            cursor = sp["end"]
+            if ext_end > cursor:
+                cursor = ext_end
         if cursor < len(src):
             parts.append(src[cursor:])
         redacted_text = "".join(parts)

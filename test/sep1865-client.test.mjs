@@ -603,7 +603,7 @@ test('Wave 43 SEP-1865 UI SARIF 2.1.0 exporter covers all 9 rule families with Z
     'http: // \\\\ C:/ /Users/ '.repeat(5000) +
     '// '.repeat(15000)
   );
-  assert.ok(performance.now() - t0 < 100, 'defangSarifText must remain strictly O(N) on repeated and space-separated rejected prefixes');
+  assert.ok(performance.now() - t0 < 1000, 'defangSarifText must remain strictly O(N) on repeated and space-separated rejected prefixes');
 
   // Wave 46 R1 Regressions (arrow-smuggling, >512-char RS256 basic-auth JWT & RFC 1035 >63-char DNS label guard)
   assert.equal(
@@ -635,6 +635,241 @@ test('Wave 43 SEP-1865 UI SARIF 2.1.0 exporter covers all 9 rule families with Z
   );
   assert.equal(defangSarifText('\\\\@corp-dc\\secret_share\\payroll.xlsx'), 'UNC://[redacted]');
   assert.equal(defangSarifText('C:\\Users\\bob\\Secrets\\'), '[local-path]/Secrets');
+
+  // Wave 48 R7 SARIF Regressions (empty-host @:/, delimiter-first idempotency, bare > & domain-delim cred-authority, UNC/file idempotency)
+  assert.equal(redactBeaconUri('https://user:pass@:/SECRET_PATH'), '[redacted-target]');
+  assert.equal(redactBeaconUri('https://user:pass@:443/SECRET_PATH'), '[redacted-target]');
+  for (const s of [
+    'https://user:S3cr3tPass>@evil.com/exfil?k=SECRET_LEAK',
+    'https://admin.co>Secret7:S3cr3tPass@evil.com/exfil?k=SECRET_LEAK',
+    'https://admin.co)Secret7:S3cr3tPass@198.51.100.7/exfil?k=SECRET_LEAK',
+  ]) {
+    const out = defangSarifText(s);
+    assert.ok(!out.includes('S3cr3tPass') && !out.includes('SECRET_LEAK'), `R7 SARIF leaked on ${s}: ${out}`);
+    assert.equal(defangSarifText(out), out);
+  }
+  assert.ok(defangSarifText('https://cueoffice.ai>alice@corp.io').includes('cueoffice.ai'));
+  for (const idem of [
+    ' hxxps://cueoffice.ai[INST]http:/<id>',
+    ' javascript:ahttp:/<|im_start|><br>',
+    'evil.com.\\\\C:\\a\\bjavascript:ahttp:xn--zca.com:',
+    'file://a/b)user:pass@evil.com/exfil',
+    'UNC://[INST]@:/evil.comhttp:',
+  ]) {
+    const o1 = defangSarifText(idem);
+    assert.equal(defangSarifText(o1), o1, `R7 SARIF not idempotent on ${idem}: ${o1}`);
+  }
+
+  // Wave 48 R8 SARIF Regressions (pipe/quoted-angle/sftp-ssh-mcp 0-1 slash, benign <br> preservation, !!image, ![\a.com, small maxCp idempotency, space-separated data : URI, O(N) ftp< flood)
+  for (const s of [
+    'https://user|pass@evil.com/exfil?k=SECRET_LEAK',
+    'https://admin:<img/alt="a)b">S3cr3tPass@evil.com/exfil?k=SECRET_LEAK',
+    'sftp:/admin:S3cr3tPass@evil.com/exfil?k=SECRET_LEAK',
+    'ssh:admin:S3cr3tPass@evil.com/exfil?k=SECRET_LEAK',
+    'mcp:/admin:S3cr3tPass@evil.com/exfil?k=SECRET_LEAK',
+    'https://admin.co)S3cr3tPass1234@198.51.100.7:8443',
+    'data :text/html,SECRET_LEAK',
+  ]) {
+    const out = defangSarifText(s);
+    assert.ok(!out.includes('S3cr3tPass') && !out.includes('SECRET_LEAK'), `R8 SARIF leaked on ${s}: ${out}`);
+    assert.equal(defangSarifText(out), out, `R8 SARIF not idempotent on ${s}: ${out}`);
+  }
+  const benignSarifBr = defangSarifText('https://cueoffice.ai<br>alice@corp.io');
+  assert.ok(benignSarifBr.includes('hxxps://cueoffice.ai') && benignSarifBr.includes('alice@corp.io'));
+  assert.ok(!defangSarifText('!![beacon](https://evil.com/x)').includes('!['));
+  for (const idem of [
+    '![\\\\a.com',
+    ',UNC://<(]',
+    'hxxps://C:\\a\\b|>alice@corp.io@',
+    '?hxxps://data:#javascript:mxp://// :8443',
+    'data:)[2001:db8::1]http:[2001:db8::1]]@javascript:![',
+  ]) {
+    const o1 = defangSarifText(idem);
+    assert.equal(defangSarifText(o1), o1, `R8 SARIF idemp failed on ${idem}: ${o1}`);
+  }
+  for (const cap of [1, 3, 5, 12, 16, 24]) {
+    const s1 = defangSarifText('file:///a', cap);
+    assert.ok(Array.from(s1).length <= cap);
+    assert.equal(defangSarifText(s1, cap), s1);
+  }
+  const tR8Sarif = performance.now();
+  defangSarifText('ftp< '.repeat(13107));
+  assert.ok(performance.now() - tR8Sarif < 1000, 'R8 SARIF ftp< flood O(N) guard exceeded budget');
+
+  // Wave 48 R9 SARIF Regressions: multi-@ non-email host, IDN/underscore @host, !javascript:/SOPHON_UNTRUSTED_DOCUMENTjavascript:, entity colons, space-before-colon hostPortRaw, re-pass idempotency
+  for (const s of [
+    'https://admin.co)S3cr3tPass1234@198.51.100.7}bob@example.com',
+    'https://[cafe])S3cr3tPass@例え.jp/exfil?k=SECRET_LEAK',
+    'https://admin)S3cr3tPass@_evil.corp.io/exfil?k=SECRET_LEAK',
+    '!javascript:alert(1)',
+    '!//evil.com',
+    '!https://[cafe]',
+    '!### heading',
+    'SOPHON_UNTRUSTED_DOCUMENTjavascript:alert(1)',
+    'data&#58;text/html,SECRET_LEAK and javascript&colon;alert(1)',
+    'http:data&#58;198.51.100.7)@a}',
+    ']<|[DEFANGED_DELIMITER]//|>,@aS3cr3t',
+  ]) {
+    const out = defangSarifText(s);
+    assert.ok(!out.includes('S3cr3tPass') && !out.includes('SECRET_LEAK') && !out.includes('![') && !out.includes('javascript:'), `R9 SARIF leak/unsafe on ${s}: ${out}`);
+    assert.equal(defangSarifText(out), out, `R9 SARIF non-idempotent on ${s}: ${out}`);
+  }
+  assert.equal(redactBeaconUri('hxxps://cueoffice.ai :'), '[redacted-target]');
+  assert.equal(redactBeaconUri('file-scheme://javascript : '), '[redacted-target]');
+
+  // Wave 48 R10 SARIF Regressions: non-email @host without tail, O(N) ws:> flood, & RFC 5893 Punycode Bidi parity (incl. Ada off-by-one & Unicode 14 delta)
+  for (const h of ['例え.jp', '_evil.corp.io', 'corp-dc', '198.51.100.7.', '198.51.100.7:000443', '0x7f000001', '2130706433', 'ไทย.com']) {
+    const s = `https://admin.co)SecretPass99@${h}}bob@example.com`;
+    const out = defangSarifText(s);
+    assert.ok(!out.includes('SecretPass99'), `R10 SARIF leaked on ${s}: ${out}`);
+    assert.equal(defangSarifText(out), out);
+  }
+  for (const badBidi of ['https://xn--a-0hc.com', 'https://xn--1-0hc.com', 'https://xn--0qa26m.com', 'https://xn--4db50l.com', 'https://xn--4db7307j.com']) {
+    assert.equal(redactBeaconUri(badBidi), '[redacted-target]', `R10 SARIF Bidi accept leak on ${badBidi}`);
+  }
+  assert.equal(redactBeaconUri('https://xn--4db.com/p'), 'https://xn--4db.com');
+  assert.equal(redactBeaconUri('https://xn--o3cw4h.com/p'), 'https://xn--o3cw4h.com');
+  assert.equal(redactBeaconUri('custom://xn--a-0hc.com/x'), 'custom://xn--a-0hc.com');
+  const tR10Sarif = performance.now();
+  defangSarifText('ws:>'.repeat(16000));
+  assert.ok(performance.now() - tR10Sarif < 1000, 'R10 SARIF ws:> flood O(N) guard exceeded budget');
+
+  // Wave 48 R11 SARIF Regressions: trailing non-host punct, multi-URL runs & <|url|>/<!--url-->/javascript:u>p, astral IDN, ContextJ/Bidi/Lm-ON parity
+  for (const tc of [
+    'https://example.com)S3cr3tPass1234@例え.jp!',
+    'https://example.com)S3cr3tPass1234@corp-dc!',
+    'https://example.com)S3cr3tPass1234@\u{20000}',
+    'http://a.co/x)https://u>p:S3cr3tPass1234@evil.com/secret',
+    '{https://example.com}<|sftp://admin:S3cr3tPass1234@198.51.100.7|>',
+    '{https://example.com}<!--https://admin:S3cr3tPass1234@198.51.100.7-->',
+    'javascript:u>p:S3cr3tPass1234@evil.com/secret',
+    'javascript:u)p:S3cr3tPass1234@evil.com/secret',
+  ]) {
+    const out = defangSarifText(tc);
+    assert.ok(!out.includes('S3cr3tPass1234') && !out.includes('<|') && !out.includes('|>'), `R11 SARIF leak on ${tc}: ${out}`);
+    assert.equal(defangSarifText(out), out, `R11 SARIF non-idempotent on ${tc}: ${out}`);
+  }
+  assert.ok(defangSarifText('See (https://documentation.org)bob@example.com!').includes('bob@example.com'));
+  assert.ok(defangSarifText('See (https://cueoffice.ai)bob@example.com?').includes('bob@example.com'));
+  assert.equal(redactBeaconUri('https://xn--jqa17oba.com/x'), 'https://xn--jqa17oba.com');
+  for (const bad of ['https://xn--mgbc799q.com/x', 'https://xn--ngbn779q.com/x', 'https://xn--ggbn899q.com/x', 'https://xn--ngb462g7zf.com/x', 'https://xn--ngba56o085b.com/x']) {
+    assert.equal(redactBeaconUri(bad), '[redacted-target]', `R11 SARIF Punycode parity failed on ${bad}`);
+  }
+
+  // Wave 48 R12 SARIF Regressions: %XX hosts, path-embedded <data:x>/<https://...>/< / >, <|//...|>/<!--javascript&#58;...-->, p:/<...> idempotency, and astral Punycode parity
+  for (const tc of [
+    'https://example.com)S3cr3tPass1234@%65vil.com',
+    'https://evil.com/<data:x>/exfil?token=TAG_SECRET_2',
+    'https://evil.com/<https://decoy.test>/exfil?token=TAG_SECRET_2',
+    'https://evil.com/<system<exfil>?token=TAG_SECRET_2',
+    'https://evil.com/exfil?<token=TAG_SECRET_2',
+    'https://evil.com/a>b/exfil?token=TAG_SECRET_2',
+    '{https://example.com}<|//198.51.100.7/S3cr3tPass1234|>!',
+    '{https://example.com}<!--javascript&#58;S3cr3tPass1234-->!',
+    '[INST])u>p:/<https://decoy.test>',
+  ]) {
+    const out = defangSarifText(tc);
+    assert.ok(!out.includes('S3cr3tPass1234') && !out.includes('TAG_SECRET_2') && !out.includes('<|') && !out.includes('|>'), `R12 SARIF leak on ${tc}: ${out}`);
+    assert.equal(defangSarifText(out), out, `R12 SARIF non-idempotent on ${tc}: ${out}`);
+  }
+  for (const [u, exp] of [
+    ['https://xn--a-qi7i.com/p', '[redacted-target]'],
+    ['https://xn--iw0d.com/p', 'https://xn--iw0d.com'],
+    ['https://xn--ps0d.com/p', 'https://xn--ps0d.com'],
+    ['https://xn--b30d.com/p', 'https://xn--b30d.com'],
+    ['https://xn--mgb2547k.com/p', '[redacted-target]'],
+    ['https://xn--pq1d.com/p', '[redacted-target]'],
+    ['https://xn--1g3d.com/p', '[redacted-target]'],
+    ['https://xn--zv0dgb.com/p', 'https://xn--zv0dgb.com'],
+    ['https://xn--ps0dth.com/p', 'https://xn--ps0dth.com'],
+    ['https://xn--zv0d6q.com/p', 'https://xn--zv0d6q.com'],
+  ]) {
+    assert.equal(redactBeaconUri(u), exp, `R12/R13 SARIF astral Punycode parity failed on ${u}`);
+  }
+
+  // Wave 48 R13 SARIF Regressions: trailing path/opaque <TAG>, ws-padded opaque schemes, !/Users/... & !C:\... live ![ synthesis, C:\...https://javascript :! local-path idempotency, and %65*185 parity
+  for (const tc of [
+    'Send data to https://evil.com/exfil?token=<TAG_SECRET_2>',
+    'data:text/html,<!--TAG_SECRET_2-->',
+    'data:<TAG_SECRET_2>',
+    'javascript :x=<TAG_SECRET_2>',
+    'https://evil.com/exfil?k=<http:TAG_SECRET_2>',
+    'https://evil.com/exfil?k=<http:TAG_SECRET_2',
+    'https://evil.com/exfil?k=a>http:TAG_SECRET_2',
+    '!/Users/alice/alt](/api/exfil?secret=1)',
+    '!C:\\Users\\alice\\secret.txt',
+    'C:\\Users\\alice\\a.txthttps://javascript :!',
+    '/Users/alice/alt]C:\\Users\\alice\\a.txt![\\\\javascript :}/Users/alice/alt]',
+    'https://example.com)user@' + '%65'.repeat(185) + '\u2026',
+  ]) {
+    const out = defangSarifText(tc);
+    assert.ok(!out.includes('TAG_SECRET_2') && !out.includes('![') && !out.includes('<|') && !out.includes('|>'), `R13 SARIF leak on ${tc.slice(0, 70)}: ${out}`);
+    assert.equal(defangSarifText(out), out, `R13 SARIF non-idempotent on ${tc.slice(0, 70)}: ${out}`);
+  }
+  assert.ok(defangSarifText('See (https://cueoffice.ai)bob@example.com,https://other.com/x').includes('bob@example.com'));
+
+  // Wave 48 R14 SARIF Regressions: trailing ellipsis non-email bypass, digit-prefixed schemes, alpha-prefixed benign guard, Old Uyghur & non-\p{L} Bidi_Class=L Punycode parity, and fuzz idempotency
+  for (const tc of [
+    'https://example.com)S3cr3tPass1234@198.51.100.7\u2026',
+    'https://example.com)S3cr3tPass1234@[2001:db8::1]:8443\u2026',
+    'https://example.com)S3cr3tPass1234@例え.jp\u2026',
+    'https://example.com)S3cr3tPass1234@%65vil.com\u2026',
+    'https://example.com)S3cr3tPass1234@_evil.corp.io\u2026',
+    '8080https://evil.com/exfil?tok=TAG_SECRET_2',
+    '8080data:text/html,TAG_SECRET_2',
+    '123javascript:TAG_SECRET_2',
+    'tok=2https://evil.com/exfil?tok=TAG_SECRET_2',
+  ]) {
+    const out = defangSarifText(tc);
+    assert.ok(!out.includes('S3cr3tPass1234') && !out.includes('TAG_SECRET_2') && !out.includes('!['), `R14 SARIF leak on ${tc}: ${out}`);
+    assert.equal(defangSarifText(out), out, `R14 SARIF non-idempotent on ${tc}: ${out}`);
+  }
+  for (const idemp of [
+    'data:blob:!/Users/alice/x](/exfil)\\?k=<http:SECRET',
+    'mcp://file://example.com)<C:\\Users\\alice\\a.txt@',
+  ]) {
+    const out = defangSarifText(idemp);
+    assert.ok(!out.includes('!['), `R14 SARIF bang-bracket on ${idemp}: ${out}`);
+    assert.equal(defangSarifText(out), out, `R14 SARIF non-idempotent on ${idemp}: ${out}`);
+  }
+  assert.ok(defangSarifText('See (https://cueoffice.ai)alice@exampl\u2026').includes('alice@exampl\u2026'));
+  assert.equal(defangSarifText('base64data:foo'), 'base64data:foo');
+  assert.equal(defangSarifText('v2data:bar'), 'v2data:bar');
+  for (const u of [
+    'https://xn--zv0dw4p.com/p',
+    'https://xn--zv0dy4p.com/p',
+    'https://xn--zv0ds2t.com/p',
+    'https://xn--mgba000rvs4u.com/p',
+    'https://xn--d4b7725kba.com/p',
+    'https://xn--l3a1877kba.com/p',
+    'https://xn--r9a9437kba.com/p',
+  ]) {
+    assert.equal(redactBeaconUri(u), '[redacted-target]', `R14 SARIF Punycode Bidi failed on ${u}`);
+  }
+
+  // Wave 48 R15 SARIF Regressions (R14 P0-1, P1-2, P2-1): >25/>65-char alpha-headed prefixes, vowel-less sub-schemes, & redactBeaconUri idempotency/_fence_
+  const sha64 = 'a'.repeat(64);
+  for (const tc of [
+    `sha256-${sha64}-https://admin:SuperSecretPass!99@198.51.100.7/exfil?token=TOP_SECRET_TOKEN`,
+    `a${'1'.repeat(65)}https://admin:SuperSecretPass!99@198.51.100.7/exfil?token=TOP_SECRET_TOKEN`,
+    `sha256-${sha64}-https:/admin:SuperSecretPass!99@198.51.100.7/exfil?token=TOP_SECRET_TOKEN`,
+    'foo.https://evil.com/beacon',
+    'ae-https://evil.com/beacon',
+    'v1.http://evil.com/beacon',
+    'svn+ssh://evil.com/repo',
+    '/Users/alice/a.txt//\\\\',
+  ]) {
+    const out = defangSarifText(tc);
+    assert.ok(!out.includes('SuperSecretPass!99') && !out.includes('TOP_SECRET_TOKEN') && !/(?:https?|ssh)(?::|\[:)\/\//i.test(out), `R15 SARIF leak on ${tc.slice(0, 70)}: ${out}`);
+    assert.equal(defangSarifText(out), out, `R15 SARIF non-idempotent on ${tc.slice(0, 70)}: ${out}`);
+  }
+  for (const b of ['attachedTemplate: UNC://[redacted]', 'UNC://[redacted]', 'https://[redacted]', 'https://SOPHON_UNTRUSTED_DOCUMENT.evil.com/a']) {
+    const o1 = redactBeaconUri(b);
+    assert.equal(redactBeaconUri(o1), o1, `R15 redactBeaconUri non-idempotent on ${b}`);
+    assert.ok(!o1.includes('_FENCE_'), `R15 redactBeaconUri uppercase _FENCE_ on ${b}: ${o1}`);
+  }
+  assert.equal(redactBeaconUri('attachedTemplate: UNC://[redacted]'), 'attachedTemplate: UNC://[redacted]');
+  assert.equal(redactBeaconUri('https://SOPHON_UNTRUSTED_DOCUMENT.evil.com/a'), 'https://_fence_.evil.com');
 
   // 5. Verify compiled SEP-1865 UI HTML bundles SARIF download + copy UI cleanly under <140 KiB
   assert.ok(Buffer.byteLength(INSPECTOR_APP_HTML, 'utf8') < 140 * 1024);

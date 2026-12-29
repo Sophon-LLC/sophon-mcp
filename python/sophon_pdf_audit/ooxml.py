@@ -19,6 +19,7 @@ import os
 import re
 import struct
 import sys
+import unicodedata
 import urllib.parse
 import zipfile
 import zlib
@@ -72,13 +73,435 @@ _OPAQUE_SAFE_SCHEME_RE = re.compile(
 _SAFE_URI_SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.-]{0,24}$", re.I)
 
 
+_WHATWG_SPECIAL_SCHEMES = frozenset({"http", "https", "ws", "wss", "ftp"})
+_RE_WHATWG_NUM_LABEL = re.compile(r"^(?:0[xX][0-9A-Fa-f]*|[0-9]+)$")
+
+
+def _normalize_whatwg_ipv4(host: str) -> tuple[bool, str | None]:
+    parts = host.split(".")
+    if parts and parts[-1] == "":
+        parts.pop()
+    if not parts or not _RE_WHATWG_NUM_LABEL.fullmatch(parts[-1]):
+        return (False, None)
+    if len(parts) > 4:
+        return (True, None)
+    nums: list[int] = []
+    for p in parts:
+        if not p:
+            return (True, None)
+        try:
+            if p.startswith(("0x", "0X")):
+                v = int(p[2:] or "0", 16)
+            elif p.startswith("0") and len(p) > 1:
+                v = int(p, 8)
+            else:
+                v = int(p, 10)
+        except ValueError:
+            return (True, None)
+        if v < 0:
+            return (True, None)
+        nums.append(v)
+    if any(x > 255 for x in nums[:-1]):
+        return (True, None)
+    last = nums[-1]
+    if last >= (256 ** (5 - len(nums))):
+        return (True, None)
+    ipv4 = last
+    for idx, num in enumerate(nums[:-1]):
+        ipv4 += num * (256 ** (3 - idx))
+    return (True, f"{(ipv4 >> 24) & 255}.{(ipv4 >> 16) & 255}.{(ipv4 >> 8) & 255}.{ipv4 & 255}")
+
+
+def _format_whatwg_ipv6(addr: ipaddress.IPv6Address) -> str:
+    b = addr.packed
+    pieces = [(b[i] << 8) | b[i + 1] for i in range(0, 16, 2)]
+    best_start, best_len = -1, 1
+    cur_start, cur_len = -1, 0
+    for idx, val in enumerate(pieces):
+        if val == 0:
+            if cur_start == -1:
+                cur_start, cur_len = idx, 1
+            else:
+                cur_len += 1
+            if cur_len > best_len:
+                best_start, best_len = cur_start, cur_len
+        else:
+            cur_start, cur_len = -1, 0
+    out: list[str] = []
+    i = 0
+    while i < 8:
+        if i == best_start:
+            out.append("::")
+            i += best_len
+            continue
+        if out and not out[-1].endswith(":"):
+            out.append(":")
+        out.append(f"{pieces[i]:x}")
+        i += 1
+    return "".join(out)
+
+
+_BEACON_TRIM_CHARS = " \t\n\r\f\v\x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+_UTS46_DISALLOWED_CPS = frozenset(
+    {
+        0x034F, 0x088F, 0x0897, 0x0C5C, 0x0CDC, 0x1806, 0x180F, 0x1B7F, 0x1C8A,
+        0x20C1, 0x2B96, 0x3002, 0x31EF, 0xA7CD, 0xA7CF, 0xA7DB, 0xFF0E, 0xFF61,
+        0xFFFC, 0xFFFD,
+        0x1138B, 0x1138E, 0x113C2, 0x113C5, 0x11F5A, 0x18CFF, 0x1F6D8, 0x1FABE,
+        0x1FAC6, 0x1FAC8, 0x1FACD, 0x1FADC, 0x1FADF, 0x1FAEF, 0x1FBFA,
+    }
+)
+_UTS46_DISALLOWED_RANGES = (
+    (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B, 0x180D), (0x1ACF, 0x1ADD),
+    (0x1AE0, 0x1AEB), (0x1B4E, 0x1B4F), (0x2427, 0x2429), (0x2FF0, 0x2FFF),
+    (0x31E4, 0x31E5), (0xFBC3, 0xFBD2), (0xFD90, 0xFD91), (0xFDC8, 0xFDCE),
+    (0xFE00, 0xFE0F), (0x105C0, 0x105F3), (0x10940, 0x10959), (0x10D40, 0x10D8F),
+    (0x10EC2, 0x10EFC), (0x11380, 0x11389), (0x11390, 0x113B5), (0x113B7, 0x113C0),
+    (0x113C7, 0x113CA), (0x113CC, 0x113D5), (0x113D7, 0x113D8), (0x113E1, 0x113E2),
+    (0x116D0, 0x116E3), (0x11B60, 0x11B67), (0x11BC0, 0x11BE1), (0x11BF0, 0x11BF9),
+    (0x11DB0, 0x11DDB), (0x11DE0, 0x11DE9), (0x13460, 0x143FA), (0x16100, 0x16139),
+    (0x16D40, 0x16D79), (0x16EBB, 0x16ED3), (0x16FF2, 0x16FF6), (0x187F8, 0x187FF),
+    (0x18D09, 0x18D1E), (0x18D80, 0x18DF2), (0x1CC00, 0x1CCD5), (0x1CCFA, 0x1CCFC),
+    (0x1CD00, 0x1CEB3), (0x1CEBA, 0x1CED0), (0x1CEE0, 0x1CEF0), (0x1E5D0, 0x1E5FF),
+    (0x1E6C0, 0x1E6FF), (0x1F777, 0x1F77A), (0x1F8B2, 0x1F8BB), (0x1F8C0, 0x1F8C1),
+    (0x1F8D0, 0x1F8D8), (0x1FA54, 0x1FA57), (0x1FA89, 0x1FA8A), (0x1FA8E, 0x1FA8F),
+    (0x1FAE9, 0x1FAEA), (0x1FBCB, 0x1FBEF), (0x2B73A, 0x2B73F), (0x2CEA2, 0x2CEAD),
+    (0x2EBF0, 0x2EE5D), (0x323B0, 0x33479), (0xE0100, 0xE01EF),
+)
+_ADA_LEAD_MN_EXEMPT_CPS = frozenset(
+    {
+        0x0C3C, 0x0CF3, 0x0ECE, 0x1715, 0x1DFA,
+        0x11070, 0x110C2, 0x11241, 0x11F03, 0x13440, 0x1E08F, 0x1E2AE,
+    }
+)
+_ADA_LEAD_MN_EXEMPT_RANGES = (
+    (0x0898, 0x089F), (0x08CA, 0x08D2), (0x1AC1, 0x1ACE),
+    (0x10EFD, 0x10EFF), (0x10F82, 0x10F85), (0x11073, 0x11074), (0x11F00, 0x11F01),
+    (0x11F34, 0x11F3A), (0x11F3E, 0x11F42), (0x13447, 0x13455), (0x1CF00, 0x1CF2D),
+    (0x1CF30, 0x1CF46), (0x1E4EC, 0x1E4EF),
+)
+
+
+_ADA_VIRAMA_EXCLUDED = frozenset({0x1715, 0x11070, 0x113CE, 0x113CF, 0x113D0, 0x11F41, 0x11F42, 0x1612F})
+_ADA_JT_LD_CPS = frozenset({0x0620, 0x0626, 0x0628, 0x06CC, 0x06CE, 0x06FF, 0x0729, 0x072B, 0x0855, 0x08A0, 0x1807, 0x18AA})
+_ADA_JT_LD_RANGES = (
+    (0x062A, 0x062E), (0x0633, 0x063F), (0x0641, 0x0647), (0x0649, 0x064A), (0x066E, 0x066F),
+    (0x0679, 0x0687), (0x069A, 0x06BF), (0x06C1, 0x06C2), (0x06D0, 0x06D1), (0x06FA, 0x06FC),
+    (0x0712, 0x0714), (0x071A, 0x071D), (0x071F, 0x0727), (0x072D, 0x072E), (0x074E, 0x0758),
+    (0x075C, 0x0766), (0x0850, 0x0853), (0x08A2, 0x08A9), (0x1820, 0x1877), (0x1887, 0x18A8),
+    (0xA840, 0xA872),
+)
+_ADA_JT_RD_CPS = frozenset({0x0620, 0x06D5, 0x06FF, 0x0710, 0x08A0, 0x1807, 0x18AA})
+_ADA_JT_RD_RANGES = (
+    (0x0622, 0x063F), (0x0641, 0x064A), (0x066E, 0x066F), (0x0671, 0x0673), (0x0679, 0x06D3),
+    (0x06EE, 0x06EF), (0x06FA, 0x06FC), (0x0712, 0x072F), (0x074D, 0x0766), (0x0850, 0x0855),
+    (0x08A2, 0x08AC), (0x1820, 0x1877), (0x1887, 0x18A8), (0xA840, 0xA871),
+)
+
+
+def _is_ada_jt_ld(o: int) -> bool:
+    return o in _ADA_JT_LD_CPS or any(lo <= o <= hi for lo, hi in _ADA_JT_LD_RANGES)
+
+
+def _is_ada_jt_rd(o: int) -> bool:
+    return o in _ADA_JT_RD_CPS or any(lo <= o <= hi for lo, hi in _ADA_JT_RD_RANGES)
+
+
+def _is_uts46_contextj_valid(dec: str, idx: int, oc: int) -> bool:
+    if idx > 0 and unicodedata.combining(dec[idx - 1]) == 9 and ord(dec[idx - 1]) not in _ADA_VIRAMA_EXCLUDED:
+        return True
+    if oc != 0x200C:
+        return False
+    return any(_is_ada_jt_ld(ord(c)) for c in dec[:idx]) and any(_is_ada_jt_rd(ord(c)) for c in dec[idx + 1 :])
+
+
+_ADA_U14_BIDI_MISMATCH_CPS = frozenset(
+    {
+        0x061D, 0x08B5, 0x0C3C, 0x0ECE, 0x1DFA, 0x20C0, 0xFBC2, 0xFDCF,
+        0x11070, 0x110C2, 0x11241, 0x11F40, 0x11F42, 0x13440, 0x1E08F, 0x1E2AE,
+        0x1F7D9, 0x1F7F0, 0x1F979, 0x1F9CC,
+    }
+)
+_ADA_U14_BIDI_MISMATCH_RANGES = (
+    (0x0870, 0x088E), (0x0898, 0x089F), (0x08C8, 0x08D2), (0x1AC1, 0x1ACE),
+    (0x2E53, 0x2E5D), (0xFD40, 0xFD4F), (0xFDFE, 0xFDFF),
+    (0x10EFD, 0x10EFF), (0x10F70, 0x10F89),
+    (0x11073, 0x11074), (0x11F00, 0x11F01), (0x11F36, 0x11F3A), (0x13447, 0x13455),
+    (0x1CF00, 0x1CF2D), (0x1CF30, 0x1CF46), (0x1D1E9, 0x1D1EA), (0x1E4EC, 0x1E4EF),
+    (0x1F6DC, 0x1F6DF), (0x1F774, 0x1F77F), (0x1FA75, 0x1FA77), (0x1FA7B, 0x1FA7C),
+    (0x1FA87, 0x1FA88), (0x1FAA9, 0x1FAAF), (0x1FAB7, 0x1FABF), (0x1FAC3, 0x1FAC5),
+    (0x1FACE, 0x1FACF), (0x1FAD7, 0x1FADB), (0x1FAE0, 0x1FAE8), (0x1FAF0, 0x1FAF8),
+)
+
+
+def _is_ada_u14_bidi_mismatch(oc: int) -> bool:
+    return oc in _ADA_U14_BIDI_MISMATCH_CPS or any(lo <= oc <= hi for lo, hi in _ADA_U14_BIDI_MISMATCH_RANGES)
+
+
+def _check_rfc5893_bidi_seq(bcs: list[str]) -> bool:
+    if not any(b in ("R", "AL", "AN") for b in bcs):
+        return True
+    if bcs[0] not in ("L", "R", "AL"):
+        return False
+    if bcs[0] in ("R", "AL"):
+        if any(b not in ("R", "AL", "AN", "EN", "ES", "CS", "ET", "ON", "BN", "NSM") for b in bcs):
+            return False
+        end = len(bcs) - 1
+        while end >= 0 and bcs[end] == "NSM":
+            end -= 1
+        if end < 0 or bcs[end] not in ("R", "AL", "EN", "AN"):
+            return False
+        return not ("EN" in bcs and "AN" in bcs)
+    return False
+
+
+def _is_rfc5893_bidi_valid(dec: str) -> bool:
+    bcs_ada = ["L" if _is_ada_u14_bidi_mismatch(ord(c)) else unicodedata.bidirectional(c) for c in dec]
+    if not _check_rfc5893_bidi_seq(bcs_ada):
+        return False
+    if any((0x10F70 <= ord(c) <= 0x10F81) or (0x10F86 <= ord(c) <= 0x10F89) for c in dec):
+        bcs_u14 = [
+            (
+                "L"
+                if (
+                    not (0x10F70 <= ord(c) <= 0x10F89)
+                    and not (ord(c) >= 0x10000 and unicodedata.bidirectional(c) == "NSM")
+                    and _is_ada_u14_bidi_mismatch(ord(c))
+                )
+                else unicodedata.bidirectional(c)
+            )
+            for c in dec
+        ]
+        if not _check_rfc5893_bidi_seq(bcs_u14):
+            return False
+    return True
+
+
+_RE_BARE_JWT_HOST = re.compile(r"(?:^|\.)eyj[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}", re.IGNORECASE | re.ASCII)
+_RE_SECRET_HOST_PREFIX = re.compile(
+    r"^(?:sk-|gh[pousr]_|github_pat_|(?:akia|asia)[a-z0-9]{16}(?=$|-)|xox[abceprs]-|aiza[a-z0-9_-]{16,}|glpat-|npm_|pypi-|hf_|r8_|sq0[a-z]{3}-|pk_(?:live|test)_|rk_(?:live|test)_)|-(?:sk-(?:proj-|ant-|svcacct-|live|test|[a-z0-9]{16,})|(?:akia|asia)[a-z0-9]{16}(?=$|-)|xox[abceprs]-|aiza[a-z0-9_-]{16,}|glpat-)",
+    re.IGNORECASE | re.ASCII,
+)
+_RE_SECRET_SCHEME = re.compile(
+    r"(?:^|[+_.-])(?:sk-(?:proj-|ant-|svcacct-|live|test|[a-z0-9]{10,64})|gh[pousr]_[a-z0-9_]{12,64}|github_pat_[a-z0-9_]{12,96}|xox[abceprs]-|glpat-|sq0[a-z]{3}-|aiza[a-z0-9_-]{12,64}|eyj[a-z0-9_-]{8,128}\.eyj)|(?:^|[^a-z0-9])(?:akia[a-z0-9]{16}|asia(?=[a-z0-9]{0,15}[0-9])[a-z0-9]{16})(?![a-z0-9])|(?:akia[a-z0-9]{16}|asia(?=[a-z0-9]{0,15}[0-9])[a-z0-9]{16})(?=https?|wss?|ftp|sftp|ssh|mcp|file|-scheme|$)",
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def _split_tag_scheme_prefix(raw: str) -> tuple[str, str, bool] | None:
+    if _RE_SECRET_SCHEME.search(raw) is not None:
+        return ("", raw, True)
+    u_idx = raw.rfind("_")
+    k = u_idx + 1 if u_idx >= 0 else 0
+    while k < len(raw) and raw[k] in "0123456789+.-":
+        k += 1
+    if len(raw) - k < 2 or not (raw[k].isascii() and raw[k].isalpha()):
+        return None
+    return (raw[:k], raw[k:], False)
+
+
+def _is_tag_quoted_uri_start(st: str, pos: int, url_start: int, limit: int = -1) -> int:
+    if limit < 0:
+        limit = len(st)
+    if pos >= limit:
+        return -1
+    open_q = st[pos]
+    if open_q not in "'\"":
+        return -1
+    q_start = pos
+    while q_start < limit and st[q_start] in "'\"":
+        q_start += 1
+    if q_start >= limit or st[q_start] in " \t\n\r":
+        return -1
+    c0 = st[q_start]
+    if c0 in ",;)]}!?>":
+        return -1
+    if c0 == "<":
+        if url_start > 0 and st[url_start - 1] == open_q and q_start == pos + 1:
+            return -1
+    elif c0 in ":.":
+        if q_start + 1 >= limit or st[q_start + 1] in " \t\n\r\"'<>.,;)]}!?":
+            return -1
+    return q_start
+
+
+def _scan_tag_quoted_uri_end(st: str, after_idx: int, url_start: int, q_cache: list[Any]) -> int:
+    q_start = _is_tag_quoted_uri_start(st, after_idx, url_start)
+    if q_start < 0:
+        return -1
+    open_q = st[after_idx]
+    n_st = len(st)
+    if q_start >= q_cache[0]:
+        q = q_start
+        while q < n_st and st[q] not in " \t\n\r<>":
+            q += 1
+        q_cache[0] = q
+        q_cache[1] = st.rfind("@", q_start, q)
+        q_cache[2] = [-1, -1, -1, -1]
+    q_end = q_start
+    while q_end < q_cache[0] and st[q_end] not in "'\"":
+        q_end += 1
+    q_end = _split_balanced_tag_url_end(st, q_start, q_end, min(q_cache[1], q_end - 1), None)
+    if q_end <= q_start:
+        return -1
+    cq = q_end
+    while cq < q_cache[0] and st[cq] in "'\"":
+        cq += 1
+    if cq > q_end and cq < q_cache[0] and _has_tag_comment_or_pipe_delim_after(st, cq, q_cache[0], q_cache[2], True):
+        ext_end = _split_balanced_tag_url_end(st, cq, q_cache[0], q_cache[1], None)
+        if ext_end > cq:
+            q_end = ext_end
+    elif cq > q_end and not (url_start > 0 and st[url_start - 1] == open_q):
+        q_end = cq
+    return q_end
+
+
+def _is_tag_quoted_cred_or_path(q_rest: str, allow_bslash: bool = False) -> bool:
+    if "@" in q_rest or "/" in q_rest or (allow_bslash and "\\" in q_rest):
+        return True
+    ci = q_rest.find(":")
+    if ci >= 0 and ci + 1 < len(q_rest):
+        after_c = q_rest[ci + 1 :].rstrip("'\"")
+        if after_c and re.fullmatch(r"\d{1,5}", after_c) is None:
+            return True
+    return False
+
+
+def _is_tag_comment_close_gt(s: str, gt: int, floor: int) -> bool:
+    k = gt
+    if k > floor and s[k - 1] == "!":
+        k -= 1
+    d = 0
+    while k > floor and s[k - 1] == "-":
+        k -= 1
+        d += 1
+    return d >= 2
+
+
+def _has_tag_comment_or_pipe_delim_after(s: str, pos: int, stop: int, fail_box: list[int], allow_tilde: bool = False) -> bool:
+    if pos >= stop:
+        return False
+    if len(fail_box) < 8:
+        fail_box.extend([-1] * (8 - len(fail_box)))
+    p = pos
+    if s[p] in ")]}":
+        if p < fail_box[7]:
+            return True
+        if p < fail_box[3]:
+            return False
+        while p < stop and s[p] in ")]}":
+            p += 1
+        if p >= stop:
+            if p > fail_box[3]:
+                fail_box[3] = p
+            return False
+    ch = s[p]
+    if ch == "-":
+        if p < fail_box[4]:
+            if p > pos and p > fail_box[7]:
+                fail_box[7] = p
+            return True
+        if p >= fail_box[0]:
+            k = p
+            while k < stop and s[k] == "-":
+                k += 1
+            d_end = k
+            if d_end - p >= 2:
+                if k < stop and s[k] == "!":
+                    k += 1
+                if k < stop and s[k] in ">~":
+                    while k < stop and s[k] in ">~":
+                        k += 1
+                    if k < stop and _RE_TAG_AFTER_DELIM_SCHEME.match(s, k, min(stop, k + 13)) is None:
+                        if d_end - 1 > fail_box[4]:
+                            fail_box[4] = d_end - 1
+                        if p > pos and p > fail_box[7]:
+                            fail_box[7] = p
+                        return True
+            if k > fail_box[0]:
+                fail_box[0] = k
+        if p > pos and p > fail_box[3]:
+            fail_box[3] = p
+        return False
+    if ch == "|":
+        if p < fail_box[5]:
+            if p > pos and p > fail_box[7]:
+                fail_box[7] = p
+            return True
+        if p >= fail_box[1]:
+            k = p
+            while k < stop and s[k] == "|":
+                k += 1
+            p_end = k
+            if k < stop and s[k] in ">~":
+                while k < stop and s[k] in ">~":
+                    k += 1
+                if k < stop and _RE_TAG_AFTER_DELIM_SCHEME.match(s, k, min(stop, k + 13)) is None:
+                    if p_end > fail_box[5]:
+                        fail_box[5] = p_end
+                    if p > pos and p > fail_box[7]:
+                        fail_box[7] = p
+                    return True
+            if k > fail_box[1]:
+                fail_box[1] = k
+        if p > pos and p > fail_box[3]:
+            fail_box[3] = p
+        return False
+    if allow_tilde and ch == "~":
+        if p < fail_box[6]:
+            if p > pos and p > fail_box[7]:
+                fail_box[7] = p
+            return True
+        if p >= fail_box[2]:
+            k = p
+            while k < stop and s[k] == "~":
+                k += 1
+            t_end = k
+            if t_end - p >= 2 and k < stop and _RE_TAG_AFTER_DELIM_SCHEME.match(s, k, min(stop, k + 13)) is None:
+                if t_end - 1 > fail_box[6]:
+                    fail_box[6] = t_end - 1
+                if p > pos and p > fail_box[7]:
+                    fail_box[7] = p
+                return True
+            if k > fail_box[2]:
+                fail_box[2] = k
+        if p > pos and p > fail_box[3]:
+            fail_box[3] = p
+        return False
+    if p > pos and p > fail_box[3]:
+        fail_box[3] = p
+    return False
+
+
+def _is_secret_or_oversized_host(host_lower: str) -> bool:
+    if len(host_lower) > 253 or _RE_BARE_JWT_HOST.search(host_lower) is not None:
+        return True
+    for lbl in host_lower.split("."):
+        if (
+            len(lbl) > 63
+            or _RE_SECRET_HOST_PREFIX.search(lbl) is not None
+            or ("_" in lbl and lbl not in ("sophon_untrusted_document", "_fence_"))
+        ):
+            return True
+    return False
+
+
 def _redact_single_target(raw: str) -> str:
-    s = re.sub(r"[\x00-\x1f\x7f]", "", str(raw or "")).strip()
+    s = re.sub(r"[\x00-\x1f\x7f]", "", str(raw or "")).strip(_BEACON_TRIM_CHARS)
     if not s:
         return "[redacted]"
+    if s in ("[redacted]", "[redacted-target]"):
+        return s
+    cm = re.fullmatch(r"([A-Za-z][A-Za-z0-9+.-]{0,24})://\[redacted\]", s, re.I)
+    if cm:
+        sch = cm.group(1)
+        if sch.lower() == "unc":
+            return "UNC://[redacted]"
+        low_sch = sch.lower()
+        return f"{low_sch}://[redacted]" if (_SAFE_URI_SCHEME_RE.fullmatch(low_sch) and _RE_SECRET_SCHEME.search(low_sch) is None) else "[redacted-target]"
     if s.startswith("\\\\") or s.startswith("//"):
         return "UNC://[redacted]"
-    if re.match(r"^(?:https?|wss?|ftp|file):", s, re.I):
+    if re.match(r"^(?:https?|wss?|ftp|sftp|ssh|mcp|file):", s, re.I):
         norm = re.sub(r"^([A-Za-z][A-Za-z0-9+.-]{1,24}):/*", r"\1://", s.replace("\\", "/"))
     elif re.match(r"^[A-Za-z][A-Za-z0-9+.-]{1,24}:[\\/]{2,}", s, re.I):
         norm = re.sub(r"^([A-Za-z][A-Za-z0-9+.-]{1,24}):/+", r"\1://", s.replace("\\", "/"))
@@ -88,28 +511,107 @@ def _redact_single_target(raw: str) -> str:
         return "file://[redacted]"
     if re.match(r"^data:", norm, re.I):
         return "data:[redacted]"
+    parse_norm = norm
+    sch_sep = norm.find("://")
+    if sch_sep > 0:
+        auth_start = sch_sep + 3
+        auth_end = len(norm)
+        for i in range(auth_start, len(norm)):
+            if norm[i] in "/?#":
+                auth_end = i
+                break
+        last_at = norm.rfind("@", auth_start, auth_end)
+        host_start = last_at + 1 if last_at >= auth_start else auth_start
+        host_port_raw = norm[host_start:auth_end]
+        if not host_port_raw or "%" in host_port_raw or any(ord(c) < 0x21 or ord(c) > 0x7E for c in host_port_raw):
+            return "[redacted-target]"
+        if host_port_raw.endswith(":") and (not host_port_raw.startswith("[") or host_port_raw.endswith("]:")):
+            host_port_raw = host_port_raw[:-1]
+        if not host_port_raw or host_port_raw.startswith(":"):
+            return "[redacted-target]"
+        parse_norm = norm[:auth_start] + host_port_raw + norm[auth_end:]
     try:
-        u = urllib.parse.urlsplit(norm)
+        u = urllib.parse.urlsplit(parse_norm)
         scheme = (u.scheme or "").lower()
         host = u.hostname or ""
         if scheme and host:
-            if not _SAFE_URI_SCHEME_RE.fullmatch(scheme):
+            if not _SAFE_URI_SCHEME_RE.fullmatch(scheme) or _RE_SECRET_SCHEME.search(scheme) is not None:
                 return "[redacted-target]"
+            port_num = u.port
             if ":" in host:
                 bare = host[1:-1] if host.startswith("[") and host.endswith("]") else host
+                if "%" in bare:
+                    return "[redacted-target]"
                 try:
-                    bare = ipaddress.ip_address(bare).compressed
+                    ip_obj = ipaddress.ip_address(bare)
+                    if not isinstance(ip_obj, ipaddress.IPv6Address):
+                        return "[redacted-target]"
+                    bare = _format_whatwg_ipv6(ip_obj)
                 except ValueError:
                     return "[redacted-target]"
                 fmt_host = f"[{bare}]"
             else:
                 if not re.fullmatch(r"[A-Za-z0-9._-]+", host):
                     return "[redacted-target]"
-                if len(host) > 253 or any(len(lbl) > 63 for lbl in host.split(".")):
+                if scheme in _WHATWG_SPECIAL_SCHEMES:
+                    is_num, ipv4_norm = _normalize_whatwg_ipv4(host)
+                    if is_num:
+                        if ipv4_norm is None:
+                            return "[redacted-target]"
+                        host = ipv4_norm
+                host_lower = host.lower()
+                labels = host_lower.split(".")
+                for lbl in labels:
+                    if lbl.startswith("xn--"):
+                        if len(lbl) <= 4 or lbl.endswith("-"):
+                            return "[redacted-target]"
+                        if scheme in _WHATWG_SPECIAL_SCHEMES:
+                            try:
+                                body = lbl[4:]
+                                dec = body.encode("ascii").decode("punycode")
+                                dec0_ord = ord(dec[0]) if dec else 0
+                                lead_mn_exempt = (
+                                    dec0_ord in _ADA_LEAD_MN_EXEMPT_CPS
+                                    or any(lo <= dec0_ord <= hi for lo, hi in _ADA_LEAD_MN_EXEMPT_RANGES)
+                                )
+                                if (
+                                    not dec
+                                    or not any(ord(c) >= 0x80 for c in dec)
+                                    or unicodedata.normalize("NFKC", dec) != dec
+                                    or any(c != c.lower() and not (0x13A0 <= ord(c) <= 0x13F5) for c in dec)
+                                    or (unicodedata.category(dec[0]) in ("Mn", "Mc", "Me") and not lead_mn_exempt)
+                                ):
+                                    return "[redacted-target]"
+                                for idx_c, c in enumerate(dec):
+                                    oc = ord(c)
+                                    if oc in (0x200C, 0x200D):
+                                        if not _is_uts46_contextj_valid(dec, idx_c, oc):
+                                            return "[redacted-target]"
+                                        continue
+                                    is_cherokee_pvalid = 0x13A0 <= oc <= 0x13F5
+                                    if (
+                                        oc < 0x20
+                                        or (0x7F <= oc <= 0x9F)
+                                        or c in " ./\\?#@%:\t\r\n"
+                                        or oc in _UTS46_DISALLOWED_CPS
+                                        or any(lo <= oc <= hi for lo, hi in _UTS46_DISALLOWED_RANGES)
+                                        or (
+                                            unicodedata.category(c) in ("Cc", "Cf", "Cn", "Co", "Cs", "Zl", "Zp", "Zs", "Lu", "Lt")
+                                            and not is_cherokee_pvalid
+                                        )
+                                        or (oc not in (0xDF, 0x3C2) and unicodedata.normalize("NFC", c.casefold()) != c)
+                                    ):
+                                        return "[redacted-target]"
+                                if dec.encode("punycode").decode("ascii").lower() != body:
+                                    return "[redacted-target]"
+                                if not _is_rfc5893_bidi_valid(dec):
+                                    return "[redacted-target]"
+                            except Exception:
+                                return "[redacted-target]"
+                if _is_secret_or_oversized_host(host_lower):
                     return f"{scheme}://[redacted]"
-                fmt_host = host
+                fmt_host = re.sub(r"SOPHON_UNTRUSTED_DOCUMENT", "_fence_", host_lower, flags=re.I)
             default_ports = {"http": 80, "https": 443, "ftp": 21, "ws": 80, "wss": 443}
-            port_num = u.port
             port = f":{port_num}" if (port_num is not None and default_ports.get(scheme) != port_num) else ""
             return f"{scheme}://{fmt_host}{port}"
         if scheme and _OPAQUE_SAFE_SCHEME_RE.fullmatch(scheme):
@@ -120,17 +622,17 @@ def _redact_single_target(raw: str) -> str:
 
 
 def redact_beacon_target(raw: str) -> str:
-    s = re.sub(r"[\x00-\x1f\x7f]", "", str(raw or "")).strip()
+    s = re.sub(r"[\x00-\x1f\x7f]", "", str(raw or "")).strip(_BEACON_TRIM_CHARS)
     m = re.match(r"^([A-Za-z0-9_.-]{1,64}):\s+(.+)$", s)
     if m and not _BEACON_SCHEME_LABEL_RE.match(m.group(1)):
         safe_label = re.sub(r"SOPHON_UNTRUSTED_DOCUMENT", "_FENCE_", m.group(1), flags=re.I)
         return f"{safe_label}: {_redact_single_target(m.group(2))}"
     arrow_idx = s.find(" -> ")
     if arrow_idx != -1:
-        lhs = s[:arrow_idx].strip()
+        lhs = s[:arrow_idx].strip(_BEACON_TRIM_CHARS)
         if lhs and ":" not in lhs and not lhs.startswith("//") and not lhs.startswith("\\\\"):
             part = re.sub(r"SOPHON_UNTRUSTED_DOCUMENT", "_FENCE_", lhs[:120].replace("<", "(").replace(">", ")"), flags=re.I)
-            target = s[arrow_idx + 4 :].strip()
+            target = s[arrow_idx + 4 :].strip(_BEACON_TRIM_CHARS)
             return f"{part} -> {_redact_single_target(target)}"
     return _redact_single_target(s)
 
@@ -140,113 +642,2706 @@ _INVISIBLE_DISPLAY_RE = re.compile(
 )
 
 
+_RE_LONE_SURROGATE_DISP = re.compile(r"[\ud800-\udfff]")
+
+
 def strip_invisible_for_display(raw: Any) -> str:
-    return _INVISIBLE_DISPLAY_RE.sub("", str(raw if raw is not None else ""))
+    s = str(raw if raw is not None else "")
+    s = _RE_LONE_SURROGATE_DISP.sub("\ufffd", s)
+    return _INVISIBLE_DISPLAY_RE.sub("", s)
+
+
+_DEFANG_SEG_EXACT = {
+    "https": "hxxps",
+    "hxxps": "hxxps",
+    "http": "hxxp",
+    "hxxp": "hxxp",
+    "ftp": "fxp",
+    "fxp": "fxp",
+    "file": "fxle",
+    "fxle": "fxle",
+    "ws": "wxs",
+    "wxs": "wxs",
+    "wss": "wxss",
+    "wxss": "wxss",
+    "sftp": "sxtp",
+    "sxtp": "sxtp",
+    "ssh": "sxh",
+    "sxh": "sxh",
+    "mcp": "mxp",
+    "mxp": "mxp",
+}
 
 
 def _defang_scheme_name(scheme: str) -> str:
     low = str(scheme or "").lower()
-    if low == "https":
-        return "hxxps"
-    if low == "http":
-        return "hxxp"
-    if low == "ftp":
-        return "fxp"
-    if low == "file":
-        return "fxle"
-    if low == "ws":
-        return "wxs"
-    if low == "wss":
-        return "wxss"
-    swapped = re.sub(r"[aeiou]", "x", low)
-    if swapped != low:
-        return swapped
-    return f"{low[0]}x{low[2:]}" if len(low) >= 2 else "x"
+    if low == "unc":
+        return "UNC"
+    if low in _DEFANG_SEG_EXACT:
+        return _DEFANG_SEG_EXACT[low]
+    if low in ("file-scheme", "redacted-scheme"):
+        return low
+    if (len(low) > 25 and not (low.endswith("-scheme") and len(low) <= 32)) or _RE_SECRET_SCHEME.search(low) is not None:
+        return "redacted-scheme"
+    if low.endswith("-scheme"):
+        return low
+    parts = re.split(r"([+.-])", low)
+
+    def _def_seg(seg: str) -> str:
+        if not seg:
+            return ""
+        if seg == "unc":
+            return "unc"
+        if seg in _DEFANG_SEG_EXACT:
+            return _DEFANG_SEG_EXACT[seg]
+        out = re.sub(r"[aeiou]", "x", seg)
+        if len(out) >= 2 and out[1] != "x":
+            out = f"{out[0]}x{out[2:]}"
+        elif len(parts) == 1 and len(out) == 1:
+            out = "x"
+        return out
+
+    if len(parts) > 1:
+        return "".join(p if i % 2 == 1 else _def_seg(p) for i, p in enumerate(parts))
+    return _def_seg(low)
+
+
+_RE_TAG_URL_PREFIX = re.compile(
+    r"(?<![A-Za-z0-9_+.-])([A-Za-z0-9_+.-]+):([\\/]{2,})|(?<![A-Za-z])(?:(https?|wss?|ftp|sftp|ssh|mcp|file):([\\/])(?![\\/])|(file):(?=[A-Za-z]:[\\/])|(https?|wss?|ftp|sftp|ssh|mcp|file):(?![\\/]))",
+    re.IGNORECASE | re.ASCII,
+)
+_TAG_JS_WS_CHARS = " \t\n\r\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+_RE_TAG_JS_WS_CHAR = re.compile(rf"[{_TAG_JS_WS_CHARS}]")
+_RE_TAG_PRE_SPECIAL_END = re.compile(r"(?<![A-Za-z])(?:https?|wss?|ftp|sftp|ssh|mcp|file)$", re.IGNORECASE | re.ASCII)
+_RE_TAG_ZERO_SLASH_OK = re.compile(
+    rf"^(?:(?:[A-Za-z0-9-]+\.)+[A-Za-z]{{2,}}(?:[:/?#\\,;)\]}}([{{|]|$)|(?:\d{{1,3}}\.){{3}}\d{{1,3}}(?:[:/?#\\,;)\]}}([{{|]|$)|localhost(?:[:/?#\\,;)\]}}([{{|]|$)|(?!(?:javascript|vbscript|data|blob):)[^{_TAG_JS_WS_CHARS}\"'<>/?#:]{{0,256}}:[^{_TAG_JS_WS_CHARS}\"'<>/?#]+(?:[/\\]|[?#][^{_TAG_JS_WS_CHARS}\"'])|(?!(?:javascript|vbscript|data|blob):)(?:[^{_TAG_JS_WS_CHARS}\"'<>/?#:~][^{_TAG_JS_WS_CHARS}\"'<>/?#:]{{0,255}})?:[^{_TAG_JS_WS_CHARS}\"'<>/?#]+~|[^{_TAG_JS_WS_CHARS}\"'<>/?#:~]{{0,256}}~[^{_TAG_JS_WS_CHARS}\"'<>/?#]*(?:[/\\]|[?#][^{_TAG_JS_WS_CHARS}\"'])|(?!(?:javascript|vbscript|data|blob):)[^{_TAG_JS_WS_CHARS}\"'<>/?#:]{{1,256}}:[/\\]|\[[0-9A-Fa-f:.]{{2,45}}\])",
+    re.IGNORECASE | re.ASCII,
+)
+_RE_TAG_LONG_ZERO_TLD_END = re.compile(r"\.[A-Za-z]{2,}\.?$", re.ASCII)
+_RE_TAG_RAW_SCHEME_TRUNC = re.compile(
+    r"(?<![A-Za-z])(?:(?:https?|wss?|ftp|sftp|ssh|mcp|file|javascript|vbscript|data|blob):|[A-Za-z][A-Za-z0-9+.-]+://)",
+    re.IGNORECASE | re.ASCII,
+)
+_RE_TAG_INNER_SCHEME = re.compile(
+    r"(?:(?:https?|wss?|ftp|sftp|ssh|mcp|file):|[A-Za-z][A-Za-z0-9+.-]+:[\\/]{2,}[^\s\"'<>])",
+    re.IGNORECASE | re.ASCII,
+)
+_RE_TAG_AFTER_DELIM_SCHEME = re.compile(
+    r"(?:https?|wss?|ftp|sftp|ssh|mcp|file|mailto):",
+    re.IGNORECASE | re.ASCII,
+)
+_RE_TAG_INNER_ANGLE_URL = re.compile(
+    r"(?:<*(?:(?:!--|--)\|*|\|+))?(?://|\\\\|(?:https?|wss?|ftp|sftp|ssh|mcp|file):[\\/]|(?:jxvxscrxpt|vxscrxpt|dxtx|bxxb):|(?:javascript|vbscript|data|blob)(?:&#0*58;?|&#x0*3a;?|&colon;|:)|\[redacted-(?:target|url)\]|[A-Za-z][A-Za-z0-9+.-]+:[\\/]{2})",
+    re.IGNORECASE | re.ASCII,
+)
+_RE_TAG_SAFE_HTML_AT = re.compile(r"^(?:<(?:br|hr)\s*/?>|</(?:p|div|span|a|td|th|li|code|pre|h[1-6])>)", re.IGNORECASE | re.ASCII)
+_RE_TAG_CHAIN_COLON_CONT = re.compile(r"^(\d{1,5}|\[(?:redacted(?:-url|-target)?|local-path|defanged-uri:[a-z0-9+.-]+)\])(?=[<>])", re.IGNORECASE | re.ASCII)
+
+
+def _is_tag_inner_angle_url(s: str, o: int, lim: int) -> bool:
+    if _RE_TAG_INNER_ANGLE_URL.match(s, o, min(lim, o + 70)) is not None:
+        return True
+    if o + 70 >= lim:
+        return False
+    p = o
+    while p < lim and s[p] == "<":
+        p += 1
+    if p + 2 < lim and s[p : p + 3] == "!--":
+        p += 3
+    elif p + 1 < lim and s[p : p + 2] == "--":
+        p += 2
+    while p < lim and s[p] == "|":
+        p += 1
+    if p >= lim:
+        return False
+    if _RE_TAG_INNER_ANGLE_URL.match(s, p, min(lim, p + 70)) is not None:
+        return True
+    if not (("A" <= s[p] <= "Z") or ("a" <= s[p] <= "z")):
+        return False
+    q = p + 1
+    while q < lim and s[q].isascii() and (s[q].isalnum() or s[q] in "+.-"):
+        q += 1
+    return q > p + 1 and q + 2 < lim and s[q] == ":" and s[q + 1] in "/\\" and s[q + 2] in "/\\"
+_RE_TAG_OUTER_URL_BEFORE_ANGLE = re.compile(
+    r"(?:(?<![A-Za-z0-9_+.-])([A-Za-z0-9_+.-]+):[\\/]{2,}|(?<![A-Za-z])(?:(?:https?|wss?|ftp|sftp|ssh|mcp|file):[\\/]*|(?:javascript|vbscript|data|blob)(?:&#0*58;?|&#x0*3a;?|&colon;|:))|(?<![A-Za-z0-9/\\])[\\/]{2,})",
+    re.IGNORECASE | re.ASCII,
+)
+_RE_TAG_PROTO_REL = re.compile(r"(?<![A-Za-z0-9/\\])(?:/+[\\/][\\/]*|\\+/[\\/]*)", re.ASCII)
+_RE_TAG_UNC_PREFIX = re.compile(r"(?<![A-Za-z0-9/\\])\\{2,}", re.ASCII)
+_RE_TAG_DANGEROUS = re.compile(
+    r"(?<![A-Za-z])(javascript|vbscript|data|blob)(?:[ \t\n\r\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]|&#0*58;?|&#x0*3a;?|&colon;)*(?::|&#0*58;?|&#x0*3a;?|&colon;)",
+    re.IGNORECASE | re.ASCII,
+)
+_RE_TAG_PLAIN_HOST = re.compile(
+    r"^(?:(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,63}|(?:\d{1,3}\.){3}\d{1,3}|localhost|\[[0-9A-Fa-f.]*:[0-9A-Fa-f:.]{1,44}\])(?::\d{1,5})?$",
+    re.IGNORECASE | re.ASCII,
+)
+_RE_TAG_PLACEHOLDER_HOST = re.compile(
+    r"^(?:\[REDACTED:SOPHON-[A-Z0-9-]{2,24}#\d+\]|\[STRIPPED_INJECTION:[A-Z0-9_-]{2,32}#\d+\]|\[(?:redacted|local-path|defanged-uri:[a-z0-9+.-]+)\])$",
+    re.IGNORECASE | re.ASCII,
+)
+_RE_TAG_ALREADY_DEF_PREFIX = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:(?:hxxps?|wxss?|fxp|fxle|sxtp|sxh|mxp|UNC|redacted-scheme|[a-z][a-z0-9+.-]{0,24}-scheme)://|(?:javascript|vbscript|data|blob|jxvxscrxpt|vxscrxpt|dxtx|bxxb):)$",
+    re.IGNORECASE | re.ASCII,
+)
+_RE_TAG_DEF_HOST_DELIM = re.compile(
+    r"^(?:(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,63}|(?:\d{1,3}\.){3}\d{1,3}|localhost)(?::\d{1,5})?[)\]}|]$",
+    re.IGNORECASE | re.ASCII,
+)
+_RE_TAG_DATA_SCHEME = re.compile(r"^(?:data|javascript|vbscript|blob)(?:&#0*58;?|&#x0*3a;?|&colon;|:)$", re.IGNORECASE | re.ASCII)
+_RE_TAG_STOP_SCAN = re.compile(r"""[ \t\n\r"'<>]""")
+
+
+def _is_tag_hex(ch: str) -> bool:
+    o = ord(ch)
+    return (48 <= o <= 57) or (65 <= o <= 70) or (97 <= o <= 102)
+
+
+def _is_tag_at_host_start(s: str, idx: int, stop: int) -> bool:
+    if idx >= stop:
+        return False
+    ch = s[idx]
+    oc = ord(ch)
+    if (48 <= oc <= 57) or (65 <= oc <= 90) or (97 <= oc <= 122) or oc == 95:
+        return True
+    if ch == "%":
+        return idx + 2 < stop and _is_tag_hex(s[idx + 1]) and _is_tag_hex(s[idx + 2])
+    if ch == "[":
+        return idx + 1 < stop and s[idx + 1] in "0123456789abcdefABCDEF:"
+    if ch in "/\\" or (ch in "?#" and idx + 1 < stop) or (ch == ":" and idx + 1 < stop and "0" <= s[idx + 1] <= "9"):
+        return True
+    return oc >= 0xA0 and not ch.isspace()
+
+
+_RE_TAG_EMAIL_DOMAIN_ONLY = re.compile(r"^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$", re.ASCII)
+_RE_TAG_AT_IPV6_PREFIX = re.compile(
+    r"^\[[0-9A-Fa-f.]*:[0-9A-Fa-f:.]{1,44}(?:%[A-Za-z0-9._~-]{1,32})?\](?::\d{1,16})?",
+    re.ASCII,
+)
+_RE_TAG_AT_PORT_SUFFIX = re.compile(r"^:\d{1,16}", re.ASCII)
+
+
+def _is_tag_host_lead_char(ch: str) -> bool:
+    oc = ord(ch)
+    if (48 <= oc <= 57) or (65 <= oc <= 90) or (97 <= oc <= 122) or oc == 95:
+        return True
+    return oc >= 0x80 and unicodedata.category(ch)[0] in ("L", "M", "N")
+
+
+def _is_tag_host_body_char(ch: str) -> bool:
+    oc = ord(ch)
+    if (48 <= oc <= 57) or (65 <= oc <= 90) or (97 <= oc <= 122) or oc in (95, 46, 45):
+        return True
+    return oc >= 0x80 and unicodedata.category(ch)[0] in ("L", "M", "N")
+
+
+_RE_TAG_TRUNC_EMAIL_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$", re.ASCII)
+_RE_TAG_TRUNC_EMAIL_ALPHA = re.compile(r"[A-Za-z]", re.ASCII)
+_RE_TAG_TRUNC_EMAIL_BAD = re.compile(r"\.\.|[A-Za-z0-9-]{64}|^0x[0-9a-f]+$", re.IGNORECASE | re.ASCII)
+
+
+def _has_tag_alpha_scheme_run_before(st: str, idx: int) -> bool:
+    if idx <= 0:
+        return False
+    prev = st[idx - 1]
+    if not (prev.isascii() and (prev.isalnum() or prev in "+.-")):
+        return False
+    k = idx - 1
+    while k >= 0 and st[k].isascii() and (st[k].isalnum() or st[k] in "+.-"):
+        if ("A" <= st[k] <= "Z") or ("a" <= st[k] <= "z"):
+            return True
+        k -= 1
+    return False
+
+
+def _is_tag_in_alpha_scheme_prefix(st: str, idx: int) -> bool:
+    if idx <= 0:
+        return False
+    prev = st[idx - 1]
+    if not ("0" <= prev <= "9"):
+        return False
+    k = idx - 1
+    while k >= 0 and (st[k].isascii() and (st[k].isalnum() or st[k] in "+.-")):
+        k -= 1
+    head = st[k + 1]
+    return ("A" <= head <= "Z") or ("a" <= head <= "z")
+
+
+def _is_tag_non_email_at_host(s: str, at_idx: int, stop: int) -> bool:
+    start = at_idx + 1
+    if start >= stop:
+        return False
+    if s[start] == "[":
+        return _RE_TAG_AT_IPV6_PREFIX.match(s[start : min(stop, start + 100)]) is not None
+    if s[start] == "%":
+        if start + 2 >= stop or not (_is_tag_hex(s[start + 1]) and _is_tag_hex(s[start + 2])):
+            return False
+        h_end = start + 3
+    elif _is_tag_host_lead_char(s[start]):
+        h_end = start + 1
+    else:
+        return False
+    atoms = 0
+    while h_end < stop and atoms < 252:
+        ch = s[h_end]
+        if ch == "%":
+            if h_end + 2 < stop and _is_tag_hex(s[h_end + 1]) and _is_tag_hex(s[h_end + 2]):
+                h_end += 3
+                atoms += 1
+                continue
+            break
+        if _is_tag_host_body_char(ch):
+            h_end += 1
+            atoms += 1
+            continue
+        break
+    if h_end < stop and s[h_end] == ":":
+        pm = _RE_TAG_AT_PORT_SUFFIX.match(s[h_end : min(stop, h_end + 17)])
+        if pm is not None:
+            h_end += len(pm.group(0))
+    h = s[start:h_end]
+    if (
+        h_end < stop
+        and s[h_end] == "\u2026"
+        and _RE_TAG_TRUNC_EMAIL_OK.match(h) is not None
+        and _RE_TAG_TRUNC_EMAIL_ALPHA.search(h) is not None
+        and _RE_TAG_TRUNC_EMAIL_BAD.search(h) is None
+    ):
+        return False
+    check_dom = h[:-1] if h.endswith(".") else h
+    if _RE_TAG_EMAIL_DOMAIN_ONLY.match(check_dom) is not None:
+        return False
+    return any(ord(c) > 0x7F for c in h) or len(h) >= 2
+
+
+def _continues_tag_cred_authority(s: str, from_idx: int, stop: int, memo: list[int] | None = None) -> bool:
+    if from_idx >= stop:
+        return False
+    if _RE_TAG_AFTER_DELIM_SCHEME.match(s, from_idx, min(stop, from_idx + 12)) is not None:
+        return False
+    if memo is not None and memo[0] != -1 and memo[0] <= from_idx < memo[1] <= stop:
+        return memo[2] >= from_idx and (memo[3] >= from_idx or memo[4] == 1 or memo[5] >= from_idx)
+    last_at = -1
+    last_colon = -1
+    last_colon_before_at = -1
+    last_non_email_at = -1
+    b_depth = 0
+    k = from_idx
+    while k < stop:
+        ck = s[k]
+        if ck in "/\\?":
+            break
+        if ck == "#":
+            if b_depth == 0 and last_at >= from_idx:
+                break
+            k += 1
+            continue
+        if ck == "]" and k + 1 < stop and s[k + 1] == "(":
+            break
+        if last_at >= from_idx and ck in ",;()[]{}|" and (_RE_TAG_AFTER_DELIM_SCHEME.match(s, k + 1, min(stop, k + 13)) is not None or _RE_TAG_INNER_SCHEME.match(s, k + 1, min(stop, k + 70)) is not None):
+            break
+        if ck == "[":
+            b_depth += 1
+        elif ck == "]":
+            if b_depth > 0:
+                b_depth -= 1
+        elif ck == ":":
+            last_colon = k
+        elif ck == "@" and _is_tag_at_host_start(s, k + 1, stop):
+            last_at = k
+            last_colon_before_at = last_colon
+            if _is_tag_non_email_at_host(s, k, stop):
+                last_non_email_at = k
+        k += 1
+    has_tail = 1 if (k < stop and (s[k] in "/\\" or (s[k] in "?#" and k + 1 < stop))) else 0
+    if memo is not None:
+        memo[0] = from_idx
+        memo[1] = k
+        memo[2] = last_at
+        memo[3] = last_colon_before_at
+        memo[4] = has_tail
+        memo[5] = last_non_email_at
+    return last_at >= from_idx and (last_colon_before_at >= from_idx or has_tail == 1 or last_non_email_at >= from_idx)
+
+
+def _skip_tag_closer_chain_end(
+    s: str,
+    start: int,
+    lim: int,
+    fail_box: dict[str, Any] | None = None,
+    allow_tilde: bool = False,
+    allow_punc: bool = False,
+) -> int:
+    if fail_box is not None:
+        if fail_box.get("f_lim") != lim or fail_box.get("f_punc") != allow_punc:
+            fail_box["f"] = -1
+            fail_box["f_lim"] = lim
+            fail_box["f_punc"] = allow_punc
+        if start < fail_box["f"]:
+            return -1
+    pt = start
+    while pt < lim:
+        prev = pt
+        while pt < lim and (s[pt] in ")]}|" or (allow_tilde and s[pt] == "~") or (allow_punc and s[pt] in ",;.!")):
+            if s[pt] == "]" and pt + 1 < lim and s[pt + 1] == "(":
+                if fail_box is not None and pt > fail_box["f"]:
+                    fail_box["f"] = pt
+                return -1
+            pt += 1
+        if pt < lim and s[pt] == "[":
+            if s.startswith("[DEFANGED_DELIMITER]", pt):
+                pt += 20
+                continue
+            if s.startswith("[img:DEFANGED_DELIMITER]", pt):
+                pt += 24
+                continue
+        if pt < lim and s[pt] == ">":
+            while pt < lim and s[pt] == ">":
+                pt += 1
+            continue
+        if pt < lim and s[pt] == "<":
+            g = pt + 1
+            while g < lim and s[g] not in "><\"'/\\?#":
+                g += 1
+            if g < lim and s[g] == ">":
+                pt = g + 1
+                continue
+            if g < lim and s[g] == "<":
+                cm = fail_box.get("cm") if fail_box is not None else None
+                if (
+                    fail_box is None
+                    or cm is None
+                    or fail_box.get("cm_lim") != lim
+                    or pt < fail_box.get("cm_base", 0)
+                ):
+                    base = fail_box["base"] if (fail_box is not None and "base" in fail_box and fail_box["base"] <= pt) else pt
+                    cm = {}
+                    stk: list[int] = []
+                    for p_i in range(base, lim):
+                        pc = s[p_i]
+                        if pc in "\"'/\\?#":
+                            stk.clear()
+                        elif pc == "<":
+                            stk.append(p_i)
+                        elif pc == ">" and stk:
+                            cm[stk.pop()] = p_i + 1
+                    if fail_box is not None:
+                        fail_box["cm"] = cm
+                        fail_box["cm_lim"] = lim
+                        fail_box["cm_base"] = base
+                close_after = cm.get(pt)
+                if close_after is not None:
+                    pt = close_after
+                    continue
+            if fail_box is not None and pt > fail_box["f"]:
+                fail_box["f"] = pt
+            return -1
+        if pt == prev:
+            break
+    if pt < lim and (s[pt] in "/\\" or (s[pt] in "?#" and pt + 1 < lim)):
+        return pt
+    if fail_box is not None and pt > fail_box["f"]:
+        fail_box["f"] = pt
+    return -1
+
+
+def _pipe_tag_gt_closer_tail_end(s: str, after_gt: int, lim: int, fail_box: dict[str, Any] | None = None) -> int:
+    return _skip_tag_closer_chain_end(s, after_gt, lim, fail_box, True)
+
+
+def _pipe_tag_gt_path_end_cached(s: str, pipe_idx: int, lim: int, fail_box: dict[str, Any]) -> int:
+    if fail_box.get("pf_lim") != lim:
+        fail_box["pf"] = -1
+        fail_box["pf_lim"] = lim
+    if pipe_idx < fail_box["pf"]:
+        return -1
+    k = pipe_idx
+    while k < lim and s[k] == "|":
+        k += 1
+    if k >= lim or s[k] != ">":
+        if k > fail_box["pf"]:
+            fail_box["pf"] = k
+        return -1
+    while k < lim and s[k] == ">":
+        k += 1
+    r = _skip_tag_closer_chain_end(s, k, lim, fail_box, True)
+    if r == -1 and fail_box["f"] > fail_box["pf"]:
+        fail_box["pf"] = fail_box["f"]
+    return r
+
+
+def _neutralize_tag_embedded_angles(s: str) -> str:
+    if "<" not in s and ">" not in s:
+        return s
+    n = len(s)
+    out: list[str] = []
+    cur = 0
+    i = 0
+    next_url_start = -2
+    next_url_end = -2
+    cred_memo = [-1, -1, -1, -1, 0, -1]
+    while i < n:
+        while i < n and s[i] in " \t\n\r":
+            i += 1
+        r_start = i
+        while i < n and s[i] not in " \t\n\r":
+            i += 1
+        r_end = i
+        if r_end - r_start < 4:
+            continue
+        lead_end = r_start
+        while lead_end < r_end and s[lead_end] == "<":
+            lead_end += 1
+        url_search_start = r_start
+        outer_url_start = -1
+        outer_url_end = -2
+        outer_has_lead_lt = False
+        outer_close_pos = r_start
+        outer_in_auth = True
+        outer_closed = False
+        ob = op = oc = 0
+        o_host_start = r_start
+        o_host_dirty = False
+        o_first_colon = -1
+        o_closer_ok_end = -1
+        o_defang_ok_end = -1
+        o_nc_pos = -1
+        o_pm_pos = -1
+        o_pm_ok = False
+        o_empty_auth_end = -2
+        run_last_at = -2
+        run_next_at = -2
+        run_next_orphan_col = -2
+        run_last_path_cue = -2
+        pipe_fail_box: dict[str, Any] = {"f": -1, "base": r_start}
+        cred_memo[0] = -1
+
+        def _seek_next_url(frm: int) -> None:
+            nonlocal next_url_start, next_url_end
+            if next_url_start != -1 and next_url_start < frm:
+                p = frm
+                ns = -1
+                um = None
+                while True:
+                    um = _RE_TAG_OUTER_URL_BEFORE_ANGLE.search(s, p)
+                    if um is None:
+                        break
+                    if um.group(1):
+                        sp = _split_tag_scheme_prefix(um.group(1))
+                        if sp is None:
+                            p = um.start() + len(um.group(1)) + 1
+                            continue
+                        ns = um.start() + len(sp[0])
+                        break
+                    if _RE_TAG_DATA_SCHEME.match(um.group(0)) is not None and _is_tag_in_alpha_scheme_prefix(s, um.start()):
+                        p = um.end()
+                        continue
+                    ns = um.start()
+                    break
+                next_url_start = ns if um is not None else -1
+                next_url_end = um.end() if um is not None else -1
+
+        def _init_outer(u_start: int, u_end: int) -> None:
+            nonlocal outer_url_start, outer_url_end, outer_has_lead_lt, outer_close_pos
+            nonlocal outer_in_auth, outer_closed, ob, op, oc, o_host_start, o_host_dirty
+            nonlocal o_first_colon, o_saw_at, o_closer_ok_end, o_defang_ok_end, o_nc_pos, o_pm_pos, o_pm_ok, o_empty_auth_end, o_upc, o_upc_end, o_cmt_ok_end
+            outer_url_start = u_start
+            outer_url_end = u_end
+            outer_has_lead_lt = u_start > r_start and s[u_start - 1] == "<"
+            outer_close_pos = u_end
+            outer_in_auth = _RE_TAG_DATA_SCHEME.match(s[u_start:u_end]) is None
+            outer_closed = False
+            ob = op = oc = 0
+            o_host_start = u_end
+            o_host_dirty = False
+            o_first_colon = -1
+            o_saw_at = False
+            o_closer_ok_end = -1
+            o_defang_ok_end = -1
+            o_nc_pos = -1
+            o_pm_pos = -1
+            o_pm_ok = False
+            o_empty_auth_end = -2
+            o_upc = -1
+            o_upc_end = -1
+            o_cmt_ok_end = -1
+
+        def _get_outer_empty_auth_end() -> int:
+            nonlocal o_empty_auth_end
+            if o_empty_auth_end == -2:
+                if outer_url_end > r_start and s[outer_url_end - 1] in "/\\":
+                    ek = _pipe_tag_gt_closer_tail_end(s, outer_url_end, r_end, pipe_fail_box)
+                    o_empty_auth_end = ek if ek > outer_url_end else -1
+                else:
+                    o_empty_auth_end = -1
+            return o_empty_auth_end
+
+        def _is_outer_host_done(idx: int) -> bool:
+            if o_host_dirty or idx <= o_host_start or idx - o_host_start > 260:
+                return False
+            pre = s[o_host_start:idx]
+            if (
+                o_host_start == outer_url_end
+                and pre == "[redacted]"
+                and _RE_TAG_ALREADY_DEF_PREFIX.search(s[max(r_start, outer_url_end - 16) : outer_url_end]) is not None
+            ):
+                return True
+            return _RE_TAG_PLAIN_HOST.match(pre) is not None or _RE_TAG_PLACEHOLDER_HOST.match(pre) is not None
+
+        def _can_cont_auth_delim(pos_idx: int) -> bool:
+            nonlocal run_last_at
+            if not outer_in_auth:
+                return False
+            if pos_idx < _get_outer_empty_auth_end():
+                return True
+            if run_last_at == -2:
+                run_last_at = s.rfind("@", r_start, r_end)
+            if run_last_at <= pos_idx:
+                return False
+            return not (_is_outer_host_done(pos_idx) and not _continues_tag_cred_authority(s, pos_idx + 1, r_end, cred_memo))
+
+        def _can_outer_orphan_closer(pos_idx: int) -> bool:
+            nonlocal o_closer_ok_end
+            if pos_idx < o_closer_ok_end:
+                return True
+            if not outer_in_auth or o_first_colon == -1 or _is_outer_host_done(pos_idx):
+                return False
+            if (
+                not o_host_dirty
+                and o_first_colon > o_host_start
+                and o_first_colon - o_host_start <= 63
+                and pos_idx - o_first_colon <= 6
+                and re.fullmatch(r"[0-9]{1,5}", s[o_first_colon + 1 : pos_idx]) is not None
+                and re.fullmatch(r"[A-Za-z0-9-]+", s[o_host_start:o_first_colon]) is not None
+            ):
+                return False
+            ek = _skip_tag_closer_chain_end(s, pos_idx, r_end, pipe_fail_box, True, True)
+            if ek != -1:
+                o_closer_ok_end = ek
+                return True
+            return False
+
+        def _outer_has_mis_tail(pos_idx: int) -> bool:
+            nonlocal o_nc_pos, o_pm_pos, o_pm_ok
+            if not (ob or op or oc) or pos_idx + 1 >= r_end:
+                return False
+            if o_nc_pos <= pos_idx:
+                o_nc_pos = pos_idx + 1
+                while o_nc_pos < r_end and s[o_nc_pos] in ")]}":
+                    o_nc_pos += 1
+            if o_nc_pos >= r_end:
+                return False
+            nc = s[o_nc_pos]
+            if nc == "?":
+                return o_nc_pos + 1 < r_end and s[o_nc_pos + 1] not in "\"'"
+            if nc == "|":
+                return _pipe_tag_gt_path_end_cached(s, o_nc_pos, r_end, pipe_fail_box) != -1
+            if nc in "<>":
+                return _skip_tag_closer_chain_end(s, o_nc_pos, r_end, pipe_fail_box, True) != -1
+            if nc in ",;.!":
+                if o_pm_pos != o_nc_pos:
+                    o_pm_pos = o_nc_pos
+                    pk = o_nc_pos
+                    while pk < r_end and s[pk] in ",;.!":
+                        pk += 1
+                    o_pm_ok = pk < r_end and (
+                        s[pk] in "/\\"
+                        or (s[pk] in "?#" and pk + 1 < r_end and s[pk + 1] not in "\"'")
+                        or (s[pk] == "|" and _pipe_tag_gt_path_end_cached(s, pk, r_end, pipe_fail_box) != -1)
+                        or (
+                            (
+                                s[pk] in "<>"
+                                or (
+                                    s[pk] == "["
+                                    and (
+                                        s.startswith("[DEFANGED_DELIMITER]", pk)
+                                        or s.startswith("[img:DEFANGED_DELIMITER]", pk)
+                                    )
+                                )
+                            )
+                            and _skip_tag_closer_chain_end(s, pk, r_end, pipe_fail_box, True) != -1
+                        )
+                    )
+                return o_pm_ok
+            return nc not in "\"'" and _RE_TAG_AFTER_DELIM_SCHEME.match(s, o_nc_pos, min(r_end, o_nc_pos + 13)) is None
+
+        o_pipe_end = -1
+        o_saw_at = False
+        o_upc = -1
+        o_upc_end = -1
+        o_cmt_ok_end = -1
+        o_delim_fail = [-1, -1, -1, -1, -1, -1, -1, -1]
+
+        def _is_outer_orphan_comment(pos_idx: int) -> bool:
+            nonlocal o_upc, o_upc_end, o_cmt_ok_end
+            if pos_idx < o_upc_end or pos_idx < o_cmt_ok_end:
+                return True
+            if pos_idx + 1 < o_delim_fail[3]:
+                return False
+            pk = pos_idx + 1
+            while pk < r_end and s[pk] in ")]}":
+                pk += 1
+            next_pipe = pk < r_end and s[pk] == "|"
+            if not o_saw_at and not (next_pipe and not outer_in_auth):
+                if not outer_in_auth or o_first_colon == -1 or _is_outer_host_done(pos_idx):
+                    return False
+                if (
+                    not o_host_dirty
+                    and o_first_colon > o_host_start
+                    and o_first_colon - o_host_start <= 63
+                    and pos_idx - o_first_colon <= 6
+                    and re.fullmatch(r"[0-9]{1,5}", s[o_first_colon + 1 : pos_idx]) is not None
+                    and re.fullmatch(r"[A-Za-z0-9-]+", s[o_host_start:o_first_colon]) is not None
+                ):
+                    return False
+            if not _has_tag_comment_or_pipe_delim_after(s, pk, r_end, o_delim_fail, False):
+                if pk > pos_idx + 1 and pk > o_delim_fail[3]:
+                    o_delim_fail[3] = pk
+                return False
+            if next_pipe:
+                o_upc = pos_idx
+                o_upc_end = pk
+            elif pk > o_cmt_ok_end:
+                o_cmt_ok_end = pk
+            return True
+
+        def _is_outer_orphan_pipe_gt(pos_idx: int) -> bool:
+            nonlocal o_pipe_end
+            if outer_in_auth and not o_saw_at:
+                if o_first_colon == -1 or _is_outer_host_done(pos_idx):
+                    return False
+                if (
+                    not o_host_dirty
+                    and o_first_colon > o_host_start
+                    and o_first_colon - o_host_start <= 63
+                    and pos_idx - o_first_colon <= 6
+                    and re.fullmatch(r"[0-9]{1,5}", s[o_first_colon + 1 : pos_idx]) is not None
+                    and re.fullmatch(r"[A-Za-z0-9-]+", s[o_host_start:o_first_colon]) is not None
+                ):
+                    return False
+            if pos_idx >= o_pipe_end:
+                pk = pos_idx
+                while pk < r_end and s[pk] == "|":
+                    pk += 1
+                o_pipe_end = pk
+            return (
+                o_pipe_end < r_end
+                and s[o_pipe_end] == ">"
+                and o_pipe_end + 1 < r_end
+                and _RE_TAG_AFTER_DELIM_SCHEME.match(s, o_pipe_end + 1, min(r_end, o_pipe_end + 14)) is None
+            )
+
+        def _advance_outer_close(limit: int) -> None:
+            nonlocal outer_close_pos, outer_in_auth, outer_closed, ob, op, oc, o_host_start, o_host_dirty, o_first_colon, o_saw_at, o_defang_ok_end
+            while outer_close_pos < limit and not outer_closed:
+                ch = s[outer_close_pos]
+                if ch in "\"'":
+                    if outer_close_pos == outer_url_end:
+                        qk = _is_tag_quoted_uri_start(s, outer_close_pos, outer_url_start, r_end)
+                        if qk > outer_close_pos:
+                            outer_close_pos = qk
+                            o_host_dirty = True
+                            continue
+                    elif _has_tag_comment_or_pipe_delim_after(s, outer_close_pos + 1, r_end, o_delim_fail, False):
+                        o_host_dirty = True
+                        outer_close_pos += 1
+                        continue
+                    outer_closed = True
+                    break
+                if outer_in_auth:
+                    if ch == "@":
+                        o_host_start = outer_close_pos + 1
+                        o_host_dirty = False
+                        o_first_colon = -1
+                        o_saw_at = True
+                    elif ch == ":":
+                        if o_first_colon == -1:
+                            o_first_colon = outer_close_pos
+                    elif ch in "/\\?":
+                        if (
+                            o_first_colon != -1
+                            and not _is_outer_host_done(outer_close_pos)
+                            and not (
+                                not o_host_dirty
+                                and o_first_colon > o_host_start
+                                and o_first_colon - o_host_start <= 63
+                                and outer_close_pos - o_first_colon <= 6
+                                and re.fullmatch(r"[0-9]{1,5}", s[o_first_colon + 1 : outer_close_pos]) is not None
+                                and re.fullmatch(r"[A-Za-z0-9-]+", s[o_host_start:o_first_colon]) is not None
+                            )
+                        ):
+                            o_saw_at = True
+                        outer_in_auth = False
+                    elif ch == "#" and ob == 0:
+                        if not _can_cont_auth_delim(outer_close_pos):
+                            if (
+                                o_first_colon != -1
+                                and not _is_outer_host_done(outer_close_pos)
+                                and not (
+                                    not o_host_dirty
+                                    and o_first_colon > o_host_start
+                                    and o_first_colon - o_host_start <= 63
+                                    and outer_close_pos - o_first_colon <= 6
+                                    and re.fullmatch(r"[0-9]{1,5}", s[o_first_colon + 1 : outer_close_pos]) is not None
+                                    and re.fullmatch(r"[A-Za-z0-9-]+", s[o_host_start:o_first_colon]) is not None
+                                )
+                            ):
+                                o_saw_at = True
+                            outer_in_auth = False
+                        else:
+                            o_host_dirty = True
+                if ch == "[":
+                    d_len = 20 if s.startswith("[DEFANGED_DELIMITER]", outer_close_pos) else (24 if s.startswith("[img:DEFANGED_DELIMITER]", outer_close_pos) else 0)
+                    if d_len > 0:
+                        tok_end = outer_close_pos + d_len
+                        if tok_end >= o_defang_ok_end:
+                            ek = _skip_tag_closer_chain_end(s, tok_end, r_end, pipe_fail_box, True)
+                            if ek > o_defang_ok_end:
+                                o_defang_ok_end = ek
+                        outer_close_pos = tok_end
+                        o_host_dirty = True
+                        continue
+                    ob += 1
+                elif ch == "]":
+                    if ob > 0:
+                        ob -= 1
+                    elif (outer_close_pos + 1 < r_end and s[outer_close_pos + 1] == "(") or not (
+                        outer_close_pos < o_defang_ok_end
+                        or _can_cont_auth_delim(outer_close_pos)
+                        or _outer_has_mis_tail(outer_close_pos)
+                        or _can_outer_orphan_closer(outer_close_pos)
+                        or _is_outer_orphan_comment(outer_close_pos)
+                    ):
+                        outer_closed = True
+                        break
+                    else:
+                        o_host_dirty = True
+                elif ch == "(":
+                    op += 1
+                elif ch == ")":
+                    if op > 0:
+                        op -= 1
+                    elif not (
+                        outer_close_pos < o_defang_ok_end
+                        or _can_cont_auth_delim(outer_close_pos)
+                        or _outer_has_mis_tail(outer_close_pos)
+                        or _can_outer_orphan_closer(outer_close_pos)
+                        or _is_outer_orphan_comment(outer_close_pos)
+                    ):
+                        outer_closed = True
+                        break
+                    else:
+                        o_host_dirty = True
+                elif ch == "{":
+                    oc += 1
+                elif ch == "}":
+                    if oc > 0:
+                        oc -= 1
+                    elif not (
+                        outer_close_pos < o_defang_ok_end
+                        or _can_cont_auth_delim(outer_close_pos)
+                        or _outer_has_mis_tail(outer_close_pos)
+                        or _can_outer_orphan_closer(outer_close_pos)
+                        or _is_outer_orphan_comment(outer_close_pos)
+                    ):
+                        outer_closed = True
+                        break
+                    else:
+                        o_host_dirty = True
+                elif ch == "|" and not ob and not op and not oc:
+                    if (
+                        outer_close_pos >= o_defang_ok_end
+                        and not _can_cont_auth_delim(outer_close_pos)
+                        and _pipe_tag_gt_path_end_cached(s, outer_close_pos, r_end, pipe_fail_box) == -1
+                        and not _is_outer_orphan_pipe_gt(outer_close_pos)
+                    ):
+                        outer_closed = True
+                        break
+                    o_host_dirty = True
+                outer_close_pos += 1
+
+        def _ensure_outer_url(target_idx: int) -> None:
+            nonlocal outer_url_end
+            if outer_url_end == -2:
+                _seek_next_url(url_search_start)
+                if next_url_start != -1 and next_url_end <= r_end:
+                    _init_outer(next_url_start, next_url_end)
+                else:
+                    outer_url_end = -1
+            while outer_url_end != -1 and outer_url_end <= target_idx:
+                _seek_next_url(outer_close_pos)
+                cap = next_url_start if (next_url_start != -1 and next_url_start < target_idx) else target_idx
+                _advance_outer_close(cap)
+                if outer_closed:
+                    _seek_next_url(outer_close_pos + 1)
+                    if next_url_start != -1 and next_url_end <= target_idx:
+                        _init_outer(next_url_start, next_url_end)
+                        continue
+                    break
+                if next_url_start != -1 and next_url_start < target_idx:
+                    if outer_in_auth and next_url_end <= target_idx:
+                        _init_outer(next_url_start, next_url_end)
+                        continue
+                    _seek_next_url(next_url_end)
+                    _advance_outer_close(target_idx)
+                    if outer_closed:
+                        continue
+                break
+
+        pos = max(r_start + 1, lead_end)
+
+        _re_tag_chain_tok = re.compile(
+            r"(?:\(/?_INST_\)|\(\(/?_SYS_\)\)|\[DEFANGED_DELIMITER\]|\[defanged-uri:[a-z0-9+.-]+\]|[\[(<]\s*(?:/\s*)?INST\s*[\])>]|<{2,}\s*(?:/\s*)?SYS\s*>{2,})",
+            re.IGNORECASE | re.ASCII,
+        )
+        _re_tag_dir_exempt = re.compile(
+            r"^(?:\d{1,5}(?:[)\]}|<>\"']|$)|\[(?:redacted(?:-url|-target)?|local-path|defanged-uri:[a-z0-9+.-]+)\](?:[)\]}|<>\"']|$))",
+            re.IGNORECASE | re.ASCII,
+        )
+        _re_tag_in_exempt = re.compile(
+            r"^\[(?:redacted(?:-url|-target)?|local-path|defanged-uri:[a-z0-9+.-]+)\](?:[)\]}|<>\"']|$)",
+            re.IGNORECASE | re.ASCII,
+        )
+
+        def _has_direct_col(p_idx: int) -> bool:
+            if p_idx >= r_end or s[p_idx] != ":" or p_idx + 1 >= r_end or s[p_idx + 1] in "/\\?#)]}|":
+                return False
+            return _re_tag_dir_exempt.match(s[p_idx + 1 : min(r_end, p_idx + 48)]) is None
+
+        oa_s = oa_e = oa_hit = oa_hnt = oa_lu = oa_all = oa_us = -1
+        oa_uncl = False
+        oa_ng = oa_nl = -2
+        oa_ng_f = oa_nl_f = -1
+
+        def _has_orphan_col_after(p_idx: int, allow_no_tail: bool = False) -> bool:
+            nonlocal oa_s, oa_e, oa_hit, oa_hnt, oa_all, oa_uncl, oa_us, oa_ng, oa_nl, oa_ng_f, oa_nl_f
+            if p_idx >= r_end or s[p_idx] not in "<>([:":
+                return False
+            if oa_s != -1 and oa_s <= p_idx < oa_e:
+                eff_h = max(oa_hit, oa_hnt) if allow_no_tail else oa_hit
+                if not oa_uncl or p_idx < oa_us:
+                    return eff_h >= p_idx
+                if oa_all < p_idx:
+                    return False
+                if eff_h >= p_idx:
+                    return True
+            k = p_idx
+            hit = -1
+            hit_no_tail = -1
+            hit_all = -1
+            ended_uncl = False
+            uncl_start = -1
+            while k < r_end:
+                ch = s[k]
+                if ch == ">":
+                    while k < r_end and s[k] == ">":
+                        k += 1
+                    continue
+                if ch == ":":
+                    if _has_direct_col(k):
+                        hit = k
+                        if k > hit_all:
+                            hit_all = k
+                        break
+                    cm = _RE_TAG_CHAIN_COLON_CONT.match(s[k + 1 : min(r_end, k + 48)])
+                    if cm is not None:
+                        k += 1 + len(cm.group(1))
+                        continue
+                    break
+                if ch in "([<":
+                    dm = _re_tag_chain_tok.match(s, k, min(r_end, k + 32))
+                    if dm is not None:
+                        k = dm.end()
+                        continue
+                if ch != "<":
+                    break
+                o = k
+                while o < r_end and s[o] == "<":
+                    o += 1
+                if o < r_end and _is_tag_inner_angle_url(s, o, r_end):
+                    if oa_ng == -2 or o < oa_ng_f or (oa_ng != -1 and o > oa_ng):
+                        oa_ng_f = o
+                        oa_ng = s.find(">", o)
+                    if oa_nl == -2 or o < oa_nl_f or (oa_nl != -1 and o > oa_nl):
+                        oa_nl_f = o
+                        oa_nl = s.find("<", o)
+                    gt = oa_ng
+                    lt = oa_nl
+                    if gt != -1 and gt < r_end and (lt == -1 or lt >= r_end or gt < lt):
+                        ge = gt
+                        while ge < r_end and s[ge] == ">":
+                            ge += 1
+                        k = ge
+                        continue
+                    if gt == -1 or gt >= r_end:
+                        break
+                d = 1
+                m = k + 1
+                seen_delim = False
+                saw_nested_close = False
+                hit_before_delim = -1
+                hit_any = -1
+                while m < r_end and d > 0:
+                    mc = s[m]
+                    if mc == "<":
+                        d += 1
+                        m += 1
+                        continue
+                    if mc == ">":
+                        if d >= 2:
+                            saw_nested_close = True
+                        d -= 1
+                        m += 1
+                        continue
+                    if mc == ":":
+                        if (
+                            m + 1 < r_end
+                            and s[m + 1] not in "/\\?#)]}|>"
+                            and (
+                                s[m + 1] == "<"
+                                or _re_tag_in_exempt.match(s[m + 1 : min(r_end, m + 48)]) is None
+                            )
+                        ):
+                            hit_any = m
+                            if not seen_delim or d >= 2 or saw_nested_close:
+                                hit_before_delim = m
+                    elif d == 1 and mc in "/\\?#)]}|":
+                        seen_delim = True
+                    m += 1
+                if hit_any > hit_all:
+                    hit_all = hit_any
+                if d == 0:
+                    if hit_any > hit:
+                        hit = hit_any
+                    k = m
+                    continue
+                if hit_before_delim > hit:
+                    hit = hit_before_delim
+                ended_uncl = True
+                uncl_start = k
+                k = m
+                break
+            if not ended_uncl and k < r_end:
+                tail_auth_col = False
+                tail_auth_col_no_tail = False
+                if (
+                    k > p_idx
+                    and not _is_tag_inner_angle_url(s, k, r_end)
+                    and _RE_TAG_AFTER_DELIM_SCHEME.match(s, k, min(r_end, k + 13)) is None
+                ):
+                    t_i = k
+                    has_c = False
+                    while (
+                        t_i < r_end
+                        and s[t_i] not in "/\\?#)]}|<>@\"'"
+                        and not (
+                            s[t_i] == "["
+                            and (s.startswith("[DEFANGED_DELIMITER]", t_i) or s.startswith("[img:DEFANGED_DELIMITER]", t_i))
+                        )
+                    ):
+                        if s[t_i] == ":":
+                            has_c = True
+                        t_i += 1
+                    if has_c:
+                        has_path_tail = t_i < r_end and (
+                            s[t_i] in "/\\"
+                            or (s[t_i] in "?#" and t_i + 1 < r_end)
+                            or (s[t_i] == "|" and _pipe_tag_gt_path_end_cached(s, t_i, r_end, pipe_fail_box) != -1)
+                            or (s[t_i] in "><[" and _skip_tag_closer_chain_end(s, t_i, r_end, pipe_fail_box, True) != -1)
+                        )
+                        se = t_i
+                        for c_i in range(t_i - 1, k - 1, -1):
+                            if s[c_i] == ":":
+                                sg = s[c_i + 1 : se]
+                                if (
+                                    sg
+                                    and not (1 <= len(sg) <= 5 and sg.isascii() and sg.isdigit())
+                                    and _re_tag_in_exempt.match(s[c_i + 1 : min(r_end, c_i + 48)]) is None
+                                ):
+                                    if has_path_tail:
+                                        tail_auth_col = True
+                                    else:
+                                        tail_auth_col_no_tail = True
+                                    break
+                                se = c_i
+                if tail_auth_col_no_tail:
+                    hit_no_tail = k
+                if _has_direct_col(k) or tail_auth_col or (
+                    k > p_idx
+                    and (
+                        s[k] in "/\\"
+                        or (s[k] in "?#" and k + 1 < r_end)
+                        or (s[k] == "|" and _pipe_tag_gt_path_end_cached(s, k, r_end, pipe_fail_box) != -1)
+                    )
+                ):
+                    hit = k
+                    if k > hit_all:
+                        hit_all = k
+            if k > oa_e or oa_s == -1 or (oa_uncl and (not ended_uncl or uncl_start > oa_us)):
+                oa_s, oa_e, oa_hit, oa_hnt, oa_all, oa_uncl, oa_us = p_idx, k, hit, hit_no_tail, hit_all, ended_uncl, uncl_start
+            eff_hit = max(hit, hit_no_tail) if allow_no_tail else hit
+            return eff_hit >= p_idx
+
+        run_close_map: dict[int, int] | None = None
+        run_gt_end_map: dict[int, int] | None = None
+
+        def _get_run_close_gt(lt_pos: int) -> int:
+            nonlocal run_close_map, run_gt_end_map
+            if run_close_map is None:
+                cm: dict[int, int] = {}
+                gm: dict[int, int] = {}
+                stk: list[int] = []
+                p_i = r_start
+                while p_i < r_end:
+                    pc = s[p_i]
+                    if pc == "<":
+                        stk.append(p_i)
+                        p_i += 1
+                    elif pc == ">":
+                        ge = p_i
+                        while ge < r_end and s[ge] == ">":
+                            ge += 1
+                        q = p_i
+                        while q < ge and stk:
+                            cm[stk.pop()] = q
+                            gm[q] = ge
+                            q += 1
+                        p_i = ge
+                    else:
+                        p_i += 1
+                run_close_map = cm
+                run_gt_end_map = gm
+            return run_close_map.get(lt_pos, -1)
+
+        def _has_split_path_after(p_idx: int) -> bool:
+            return p_idx < r_end and (
+                s[p_idx] in "/\\"
+                or (s[p_idx] in "?#" and p_idx + 1 < r_end)
+                or (s[p_idx] == "|" and _pipe_tag_gt_path_end_cached(s, p_idx, r_end, pipe_fail_box) != -1)
+            )
+
+        oc_s = oc_e = oc_last_bad = -1
+
+        def _has_orphan_col_in_auth(from_p: int) -> bool:
+            nonlocal oc_s, oc_e, oc_last_bad
+            if from_p >= r_end:
+                return False
+            if oc_s != -1 and oc_s <= from_p < oc_e:
+                return oc_last_bad >= from_p
+            k = from_p
+            while k < r_end and s[k] not in "/\\?#)]}|<>@\"'":
+                k += 1
+            seg_end = k
+            last_bad = -1
+            for c in range(k - 1, from_p - 1, -1):
+                if s[c] == ":":
+                    seg = s[c + 1 : seg_end]
+                    is_ph = _re_tag_in_exempt.match(s[c + 1 : min(r_end, c + 48)]) is not None
+                    is_port = len(seg) <= 5 and seg.isascii() and seg.isdigit() and not (seg_end == k and k < r_end and s[k] in "/\\?#")
+                    if seg and not is_ph and not is_port:
+                        last_bad = c
+                        break
+                    seg_end = c
+            oc_s, oc_e, oc_last_bad = from_p, k, last_bad
+            return last_bad >= from_p
+
+        next_lt = s.find("<", pos, r_end)
+        next_gt = s.find(">", pos, r_end)
+        while next_lt != -1 or next_gt != -1:
+            if next_gt != -1 and (next_lt == -1 or next_gt < next_lt):
+                gt = next_gt
+                g_end = gt
+                while g_end < r_end and s[g_end] == ">":
+                    g_end += 1
+                _ensure_outer_url(gt)
+                has_outer_url = outer_url_end != -1 and outer_url_end <= gt and not outer_closed
+                neutralized_gt = False
+                if has_outer_url:
+                    is_pipe_gt = gt > r_start and s[gt - 1] == "|"
+                    raw_p_tail_gt = _pipe_tag_gt_closer_tail_end(s, g_end, r_end, pipe_fail_box) if (g_end < r_end and (is_pipe_gt or not outer_has_lead_lt or ob or op or oc)) else -1
+                    p_tail_gt = raw_p_tail_gt if (raw_p_tail_gt != -1 and (raw_p_tail_gt > g_end or is_pipe_gt)) else -1
+                    if p_tail_gt != -1:
+                        p_start = gt
+                        if is_pipe_gt:
+                            p_floor = max(cur, outer_url_end)
+                            while p_start > p_floor and s[p_start - 1] == "|":
+                                p_start -= 1
+                            if o_upc >= p_floor and o_upc_end == p_start:
+                                p_start = o_upc
+                        out.append(s[cur:p_start])
+                        out.append("~" * (p_tail_gt - p_start))
+                        cur = p_tail_gt
+                        outer_close_pos = p_tail_gt
+                        outer_in_auth = False
+                        g_end = p_tail_gt
+                        neutralized_gt = True
+                    elif outer_in_auth:
+                        if not _is_tag_inner_angle_url(s, g_end, r_end) or _has_orphan_col_after(g_end):
+                            orphan_after_gt = _has_orphan_col_after(g_end) or _has_split_path_after(g_end)
+                            no_cont_gt = g_end == r_end or (
+                                not _continues_tag_cred_authority(s, g_end, r_end, cred_memo) and not orphan_after_gt
+                            )
+                            already_def_exempt = (
+                                no_cont_gt
+                                and _RE_TAG_ALREADY_DEF_PREFIX.search(s[max(r_start, outer_url_end - 16) : outer_url_end]) is not None
+                                and (
+                                    s[outer_url_end:gt] == "[redacted]"
+                                    or (
+                                        gt > outer_url_end
+                                        and "@" not in s[outer_url_end:gt]
+                                        and _RE_TAG_DEF_HOST_DELIM.match(s[outer_url_end:gt]) is not None
+                                    )
+                                )
+                            )
+                            if not already_def_exempt:
+                                if run_last_at == -2:
+                                    run_last_at = s.rfind("@", r_start, r_end)
+                                tail_len = gt - outer_url_end
+                                tail_str = s[outer_url_end:gt] if 0 < tail_len <= 260 else ""
+                                is_plain_before = bool(tail_str) and (
+                                    (_RE_TAG_PLAIN_HOST.match(tail_str) is not None)
+                                    or (_RE_TAG_PLACEHOLDER_HOST.match(tail_str) is not None)
+                                )
+                                is_comment_close_gt = _is_tag_comment_close_gt(s, gt, outer_url_end)
+                                orphan_gt = (
+                                    ((not outer_has_lead_lt) or is_comment_close_gt or is_pipe_gt)
+                                    and g_end < r_end
+                                    and (orphan_after_gt or ((not is_plain_before) and (o_saw_at or o_first_colon != -1 or ":" in tail_str or _has_orphan_col_in_auth(g_end))))
+                                )
+                                if orphan_gt or (run_last_at > gt and not (is_plain_before and no_cont_gt)):
+                                    p_start = gt
+                                    if is_pipe_gt:
+                                        p_floor = max(cur, outer_url_end)
+                                        while p_start > p_floor and s[p_start - 1] == "|":
+                                            p_start -= 1
+                                        if o_upc >= p_floor and o_upc_end == p_start:
+                                            p_start = o_upc
+                                    out.append(s[cur:p_start])
+                                    out.append("~" * (g_end - p_start))
+                                    cur = g_end
+                                    outer_close_pos = g_end
+                                    neutralized_gt = True
+                    elif ((not outer_has_lead_lt) or _is_tag_comment_close_gt(s, gt, outer_url_end) or is_pipe_gt) and g_end < r_end:
+                        p_start = gt
+                        if is_pipe_gt:
+                            p_floor = max(cur, outer_url_end)
+                            while p_start > p_floor and s[p_start - 1] == "|":
+                                p_start -= 1
+                            if o_upc >= p_floor and o_upc_end == p_start:
+                                p_start = o_upc
+                        out.append(s[cur:p_start])
+                        out.append("~" * (g_end - p_start))
+                        cur = g_end
+                        outer_close_pos = g_end
+                        neutralized_gt = True
+                if not neutralized_gt and outer_url_end != -1 and outer_url_end <= g_end:
+                    url_search_start = g_end
+                    outer_url_end = -2
+                pos = g_end
+                if next_lt != -1 and next_lt < pos:
+                    next_lt = s.find("<", pos, r_end)
+                if next_gt != -1 and next_gt < pos:
+                    next_gt = s.find(">", pos, r_end)
+                continue
+            j = next_lt
+            open_end = j
+            while open_end < r_end and s[open_end] == "<":
+                open_end += 1
+            _ensure_outer_url(j)
+            has_outer_url = outer_url_end != -1 and outer_url_end <= j and not outer_closed
+            in_outer_path = has_outer_url and not outer_in_auth
+            next_lt = s.find("<", open_end, r_end)
+            if next_gt != -1 and next_gt < open_end:
+                next_gt = s.find(">", open_end, r_end)
+            nested_closed_gt = -1
+            if next_gt != -1 and (open_end > j + 1 or (next_lt != -1 and next_lt < next_gt)):
+                nested_closed_gt = _get_run_close_gt(j)
+            if nested_closed_gt == -1 and (next_gt == -1 or (next_lt != -1 and next_lt < next_gt)):
+                neutralized_lt = False
+                if has_outer_url and open_end < r_end and (in_outer_path or not _is_tag_inner_angle_url(s, open_end, r_end)):
+                    if run_last_at == -2:
+                        run_last_at = s.rfind("@", r_start, r_end)
+                    if run_last_path_cue == -2:
+                        run_last_path_cue = -1
+                        for k_p in range(r_end - 1, r_start - 1, -1):
+                            cp_c = s[k_p]
+                            if cp_c in "/\\" or (cp_c in "?#" and k_p + 1 < r_end):
+                                run_last_path_cue = k_p
+                                break
+                    tail_len = j - outer_url_end
+                    tail_str = s[outer_url_end:j] if 0 < tail_len <= 260 else ""
+                    is_plain_before = bool(tail_str) and (
+                        (_RE_TAG_PLAIN_HOST.match(tail_str) is not None)
+                        or (_RE_TAG_PLACEHOLDER_HOST.match(tail_str) is not None)
+                        or (
+                            tail_str == "[redacted]"
+                            and _RE_TAG_ALREADY_DEF_PREFIX.search(s[max(r_start, outer_url_end - 16) : outer_url_end]) is not None
+                        )
+                    )
+                    if (
+                        in_outer_path
+                        or run_last_at >= open_end
+                        or run_last_path_cue >= open_end
+                        or _has_orphan_col_after(j)
+                        or (not is_plain_before and (next_gt != -1 or o_first_colon != -1 or ":" in tail_str or _has_orphan_col_in_auth(open_end)))
+                    ):
+                        if next_lt != -1:
+                            if outer_in_auth:
+                                for k_u in range(j, next_lt):
+                                    cu = s[k_u]
+                                    if cu in "/\\?" or (cu == "#" and run_last_at <= k_u):
+                                        outer_in_auth = False
+                                        break
+                            rep_u = "".join("~" if c in "<>/\\?#()[]{}|\"'" else c for c in s[j:next_lt])
+                            out.append(s[cur:j])
+                            out.append(rep_u)
+                            cur = next_lt
+                            outer_close_pos = next_lt
+                            pos = next_lt
+                            neutralized_lt = True
+                        else:
+                            q_lim = r_end
+                            while q_lim > open_end and s[q_lim - 1] in "'\" )]}|" and s[q_lim - 1] != " ":
+                                q_lim -= 1
+                            need_san = False
+                            ub = up = uc = 0
+                            for k_q in range(open_end, q_lim):
+                                c_q = s[k_q]
+                                if c_q in "\"'|":
+                                    need_san = True
+                                    break
+                                if c_q == "[":
+                                    ub += 1
+                                elif c_q == "]":
+                                    if ub > 0:
+                                        ub -= 1
+                                    else:
+                                        need_san = True
+                                        break
+                                elif c_q == "(":
+                                    up += 1
+                                elif c_q == ")":
+                                    if up > 0:
+                                        up -= 1
+                                    else:
+                                        need_san = True
+                                        break
+                                elif c_q == "{":
+                                    uc += 1
+                                elif c_q == "}":
+                                    if uc > 0:
+                                        uc -= 1
+                                    else:
+                                        need_san = True
+                                        break
+                            if need_san:
+                                rep_parts = ["~" * (open_end - j)]
+                                ub = up = uc = 0
+                                for k_q in range(open_end, q_lim):
+                                    c_q = s[k_q]
+                                    if c_q in "<>\"'|":
+                                        rep_parts.append("~")
+                                    elif c_q == "[":
+                                        ub += 1
+                                        rep_parts.append(c_q)
+                                    elif c_q == "]":
+                                        if ub > 0:
+                                            ub -= 1
+                                            rep_parts.append(c_q)
+                                        else:
+                                            rep_parts.append("~")
+                                    elif c_q == "(":
+                                        up += 1
+                                        rep_parts.append(c_q)
+                                    elif c_q == ")":
+                                        if up > 0:
+                                            up -= 1
+                                            rep_parts.append(c_q)
+                                        else:
+                                            rep_parts.append("~")
+                                    elif c_q == "{":
+                                        uc += 1
+                                        rep_parts.append(c_q)
+                                    elif c_q == "}":
+                                        if uc > 0:
+                                            uc -= 1
+                                            rep_parts.append(c_q)
+                                        else:
+                                            rep_parts.append("~")
+                                    else:
+                                        rep_parts.append(c_q)
+                                out.append(s[cur:j])
+                                out.append("".join(rep_parts))
+                                cur = q_lim
+                                outer_close_pos = q_lim
+                                pos = q_lim
+                            else:
+                                out.append(s[cur:j])
+                                out.append("~" * (open_end - j))
+                                cur = open_end
+                                outer_close_pos = open_end
+                                pos = open_end
+                            neutralized_lt = True
+                if not neutralized_lt:
+                    if outer_url_end != -1 and outer_url_end <= open_end:
+                        url_search_start = open_end
+                        outer_url_end = -2
+                    pos = open_end
+                continue
+            close_gt = nested_closed_gt if nested_closed_gt != -1 else next_gt
+            if nested_closed_gt != -1:
+                assert run_gt_end_map is not None
+                g_end = run_gt_end_map[close_gt]
+            else:
+                g_end = close_gt
+                while g_end < r_end and s[g_end] == ">":
+                    g_end += 1
+            is_inner_url = _is_tag_inner_angle_url(s, open_end, close_gt)
+            if has_outer_url:
+                has_inner_at = False
+                if close_gt > open_end:
+                    if run_last_at == -2:
+                        run_last_at = s.rfind("@", r_start, r_end)
+                    if run_last_at >= open_end:
+                        if run_next_at != -1 and run_next_at < open_end:
+                            run_next_at = s.find("@", open_end, r_end)
+                        has_inner_at = run_next_at != -1 and run_next_at < close_gt
+                tail_len = j - outer_url_end
+                tail_str = s[outer_url_end:j] if 0 < tail_len <= 260 else ""
+                is_plain_before = bool(tail_str) and (
+                    (_RE_TAG_PLAIN_HOST.match(tail_str) is not None)
+                    or (_RE_TAG_PLACEHOLDER_HOST.match(tail_str) is not None)
+                    or (
+                        tail_str == "[redacted]"
+                        and _RE_TAG_ALREADY_DEF_PREFIX.search(s[max(r_start, outer_url_end - 16) : outer_url_end]) is not None
+                    )
+                )
+                has_pipe_gt_path = False
+                pipe_gt_tail = -1
+                if not is_inner_url and g_end < r_end:
+                    raw_pgt = _pipe_tag_gt_closer_tail_end(s, g_end, r_end, pipe_fail_box)
+                    is_tag_pipe_gt = close_gt > open_end and s[close_gt - 1] == "|"
+                    if raw_pgt != -1 and (raw_pgt > g_end or is_tag_pipe_gt):
+                        pipe_gt_tail = raw_pgt
+                    if is_tag_pipe_gt:
+                        if run_last_path_cue == -2:
+                            run_last_path_cue = -1
+                            for k_pc in range(r_end - 1, r_start - 1, -1):
+                                c_pc = s[k_pc]
+                                if c_pc in "/\\" or (c_pc in "?#" and k_pc + 1 < r_end):
+                                    run_last_path_cue = k_pc
+                                    break
+                        has_pipe_gt_path = pipe_gt_tail != -1 or run_last_path_cue >= open_end
+                    else:
+                        has_pipe_gt_path = pipe_gt_tail != -1
+                has_inner_orphan_col = False
+                if not is_inner_url and not in_outer_path and close_gt > open_end:
+                    if run_next_orphan_col != -1 and run_next_orphan_col < open_end:
+                        ic = s.find(":", open_end, r_end)
+                        run_next_orphan_col = -1
+                        while ic != -1:
+                            if (
+                                ic + 1 < r_end
+                                and s[ic + 1] not in "/\\?#)]}|>"
+                                and _re_tag_in_exempt.match(s[ic + 1 : min(r_end, ic + 48)]) is None
+                            ):
+                                run_next_orphan_col = ic
+                                break
+                            ic = s.find(":", ic + 1, r_end)
+                    has_inner_orphan_col = run_next_orphan_col != -1 and run_next_orphan_col + 1 < close_gt
+                is_safe_html = nested_closed_gt == -1 and (_RE_TAG_SAFE_HTML_AT.match(s[j : min(g_end, j + 16)]) is not None)
+                no_cont = g_end == r_end or (
+                    not _continues_tag_cred_authority(s, g_end, r_end, cred_memo)
+                    and (
+                        in_outer_path
+                        or (
+                            (not _has_split_path_after(g_end))
+                            and (not _has_orphan_col_after(g_end, not is_safe_html))
+                            and (is_safe_html or not _has_orphan_col_in_auth(g_end))
+                        )
+                    )
+                )
+                inner_url_stand_alone = is_inner_url and (not in_outer_path) and (is_plain_before or not has_inner_at) and no_cont
+                has_cred_col = (not in_outer_path) and (not is_plain_before) and (o_first_colon != -1 or ":" in tail_str)
+                if (
+                    not inner_url_stand_alone
+                    and (in_outer_path or g_end < r_end or has_inner_at or has_cred_col or has_inner_orphan_col or has_pipe_gt_path)
+                    and not (not in_outer_path and is_plain_before and not has_inner_at and not has_inner_orphan_col and not has_pipe_gt_path and no_cont)
+                ):
+                    eff_g_end = pipe_gt_tail if pipe_gt_tail != -1 else g_end
+                    inner_at = s.rfind("@", open_end, close_gt) if has_inner_at else -1
+                    if has_inner_at:
+                        if outer_in_auth:
+                            for k_a in range(inner_at + 1, close_gt):
+                                ca = s[k_a]
+                                if ca in "/\\?" or (ca == "#" and run_last_at <= k_a):
+                                    outer_in_auth = False
+                                    break
+                        rep = (
+                            "".join("~" if c in "<>/\\?#()[]{}|:\"\'" else c for c in s[j:inner_at])
+                            + "".join("~" if c in "<>()[]{}|\"\'" else c for c in s[inner_at:close_gt])
+                            + ("~" * (eff_g_end - close_gt))
+                        )
+                    else:
+                        if outer_in_auth:
+                            for k_a in range(open_end, close_gt):
+                                ca = s[k_a]
+                                if ca in "\\?" or (ca == "/" and k_a + 1 < close_gt) or (ca == "#" and run_last_at <= k_a):
+                                    outer_in_auth = False
+                                    break
+                        rep = "".join("~" if c in "<>/\\?#()[]{}|:\"\'" else c for c in s[j:eff_g_end])
+                    if pipe_gt_tail != -1:
+                        outer_in_auth = False
+                    out.append(s[cur:j])
+                    out.append(rep)
+                    cur = eff_g_end
+                    outer_close_pos = eff_g_end
+                    pos = eff_g_end
+                else:
+                    adv = open_end if (inner_url_stand_alone or nested_closed_gt != -1) else g_end
+                    url_search_start = adv
+                    outer_url_end = -2
+                    pos = adv
+            else:
+                pos = open_end if (is_inner_url or nested_closed_gt != -1) else g_end
+            if next_lt != -1 and next_lt < pos:
+                next_lt = s.find("<", pos, r_end)
+            if next_gt != -1 and next_gt < pos:
+                next_gt = s.find(">", pos, r_end)
+    if cur:
+        out.append(s[cur:])
+        return "".join(out)
+    return s
+
+
+def _split_balanced_tag_url_end(
+    s: str,
+    start: int,
+    stop: int,
+    run_last_at: int = -1,
+    auth_at_memo: list[int] | None = None,
+) -> int:
+    b = 0
+    p = 0
+    c = 0
+    in_auth = True
+    auth_at_checked = False
+    auth_at_pos = -1
+    host_start = start
+    host_dirty = False
+    first_colon_in_auth = -1
+    saw_at = False
+    closer_ok_end = -1
+    defang_ok_end = -1
+    tilde_fail = -1
+    empty_auth_end = -2
+    nc_pos = -1
+    pm_pos = -1
+    pm_ok = False
+    pipe_fail_box: dict[str, Any] = {"f": -1, "base": start}
+
+    def _get_empty_auth_end() -> int:
+        nonlocal empty_auth_end
+        if empty_auth_end == -2:
+            if start > 0 and s[start - 1] in "/\\":
+                ek = _skip_tag_closer_chain_end(s, start, stop, pipe_fail_box, True)
+                empty_auth_end = ek if ek > start else -1
+            else:
+                empty_auth_end = -1
+        return empty_auth_end
+
+    def _is_host_done(idx: int) -> bool:
+        if host_dirty or not (0 < idx - host_start <= 260):
+            return False
+        pre = s[host_start:idx]
+        if host_start == start and pre == "[redacted]" and _RE_TAG_ALREADY_DEF_PREFIX.search(s[max(0, start - 16) : start]) is not None:
+            return True
+        return _RE_TAG_PLAIN_HOST.match(pre) is not None
+
+    def _find_auth_at(from_idx: int) -> int:
+        if _RE_TAG_AFTER_DELIM_SCHEME.match(s, from_idx, min(stop, from_idx + 12)) is not None:
+            return -1
+        if auth_at_memo is not None and auth_at_memo[0] != -1 and auth_at_memo[0] <= from_idx < auth_at_memo[1] <= stop:
+            return auth_at_memo[2] if auth_at_memo[2] >= from_idx else -1
+        last = -1
+        last_colon = -1
+        last_colon_before_at = -1
+        last_non_email_at = -1
+        b_depth = 0
+        k = from_idx
+        while k < stop:
+            ck = s[k]
+            if ck in "/\\?":
+                break
+            if ck == "#":
+                if b_depth == 0 and last >= from_idx:
+                    break
+                k += 1
+                continue
+            if ck == "]" and k + 1 < stop and s[k + 1] == "(":
+                break
+            if last >= from_idx and ck in ",;()[]{}|" and (_RE_TAG_AFTER_DELIM_SCHEME.match(s, k + 1, min(stop, k + 13)) is not None or _RE_TAG_INNER_SCHEME.match(s, k + 1, min(stop, k + 70)) is not None):
+                break
+            if ck == "[":
+                b_depth += 1
+            elif ck == "]":
+                if b_depth > 0:
+                    b_depth -= 1
+            elif ck == ":":
+                last_colon = k
+            elif ck == "@" and _is_tag_at_host_start(s, k + 1, stop):
+                last = k
+                last_colon_before_at = last_colon
+                if _is_tag_non_email_at_host(s, k, stop):
+                    last_non_email_at = k
+            k += 1
+        if auth_at_memo is not None:
+            auth_at_memo[0] = from_idx
+            auth_at_memo[1] = k
+            auth_at_memo[2] = last
+            auth_at_memo[3] = last_colon_before_at
+            auth_at_memo[4] = 1 if (k < stop and (s[k] in "/\\" or (s[k] in "?#" and k + 1 < stop))) else 0
+            auth_at_memo[5] = last_non_email_at
+        return last
+
+    def _can_continue_delim(idx: int) -> bool:
+        nonlocal auth_at_checked, auth_at_pos
+        if not in_auth or run_last_at <= idx:
+            return False
+        if not _is_host_done(idx):
+            if not auth_at_checked:
+                auth_at_checked = True
+                auth_at_pos = _find_auth_at(idx + 1)
+            return idx < auth_at_pos
+        return _continues_tag_cred_authority(s, idx + 1, stop, auth_at_memo)
+
+    def _can_orphan_closer_tail(idx: int) -> bool:
+        nonlocal closer_ok_end
+        if idx < closer_ok_end:
+            return True
+        if not in_auth or first_colon_in_auth == -1 or _is_host_done(idx):
+            return False
+        if (
+            not host_dirty
+            and first_colon_in_auth > host_start
+            and first_colon_in_auth - host_start <= 63
+            and idx - first_colon_in_auth <= 6
+            and re.fullmatch(r"[0-9]{1,5}", s[first_colon_in_auth + 1 : idx]) is not None
+            and re.fullmatch(r"[A-Za-z0-9-]+", s[host_start:first_colon_in_auth]) is not None
+        ):
+            return False
+        ek = _skip_tag_closer_chain_end(s, idx, stop, pipe_fail_box, True, True)
+        if ek != -1:
+            closer_ok_end = ek
+            return True
+        return False
+
+    def _has_mis_tail(idx: int) -> bool:
+        nonlocal nc_pos, pm_pos, pm_ok, tilde_fail
+        if not (b or p or c) or idx + 1 >= stop:
+            return False
+        if nc_pos <= idx:
+            nc_pos = idx + 1
+            while nc_pos < stop and s[nc_pos] in ")]}":
+                nc_pos += 1
+        if nc_pos >= stop:
+            return False
+        nc = s[nc_pos]
+        if nc == "?":
+            return nc_pos + 1 < stop and s[nc_pos + 1] not in "\"'"
+        if nc in ",;.!":
+            if pm_pos != nc_pos:
+                pm_pos = nc_pos
+                pk = nc_pos
+                while pk < stop and s[pk] in ",;.!":
+                    pk += 1
+                ok = pk < stop and (
+                    s[pk] in "/\\"
+                    or (s[pk] in "?#" and pk + 1 < stop and s[pk + 1] not in "\"'")
+                    or (s[pk] == "|" and _pipe_tag_gt_path_end_cached(s, pk, stop, pipe_fail_box) != -1)
+                    or (
+                        (
+                            s[pk] in "<>"
+                            or (
+                                s[pk] == "["
+                                and (
+                                    s.startswith("[DEFANGED_DELIMITER]", pk)
+                                    or s.startswith("[img:DEFANGED_DELIMITER]", pk)
+                                )
+                            )
+                        )
+                        and _skip_tag_closer_chain_end(s, pk, stop, pipe_fail_box, True) != -1
+                    )
+                )
+                if not ok and pk < stop and s[pk] == "~" and pk >= tilde_fail:
+                    tk = pk
+                    while tk < stop and s[tk] not in "\"'/\\?#":
+                        tk += 1
+                    if tk > pk and s[tk - 1] == "~" and tk < stop and (
+                        s[tk] in "/\\" or (s[tk] in "?#" and tk + 1 < stop and s[tk + 1] not in "\"'")
+                    ):
+                        ok = True
+                    elif tk > tilde_fail:
+                        tilde_fail = tk
+                pm_ok = ok
+            return pm_ok
+        return _RE_TAG_AFTER_DELIM_SCHEME.match(s, nc_pos, min(stop, nc_pos + 13)) is None
+
+    delim_fail = [-1, -1, -1, -1]
+
+    def _is_orphan_comment_close(idx: int) -> bool:
+        if not saw_at:
+            if not in_auth or first_colon_in_auth == -1 or _is_host_done(idx):
+                return False
+            if (
+                not host_dirty
+                and first_colon_in_auth > host_start
+                and first_colon_in_auth - host_start <= 63
+                and idx - first_colon_in_auth <= 6
+                and re.fullmatch(r"[0-9]{1,5}", s[first_colon_in_auth + 1 : idx]) is not None
+                and re.fullmatch(r"[A-Za-z0-9-]+", s[host_start:first_colon_in_auth]) is not None
+            ):
+                return False
+        return _has_tag_comment_or_pipe_delim_after(s, idx + 1, stop, delim_fail, True)
+
+    def _cont_path_at(idx: int) -> bool:
+        return (
+            not in_auth
+            and run_last_at > idx
+            and idx + 1 < stop
+            and s[idx + 1] == "@"
+            and _find_auth_at(idx + 1) > idx
+            and auth_at_memo is not None
+            and auth_at_memo[4] == 1
+        )
+
+    i = start
+    while i < stop:
+        ch = s[i]
+        if in_auth:
+            if ch == "@":
+                host_start = i + 1
+                host_dirty = False
+                first_colon_in_auth = -1
+                saw_at = True
+            elif ch == ":":
+                if first_colon_in_auth == -1:
+                    first_colon_in_auth = i
+            elif ch in "/\\?":
+                if (
+                    first_colon_in_auth != -1
+                    and not _is_host_done(i)
+                    and not (
+                        not host_dirty
+                        and first_colon_in_auth > host_start
+                        and first_colon_in_auth - host_start <= 63
+                        and i - first_colon_in_auth <= 6
+                        and re.fullmatch(r"[0-9]{1,5}", s[first_colon_in_auth + 1 : i]) is not None
+                        and re.fullmatch(r"[A-Za-z0-9-]+", s[host_start:first_colon_in_auth]) is not None
+                    )
+                ):
+                    saw_at = True
+                in_auth = False
+            elif ch == "#" and b == 0:
+                if not _can_continue_delim(i):
+                    if (
+                        first_colon_in_auth != -1
+                        and not _is_host_done(i)
+                        and not (
+                            not host_dirty
+                            and first_colon_in_auth > host_start
+                            and first_colon_in_auth - host_start <= 63
+                            and i - first_colon_in_auth <= 6
+                            and re.fullmatch(r"[0-9]{1,5}", s[first_colon_in_auth + 1 : i]) is not None
+                            and re.fullmatch(r"[A-Za-z0-9-]+", s[host_start:first_colon_in_auth]) is not None
+                        )
+                    ):
+                        saw_at = True
+                    in_auth = False
+                else:
+                    host_dirty = True
+        if ch == "[":
+            d_len = 20 if s.startswith("[DEFANGED_DELIMITER]", i) else (24 if s.startswith("[img:DEFANGED_DELIMITER]", i) else 0)
+            if d_len > 0:
+                tok_end = i + d_len
+                if tok_end >= defang_ok_end:
+                    pt = _skip_tag_closer_chain_end(s, tok_end, stop, pipe_fail_box, True)
+                    if pt > defang_ok_end:
+                        defang_ok_end = pt
+            b += 1
+        elif ch == "]":
+            if b > 0:
+                b -= 1
+            elif not (i + 1 < stop and s[i + 1] == "(") and (
+                _can_continue_delim(i)
+                or (in_auth and i < _get_empty_auth_end())
+                or i < defang_ok_end
+                or _has_mis_tail(i)
+                or _can_orphan_closer_tail(i)
+                or _is_orphan_comment_close(i)
+                or _cont_path_at(i)
+            ):
+                host_dirty = True
+                i += 1
+                continue
+            else:
+                return i
+        elif ch == "(":
+            p += 1
+        elif ch == ")":
+            if p > 0:
+                p -= 1
+            elif (
+                _can_continue_delim(i)
+                or (in_auth and i < _get_empty_auth_end())
+                or i < defang_ok_end
+                or _has_mis_tail(i)
+                or _can_orphan_closer_tail(i)
+                or _is_orphan_comment_close(i)
+                or _cont_path_at(i)
+            ):
+                host_dirty = True
+                i += 1
+                continue
+            else:
+                return i
+        elif ch == "{":
+            c += 1
+        elif ch == "}":
+            if c > 0:
+                c -= 1
+            elif (
+                _can_continue_delim(i)
+                or (in_auth and i < _get_empty_auth_end())
+                or i < defang_ok_end
+                or _has_mis_tail(i)
+                or _can_orphan_closer_tail(i)
+                or _is_orphan_comment_close(i)
+                or _cont_path_at(i)
+            ):
+                host_dirty = True
+                i += 1
+                continue
+            else:
+                return i
+        elif ch == "|" and not b and not p and not c:
+            if _can_continue_delim(i) or (in_auth and i < _get_empty_auth_end()) or i < defang_ok_end or _cont_path_at(i):
+                host_dirty = True
+                i += 1
+                continue
+            if (
+                saw_at
+                or (
+                    in_auth
+                    and first_colon_in_auth != -1
+                    and not _is_host_done(i)
+                    and not (
+                        not host_dirty
+                        and first_colon_in_auth > host_start
+                        and first_colon_in_auth - host_start <= 63
+                        and i - first_colon_in_auth <= 6
+                        and re.fullmatch(r"[0-9]{1,5}", s[first_colon_in_auth + 1 : i]) is not None
+                        and re.fullmatch(r"[A-Za-z0-9-]+", s[host_start:first_colon_in_auth]) is not None
+                    )
+                )
+            ) and _has_tag_comment_or_pipe_delim_after(s, i, stop, delim_fail, False):
+                host_dirty = True
+                i += 1
+                continue
+            p_gt_end = _pipe_tag_gt_path_end_cached(s, i, stop, pipe_fail_box)
+            if p_gt_end != -1:
+                i = p_gt_end
+                host_dirty = True
+                continue
+            return i
+        i += 1
+    return stop
+
+
+def _replace_tag_balanced(s: str, pat: re.Pattern[str], fn: Any, need_at: bool = False) -> str:
+    out: list[str] = []
+    cur = 0
+    pos = 0
+    n = len(s)
+    run_end = -1
+    run_last_at = -1
+    auth_at_memo = [-1, -1, -1, -1, 0, -1]
+    while pos <= n:
+        m = pat.search(s, pos)
+        if m is None:
+            break
+        after_idx = m.end()
+        if after_idx >= run_end:
+            sm = _RE_TAG_STOP_SCAN.search(s, after_idx)
+            run_end = sm.start() if sm is not None else n
+            run_last_at = s.rfind("@", after_idx, run_end) if (need_at and run_end > after_idx) else -1
+            auth_at_memo[0] = -1
+        res = fn(s, m, after_idx, run_end, run_last_at, auth_at_memo)
+        if res is not None:
+            rep, end = res
+            out.append(s[cur : m.start()])
+            out.append(rep)
+            cur = pos = end
+        else:
+            pos = after_idx
+    if cur:
+        out.append(s[cur:])
+        return "".join(out)
+    return s
 
 
 def defang_summary_tag_payload(raw: Any, max_len: int = 200) -> str:
     s = re.sub(r"\s+", " ", strip_invisible_for_display(raw)).strip()
     if not s:
         return ""
+    for _ in range(3):
+        prev = s
+        s = _defang_summary_tag_payload_once(s)
+        if s == prev:
+            break
+    if len(s) <= max_len:
+        return s
+    sliced = s[:max_len]
+    if s[max_len] != " ":
+        last_sp = sliced.rfind(" ")
+        if last_sp > 0:
+            tail_tok = sliced[last_sp + 1 :]
+            if (
+                "://" in tail_tok
+                or ("[" in tail_tok and "]" not in tail_tok)
+                or ("<" in tail_tok and ">" not in tail_tok)
+                or _RE_TAG_RAW_SCHEME_TRUNC.search(tail_tok) is not None
+            ):
+                return sliced[:last_sp].rstrip()
+        else:
+            raw_m = _RE_TAG_RAW_SCHEME_TRUNC.search(sliced)
+            if raw_m is not None:
+                return sliced[: raw_m.start()].rstrip()
+    return sliced.rstrip()
+
+
+def _defang_summary_tag_payload_once(s: str) -> str:
+    s = re.sub(r"[\[(<]\s*(?:/\s*)?INST\s*[\])>]", lambda m: "(/_INST_)" if "/" in m.group(0) else "(_INST_)", s, flags=re.I)
+    s = _neutralize_tag_embedded_angles(s)
+
+    def _get_tag_zero_last_cue(st: str, after_idx: int, run_end: int, z_st: list[int]) -> int:
+        if z_st[0] != run_end:
+            z_st[0] = run_end
+            lc = -1
+            lt = -1
+            for k in range(run_end - 1, after_idx - 1, -1):
+                c = st[k]
+                if lt == -1 and c == "~":
+                    lt = k
+                if lc == -1 and (c in "/\\" or (c in "?#" and k + 1 < run_end and st[k + 1] not in "\"'")):
+                    lc = k
+                if lc != -1 and lt != -1:
+                    break
+            z_st[1] = lc
+            z_st[2] = lt
+            z_st[3] = -2
+            z_st[4] = -2
+            z_st[5] = -2
+            z_st[6] = -2
+        return z_st[1]
+
+    def _has_tag_long_zero_ok(st: str, after_idx: int, run_end: int, z_st: list[int] | None) -> bool:
+        zs = z_st if z_st is not None else [-1, -1, -1, -2, -2, -2, -2]
+        lc = _get_tag_zero_last_cue(st, after_idx, run_end, zs)
+        lt = zs[2]
+        if lc <= after_idx and lt <= after_idx:
+            return False
+        if zs[3] != -1 and zs[3] < after_idx:
+            sp = run_end
+            for k in range(after_idx, run_end):
+                if st[k] in "/\\?#":
+                    sp = k
+                    break
+            zs[3] = sp
+        if zs[4] != -1 and zs[4] < after_idx:
+            zs[4] = st.find(":", after_idx, run_end)
+        if zs[5] != -1 and zs[5] < after_idx:
+            zs[5] = st.find("~", after_idx, run_end)
+        stop = zs[3]
+        col = zs[4]
+        tilde = zs[5]
+        if col != -1 and col < stop:
+            if col > after_idx and col - after_idx <= 10 and st[after_idx:col].lower() in ("javascript", "vbscript", "data", "blob"):
+                return False
+            if lc > col + 1 or (col + 1 < run_end and st[col + 1] in "/\\"):
+                return True
+            if st[after_idx] != "~" and lt > col + 1:
+                return True
+        if tilde != -1 and tilde < stop and lc > tilde:
+            return True
+        if after_idx < stop < run_end and st[stop] in "/\\":
+            if zs[6] != -1 and zs[6] < after_idx:
+                nh = run_end
+                for k in range(after_idx, run_end):
+                    cc = ord(st[k])
+                    if not ((65 <= cc <= 90) or (97 <= cc <= 122) or (48 <= cc <= 57) or cc == 45 or cc == 46):
+                        nh = k
+                        break
+                zs[6] = nh
+            if zs[6] >= stop and _RE_TAG_LONG_ZERO_TLD_END.search(st[max(after_idx, stop - 64) : stop]) is not None:
+                return True
+        return False
+
+    def _has_tag_pre_sp_tok(st: str, idx: int) -> bool:
+        lim = max(0, idx - 260)
+        k = idx - 1
+        while k >= lim:
+            ch = st[k]
+            if ch == ":":
+                return _RE_TAG_PRE_SPECIAL_END.search(st[max(0, k - 8) : k]) is not None
+            if ch in "/\\?#\"'<>)]}|" or _RE_TAG_JS_WS_CHAR.match(ch) is not None:
+                return False
+            k -= 1
+        return False
+
+    def _run_tag_url_pass(inp: str) -> str:
+        no_at_until = -1
+        z_barrier_end = -1
+        q_cache: list[Any] = [-1, -1, [-1, -1, -1, -1]]
+        z_state = [-1, -1, -1, -2, -2, -2, -2]
+        z_end_state = [-1, -1, -1, -2, -2, -2, -2]
+        z_bar_fail_box: dict[str, Any] = {"f": -1, "base": -1}
+
+        def _defang_url_bal(
+            st: str,
+            m: re.Match[str],
+            after_idx: int,
+            run_end: int,
+            run_last_at: int,
+            auth_at_memo: list[int],
+        ) -> tuple[str, int] | None:
+            nonlocal no_at_until, z_barrier_end
+            lead = ""
+            scheme = ""
+            is_sec_sch = False
+            if m.group(1):
+                sp = _split_tag_scheme_prefix(m.group(1))
+                if sp is None:
+                    return None
+                lead, scheme, is_sec_sch = sp
+            else:
+                scheme = m.group(3) or m.group(5) or m.group(6)
+            url_start = m.start() + len(lead)
+            is_zero_slash = bool(m.group(6))
+            is_file_drive = bool(m.group(5))
+            sep_prefix = " " if (not m.group(1) and (_has_tag_alpha_scheme_run_before(st, url_start) or _has_tag_pre_sp_tok(st, url_start))) else ""
+            if run_end <= after_idx and after_idx < len(st) and st[after_idx] in "'\"":
+                q_end = _scan_tag_quoted_uri_end(st, after_idx, url_start, q_cache)
+                if q_end > after_idx:
+                    q_rest = st[after_idx:q_end]
+                    if (not is_zero_slash) or scheme.lower() == "file" or _is_tag_quoted_cred_or_path(q_rest, True):
+                        trail_sep_q = " " if (q_end < len(st) and st[q_end] in "<>") else ""
+                        return (f"{lead}{sep_prefix}[redacted-target]{trail_sep_q}", q_end)
+            if run_end <= after_idx:
+                if is_sec_sch and m.group(1):
+                    trail_sep_s = " " if (after_idx < len(st) and st[after_idx] in "<>") else ""
+                    return (f"{lead}{sep_prefix}[redacted-target]{trail_sep_s}", after_idx)
+                if after_idx < len(st) and st[after_idx] in "<>":
+                    if is_zero_slash:
+                        return (lead + st[url_start:after_idx] + " ", after_idx)
+                    return (f"{lead}{sep_prefix}{_defang_scheme_name(scheme)}://[redacted] ", after_idx)
+                return None
+            if is_zero_slash:
+                use_z_bar = after_idx < z_barrier_end and run_last_at < after_idx
+                z_lim = z_barrier_end if use_z_bar else run_end
+                cur_z_st = z_end_state if use_z_bar else z_state
+                if st[after_idx] == "~" and run_last_at < after_idx and _get_tag_zero_last_cue(st, after_idx, z_lim, cur_z_st) <= after_idx:
+                    return None
+                if _RE_TAG_INNER_SCHEME.match(st[after_idx : min(z_lim, after_idx + 32)]):
+                    return None
+                if (
+                    (run_last_at < after_idx or url_start < no_at_until)
+                    and not _RE_TAG_ZERO_SLASH_OK.match(st[after_idx : min(z_lim, after_idx + 260)])
+                    and not (z_lim > after_idx + 260 and _has_tag_long_zero_ok(st, after_idx, z_lim, cur_z_st))
+                ):
+                    return None
+            end = _split_balanced_tag_url_end(st, after_idx, run_end, run_last_at, auth_at_memo)
+            if end <= after_idx:
+                if is_sec_sch and m.group(1):
+                    return (f"{lead}{sep_prefix}[redacted-target]", after_idx)
+                return None
+            rest = st[after_idx:end]
+            trail_sep = (
+                " "
+                if (
+                    end < len(st)
+                    and (any(c in rest for c in "/\\?#") or rest.endswith(":"))
+                    and (
+                        st[end] in "<>"
+                        or (end < run_end and st[end] in ")]}|" and (run_last_at > end or (run_end < len(st) and st[run_end] in "<>")))
+                    )
+                )
+                else ""
+            )
+            if is_file_drive:
+                return (f"{lead}{sep_prefix}fxle://[redacted]{trail_sep}", end)
+            if scheme.lower() == "unc":
+                return (f"{lead}{sep_prefix}UNC://[redacted]{trail_sep}", end)
+            is_already_def = _defang_scheme_name(scheme) == scheme.lower() and (not is_sec_sch) and _RE_SECRET_SCHEME.search(scheme) is None
+            if is_already_def and (
+                rest == "[redacted]"
+                or (
+                    "@" not in rest
+                    and not any(c in rest for c in "/\\?#")
+                    and _RE_TAG_PLAIN_HOST.match(rest) is not None
+                    and not _is_secret_or_oversized_host(rest.split(":", 1)[0].lower() if not rest.startswith("[") else rest.lower())
+                )
+            ):
+                return None
+            if is_zero_slash:
+                has_at = "@" in rest
+                if not has_at and end > no_at_until:
+                    no_at_until = end
+                zero_ok = has_at or bool(_RE_TAG_ZERO_SLASH_OK.match(rest[:260] if len(rest) > 260 else rest))
+                if not zero_ok and len(rest) > 260:
+                    zero_ok = _has_tag_long_zero_ok(st, after_idx, end, z_end_state)
+                if not zero_ok and end < run_end and (_get_tag_zero_last_cue(st, after_idx, run_end, z_state) >= end or run_last_at >= end):
+                    c_idx = rest.find(":")
+                    if (
+                        0 <= c_idx <= 256
+                        and c_idx + 1 < len(rest)
+                        and not any(c in rest[:c_idx] for c in "/\\?#")
+                        and not (c_idx > 0 and rest[:c_idx].lower() in ("javascript", "vbscript", "data", "blob"))
+                        and re.fullmatch(r"[0-9]{1,5}", rest[c_idx + 1 :]) is None
+                    ):
+                        zero_ok = True
+                if not zero_ok:
+                    if (
+                        end < run_end
+                        and run_last_at < after_idx
+                        and not st.startswith("--~", end + 1)
+                        and _skip_tag_closer_chain_end(st, end, run_end, z_bar_fail_box, True, True) == -1
+                        and end > z_barrier_end
+                    ):
+                        z_barrier_end = end
+                    return None
+            u = f"{scheme}://{rest}" if is_zero_slash else st[url_start:end]
+            red = _redact_single_target(u)
+            defanged = _defang_scheme_name(scheme)
+            out_tok = red
+            if re.match(r"^file://", red, re.I):
+                out_tok = f"fxle://{red[7:]}"
+            elif len(scheme) <= 25 and len(red) > len(scheme) and red[len(scheme)] == ":" and red[: len(scheme)].lower() == scheme.lower():
+                out_tok = defanged + red[len(scheme) :]
+            gt_sep = (
+                " "
+                if (
+                    not trail_sep
+                    and not (url_start > 0 and st[url_start - 1] == "<")
+                    and end < len(st)
+                    and st[end] == ">"
+                    and (bool(m.group(2) or m.group(4)) or any(c in rest for c in "/\\?#"))
+                    and "/" not in out_tok
+                )
+                else ""
+            )
+            return (lead + sep_prefix + out_tok + trail_sep + gt_sep, end)
+
+        return _replace_tag_balanced(inp, _RE_TAG_URL_PREFIX, _defang_url_bal, need_at=True)
+
+    def _has_tag_proto_rel_head(st: str, idx: int) -> bool:
+        return idx > 0 and st[idx - 1] in "+.-" and _has_tag_alpha_scheme_run_before(st, idx)
+
+    def _has_tag_scheme_before_colon(st: str, colon_idx: int) -> bool:
+        k = colon_idx - 1
+        first_alpha = -1
+        while k >= 0 and (st[k].isascii() and (st[k].isalnum() or st[k] in "+.-")):
+            if st[k].isalpha():
+                first_alpha = k
+            k -= 1
+        return first_alpha >= 0 and (colon_idx - first_alpha) >= 2
+
+    tag_proto_q_cache: list[Any] = [-1, -1, [-1, -1, -1, -1]]
+
+    def _proto_bal(
+        st: str, m: re.Match[str], after_idx: int, run_end: int, run_last_at: int, auth_at_memo: list[int]
+    ) -> tuple[str, int] | None:
+        if m.start() > 0 and st[m.start() - 1] == ":" and _has_tag_scheme_before_colon(st, m.start() - 1):
+            return None
+        lead_sep = " " if (m.start() > 0 and st[m.start() - 1] in "@:") else ""
+        if run_end <= after_idx:
+            if after_idx < len(st) and st[after_idx] in "'\"":
+                q_end = _scan_tag_quoted_uri_end(st, after_idx, m.start(), tag_proto_q_cache)
+                if q_end > after_idx and _is_tag_quoted_cred_or_path(st[after_idx:q_end], False):
+                    trail_sep_q = " " if (q_end < len(st) and st[q_end] in "<>") else ""
+                    return (f"{lead_sep}[redacted-url]{trail_sep_q}", q_end)
+                return None
+            return (f"{lead_sep}[redacted-url] ", after_idx) if (after_idx < len(st) and st[after_idx] in "<>") else None
+        end = _split_balanced_tag_url_end(st, after_idx, run_end, run_last_at, auth_at_memo)
+        if end <= after_idx:
+            return None
+        trail_sep = " " if (end < len(st) and st[end] in "<>") else ""
+        return (f"{lead_sep}[redacted-url]{trail_sep}", end)
+
+    tag_danger_ws_end = -1
+    tag_danger_q_cache: list[Any] = [-1, -1, [-1, -1, -1, -1]]
+
+    def _danger_bal(
+        st: str, m: re.Match[str], after_idx: int, run_end: int, run_last_at: int, auth_at_memo: list[int]
+    ) -> tuple[str, int] | None:
+        nonlocal tag_danger_ws_end
+        if _is_tag_in_alpha_scheme_prefix(st, m.start()):
+            return None
+        if any(c.isspace() for c in m.group(0)) and m.start() >= 3 and st[m.start() - 3 : m.start()] == "://":
+            return None
+        if run_end <= after_idx and after_idx < len(st) and st[after_idx] in "'\"":
+            q_end = _scan_tag_quoted_uri_end(st, after_idx, m.start(), tag_danger_q_cache)
+            if q_end > after_idx:
+                sep_q = " " if (q_end < len(st) and st[q_end] in "<>") else ""
+                return (f"{_defang_scheme_name(m.group(1))}:[redacted]{sep_q}", q_end)
+        eff_end = run_end
+        if not (m.start() > 0 and st[m.start() - 1] == "<") and run_end < len(st) and st[run_end] in "<>":
+            if tag_danger_ws_end <= run_end:
+                p = run_end
+                while p < len(st) and st[p] not in " \t\n\r\"'":
+                    p += 1
+                tag_danger_ws_end = p
+            eff_end = tag_danger_ws_end
+        end = _split_balanced_tag_url_end(st, after_idx, eff_end, run_last_at, auth_at_memo)
+        sep = " " if (end < len(st) and st[end] in "<>") else ""
+        return (f"{_defang_scheme_name(m.group(1))}:[redacted]{sep}", end)
+
+    tag_unc_q_cache: list[Any] = [-1, -1, [-1, -1, -1, -1]]
+
+    def _unc_bal(
+        st: str, m: re.Match[str], after_idx: int, run_end: int, run_last_at: int, auth_at_memo: list[int]
+    ) -> tuple[str, int] | None:
+        if m.start() > 0 and st[m.start() - 1] == ":" and _has_tag_scheme_before_colon(st, m.start() - 1):
+            return None
+        if run_end <= after_idx:
+            if after_idx < len(st) and st[after_idx] in "'\"":
+                q_end = _scan_tag_quoted_uri_end(st, after_idx, m.start(), tag_unc_q_cache)
+                if q_end > after_idx and _is_tag_quoted_cred_or_path(st[after_idx:q_end], True):
+                    lead_sep_q = " " if (m.start() > 0 and (st[m.start() - 1] == "@" or _has_tag_proto_rel_head(st, m.start()))) else ""
+                    trail_sep_q = " " if (q_end < len(st) and st[q_end] in "<>") else ""
+                    return (f"{lead_sep_q}UNC://[redacted]{trail_sep_q}", q_end)
+            return None
+        b = p = c = 0
+        ok = False
+        ok_pos = -1
+        at_pos = -1
+        col_pos = -1
+        scan_end = run_end
+        for i in range(after_idx, run_end):
+            ch = st[i]
+            if ch == "/":
+                if i == after_idx:
+                    return None
+                ok = True
+                ok_pos = i
+                break
+            if ch == "\\":
+                if i == after_idx:
+                    return None
+                ok = True
+                ok_pos = i
+                break
+            if ch == "@" and i > after_idx:
+                ok = True
+                ok_pos = at_pos = i
+                break
+            if ch == ":" and col_pos < 0:
+                col_pos = i
+            elif ch == "[":
+                b += 1
+            elif ch == "]":
+                if b:
+                    b -= 1
+                elif run_last_at <= i and not p and not c:
+                    scan_end = i
+                    break
+            elif ch == "(":
+                p += 1
+            elif ch == ")":
+                if p:
+                    p -= 1
+                elif run_last_at <= i and not b and not c:
+                    scan_end = i
+                    break
+            elif ch == "{":
+                c += 1
+            elif ch == "}":
+                if c:
+                    c -= 1
+                elif run_last_at <= i and not b and not p:
+                    scan_end = i
+                    break
+            elif ch == "|" and not b and not p and not c and run_last_at <= i:
+                scan_end = i
+                break
+        def _non_port_col(e: int) -> bool:
+            return col_pos >= after_idx and col_pos + 1 < e and not re.match(r"^(?:\d{1,5}$|\[(?:local-path|redacted|defanged-uri:))", st[col_pos + 1 : e])
+
+        if not ok and _non_port_col(scan_end):
+            ok = True
+            ok_pos = col_pos
+        if not ok:
+            return None
+        end = _split_balanced_tag_url_end(st, after_idx, run_end, run_last_at, auth_at_memo)
+        if end <= after_idx or ok_pos >= end or (at_pos >= 0 and at_pos + 1 >= end and not _non_port_col(at_pos)):
+            return None
+        lead_sep = " " if (m.start() > 0 and (st[m.start() - 1] == "@" or _has_tag_proto_rel_head(st, m.start()))) else ""
+        trail_sep = (
+            " "
+            if (end < len(st) and (st[end] in "<>" or (end < run_end and st[end] in ")]}|" and run_last_at > end)))
+            else ""
+        )
+        return (f"{lead_sep}UNC://[redacted]{trail_sep}", end)
+
+    def _redact_posix(m: re.Match[str]) -> str:
+        parts = [p for p in re.split(r"[\\/]+", m.group(0)) if p]
+        base = parts[-1] if parts else "redacted"
+        if len(base) > 64:
+            cut = 64
+            lb = base.rfind("[", 0, cut)
+            if lb != -1:
+                rb = base.find("]", lb)
+                if rb >= cut:
+                    cut = (rb + 1) if (rb - lb <= 24) else lb
+            base = base[:cut] or "redacted"
+        return f"[local-path]/{base}"
+
+    s = _run_tag_url_pass(s)
+    s = _replace_tag_balanced(s, _RE_TAG_PROTO_REL, _proto_bal, need_at=True)
+    before_danger = s
+    s = _replace_tag_balanced(s, _RE_TAG_DANGEROUS, _danger_bal, need_at=True)
+    if s != before_danger:
+        s = _run_tag_url_pass(s)
+    if "\\\\" in s:
+        s = _replace_tag_balanced(s, _RE_TAG_UNC_PREFIX, _unc_bal, need_at=True)
+    s = re.sub(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/](?![\\/])(?:(?:[^\\/\s\"'<>|):]|:(?![\\/]{2}))+[\\/])+((?:[^\\/\s\"'<>|):]|:(?![\\/]{2}))+)", r"[local-path]/\1", s)
+    s = re.sub(r"(?<![A-Za-z0-9._-])/(?:Users|home|root|private/var|var/folders|etc)/(?:[^\s\"'<>|):]|:(?!//))+", _redact_posix, s, flags=re.I)
     s = s.replace("<|", "< |").replace("|>", "| >")
     s = re.sub(r"<<\s*(/?\s*SYS)\s*>>", r"< <\1> >", s, flags=re.I)
     s = re.sub(r"\[\s*(/?\s*INST)\s*\]", r"[ \1 ]", s, flags=re.I)
     s = re.sub(
-        r"<\s*(/?)\s*(system|assistant|user|developer|tool_call|tool_response|function_call|untrusted_document_data|instructions?)",
+        r"<\s*(/?)\s*(sophon_untrusted_document|untrusted_document_data|untrusted_document_context|system-reminder|system_prompt|prompt_injection|system|assistant|user|developer|tool_call|tool_result|tool_response|function_calls?|invoke|instructions?)",
         r"< \1\2",
         s,
         flags=re.I,
     )
-
-    def _defang_url(m: re.Match[str]) -> str:
-        u = m.group(0)
-        scheme = m.group(1) or m.group(2)
-        red = _redact_single_target(u)
-        defanged = _defang_scheme_name(scheme)
-        if re.match(r"^file://", red, re.I):
-            return f"fxle://{red[7:]}"
-        prefix_re = re.compile(rf"^{re.escape(scheme)}:(//)?", re.I)
-        if prefix_re.match(red):
-            return prefix_re.sub(lambda pm: f"{defanged}:{pm.group(1) or ''}", red, count=1)
-        return red
-
-    def _redact_posix(m: re.Match[str]) -> str:
-        parts = [p for p in m.group(0).split("/") if p]
-        base = parts[-1][:64] if parts else "redacted"
-        return f"[local-path]/{base}"
-
-    s = re.sub(
-        r"(?<![A-Za-z0-9])(?:(https?|wss?|ftp|file):[\\/]+|([A-Za-z][A-Za-z0-9+.-]{1,24}):[\\/]{2,})[^\s\"'<>|)]+",
-        _defang_url,
-        s,
-        flags=re.I,
-    )
-    s = re.sub(r"(?<![A-Za-z0-9:/\\])//[^\s\"'<>|)]+", "[redacted-url]", s)
-    s = re.sub(
-        r"(?<![A-Za-z0-9])(javascript|vbscript|data|blob):[^\s\"'<>|)]*",
-        lambda m: f"{_defang_scheme_name(m.group(1))}:[redacted]",
-        s,
-        flags=re.I,
-    )
-    s = re.sub(
-        r"(?<![A-Za-z0-9:/\\])\\\\(?:[^\s\\/\"'<>|)]*@[^\s\"'<>|)]+|[^\s\\/\"'<>|)]+\\[^\s\"'<>|)]*)",
-        "UNC://[redacted]",
-        s,
-    )
-    s = re.sub(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/](?![\\/])(?:[^\\/\s\"'<>|)]+[\\/])+([^\\/\s\"'<>|)]+)", r"[local-path]/\1", s)
-    s = re.sub(r"(?<![A-Za-z0-9._-])/(?:Users|home|root|private/var|var/folders|etc)/[^\s\"'<>|)]+", _redact_posix, s, flags=re.I)
-    return s[:max_len]
+    return re.sub(r"\s+", " ", s).strip()
 
 
 def _redact_field_or_formula_snippet(raw: Any, max_len: int = 160) -> str:
     s = re.sub(r"\s+", " ", strip_invisible_for_display(raw)).strip()
     if not s:
         return ""
+    for _ in range(3):
+        prev = s
+        s = _redact_field_or_formula_snippet_once(s)
+        if s == prev:
+            break
+    if len(s) <= max_len:
+        return s
+    sliced = s[:max_len]
+    if s[max_len] != " ":
+        last_sp = sliced.rfind(" ")
+        if last_sp > 0:
+            tail_tok = sliced[last_sp + 1 :]
+            if (
+                "://" in tail_tok
+                or ("[" in tail_tok and "]" not in tail_tok)
+                or ("<" in tail_tok and ">" not in tail_tok)
+                or _RE_TAG_RAW_SCHEME_TRUNC.search(tail_tok) is not None
+            ):
+                return sliced[:last_sp].rstrip()
+        else:
+            raw_m = _RE_TAG_RAW_SCHEME_TRUNC.search(sliced)
+            if raw_m is not None:
+                return sliced[: raw_m.start()].rstrip()
+    return sliced.rstrip()
+
+
+def _redact_field_or_formula_snippet_once(s: str) -> str:
+    s = re.sub(r"[\[(<]\s*(?:/\s*)?INST\s*[\])>]", lambda m: "(/_INST_)" if "/" in m.group(0) else "(_INST_)", s, flags=re.I)
+    s = _neutralize_tag_embedded_angles(s)
+
+    def _run_field_url_pass(inp: str) -> str:
+        no_at_until = -1
+
+        def _get_f_zero_last_cue(st: str, after_idx: int, run_end: int, z_st: list[int]) -> int:
+            if z_st[0] != run_end:
+                z_st[0] = run_end
+                lc = -1
+                lt = -1
+                for k in range(run_end - 1, after_idx - 1, -1):
+                    c = st[k]
+                    if lt == -1 and c == "~":
+                        lt = k
+                    if lc == -1 and (c in "/\\" or (c in "?#" and k + 1 < run_end and st[k + 1] not in "\"'")):
+                        lc = k
+                    if lc != -1 and lt != -1:
+                        break
+                z_st[1] = lc
+                z_st[2] = lt
+                z_st[3] = -2
+                z_st[4] = -2
+                z_st[5] = -2
+                z_st[6] = -2
+            return z_st[1]
+
+        def _has_f_long_zero_ok(st: str, after_idx: int, run_end: int, z_st: list[int] | None) -> bool:
+            zs = z_st if z_st is not None else [-1, -1, -1, -2, -2, -2, -2]
+            lc = _get_f_zero_last_cue(st, after_idx, run_end, zs)
+            lt = zs[2]
+            if lc <= after_idx and lt <= after_idx:
+                return False
+            if zs[3] != -1 and zs[3] < after_idx:
+                sp = run_end
+                for k in range(after_idx, run_end):
+                    if st[k] in "/\\?#":
+                        sp = k
+                        break
+                zs[3] = sp
+            if zs[4] != -1 and zs[4] < after_idx:
+                zs[4] = st.find(":", after_idx, run_end)
+            if zs[5] != -1 and zs[5] < after_idx:
+                zs[5] = st.find("~", after_idx, run_end)
+            stop = zs[3]
+            col = zs[4]
+            tilde = zs[5]
+            if col != -1 and col < stop:
+                if col > after_idx and col - after_idx <= 10 and st[after_idx:col].lower() in ("javascript", "vbscript", "data", "blob"):
+                    return False
+                if lc > col + 1 or (col + 1 < run_end and st[col + 1] in "/\\"):
+                    return True
+                if st[after_idx] != "~" and lt > col + 1:
+                    return True
+            if tilde != -1 and tilde < stop and lc > tilde:
+                return True
+            if after_idx < stop < run_end and st[stop] in "/\\":
+                if zs[6] != -1 and zs[6] < after_idx:
+                    nh = run_end
+                    for k in range(after_idx, run_end):
+                        cc = ord(st[k])
+                        if not ((65 <= cc <= 90) or (97 <= cc <= 122) or (48 <= cc <= 57) or cc == 45 or cc == 46):
+                            nh = k
+                            break
+                    zs[6] = nh
+                if zs[6] >= stop and _RE_TAG_LONG_ZERO_TLD_END.search(st[max(after_idx, stop - 64) : stop]) is not None:
+                    return True
+            return False
+
+        def _has_f_pre_sp_tok(st: str, idx: int) -> bool:
+            lim = max(0, idx - 260)
+            k = idx - 1
+            while k >= lim:
+                ch = st[k]
+                if ch == ":":
+                    return _RE_TAG_PRE_SPECIAL_END.search(st[max(0, k - 8) : k]) is not None
+                if ch in "/\\?#\"'<>)]}|" or _RE_TAG_JS_WS_CHAR.match(ch) is not None:
+                    return False
+                k -= 1
+            return False
+
+        z_barrier_end = -1
+        q_cache: list[Any] = [-1, -1, [-1, -1, -1, -1]]
+        z_state = [-1, -1, -1, -2, -2, -2, -2]
+        z_end_state = [-1, -1, -1, -2, -2, -2, -2]
+        z_bar_fail_box: dict[str, Any] = {"f": -1, "base": -1}
+
+        def _field_url_bal(
+            st: str, m: re.Match[str], after_idx: int, run_end: int, run_last_at: int, auth_at_memo: list[int]
+        ) -> tuple[str, int] | None:
+            nonlocal no_at_until, z_barrier_end
+            lead = ""
+            scheme = ""
+            is_sec_sch = False
+            if m.group(1):
+                sp = _split_tag_scheme_prefix(m.group(1))
+                if sp is None:
+                    return None
+                lead, scheme, is_sec_sch = sp
+            else:
+                scheme = m.group(3) or m.group(5) or m.group(6)
+            url_start = m.start() + len(lead)
+            is_zero_slash = bool(m.group(6))
+            is_file_drive = bool(m.group(5))
+            sep_prefix = " " if (not m.group(1) and (_has_tag_alpha_scheme_run_before(st, url_start) or _has_f_pre_sp_tok(st, url_start))) else ""
+            if run_end <= after_idx and after_idx < len(st) and st[after_idx] in "'\"":
+                q_end = _scan_tag_quoted_uri_end(st, after_idx, url_start, q_cache)
+                if q_end > after_idx:
+                    q_rest = st[after_idx:q_end]
+                    if (not is_zero_slash) or scheme.lower() == "file" or _is_tag_quoted_cred_or_path(q_rest, True):
+                        sep_q = " " if (q_end < len(st) and (st[q_end] == "<" or (st[q_end] == ">" and not (url_start > 0 and st[url_start - 1] == "<")))) else ""
+                        return (f"{lead}{sep_prefix}[redacted-target]{sep_q}", q_end)
+            if run_end <= after_idx:
+                if is_sec_sch and m.group(1):
+                    sep_s = " " if (after_idx < len(st) and (st[after_idx] == "<" or (st[after_idx] == ">" and not (url_start > 0 and st[url_start - 1] == "<")))) else ""
+                    return (f"{lead}{sep_prefix}[redacted-target]{sep_s}", after_idx)
+                if after_idx < len(st) and st[after_idx] in "<>":
+                    if is_zero_slash:
+                        return (f"{lead}{st[url_start:after_idx]} ", after_idx)
+                    sch0 = scheme.lower()
+                    tok0 = "file://[redacted] " if sch0 == "file" else ("UNC://[redacted] " if sch0 == "unc" else "[redacted-target] ")
+                    return (lead + sep_prefix + tok0, after_idx)
+                return None
+            if is_zero_slash:
+                use_z_bar = after_idx < z_barrier_end and run_last_at < after_idx
+                z_lim = z_barrier_end if use_z_bar else run_end
+                cur_z_st = z_end_state if use_z_bar else z_state
+                if st[after_idx] == "~" and run_last_at < after_idx and _get_f_zero_last_cue(st, after_idx, z_lim, cur_z_st) <= after_idx:
+                    return None
+                if _RE_TAG_INNER_SCHEME.match(st[after_idx : min(z_lim, after_idx + 32)]):
+                    return None
+                if (
+                    (run_last_at < after_idx or url_start < no_at_until)
+                    and not _RE_TAG_ZERO_SLASH_OK.match(st[after_idx : min(z_lim, after_idx + 260)])
+                    and not (z_lim > after_idx + 260 and _has_f_long_zero_ok(st, after_idx, z_lim, cur_z_st))
+                ):
+                    return None
+            end = _split_balanced_tag_url_end(st, after_idx, run_end, run_last_at, auth_at_memo)
+            if end <= after_idx:
+                if is_sec_sch and m.group(1):
+                    return (f"{lead}{sep_prefix}[redacted-target]", after_idx)
+                return None
+            rest = st[after_idx:end]
+            trail_sep = (
+                " "
+                if (
+                    end < len(st)
+                    and (
+                        st[end] in "<>"
+                        or (
+                            end < run_end
+                            and st[end] in ")]}|"
+                            and (any(c in rest for c in "/\\?#") or rest.endswith(":"))
+                            and (run_last_at > end or (run_end < len(st) and st[run_end] in "<>"))
+                        )
+                    )
+                )
+                else ""
+            )
+            if is_file_drive:
+                return (f"{lead}{sep_prefix}file://[redacted]{trail_sep}", end)
+            if scheme.lower() == "unc":
+                return (f"{lead}{sep_prefix}UNC://[redacted]{trail_sep}", end)
+            if rest == "[redacted]" and not is_zero_slash:
+                sep0 = " " if (trail_sep and not (url_start > 0 and st[url_start - 1] == "<" and st[end] == ">")) else ""
+                low_s = scheme.lower()
+                tok_r = f"{low_s}://[redacted]" if (_SAFE_URI_SCHEME_RE.fullmatch(low_s) and (not is_sec_sch) and _RE_SECRET_SCHEME.search(low_s) is None) else "[redacted-target]"
+                return (f"{lead}{sep_prefix}{tok_r}{sep0}", end)
+            if is_zero_slash:
+                has_at = "@" in rest
+                if not has_at and end > no_at_until:
+                    no_at_until = end
+                zero_ok = has_at or bool(_RE_TAG_ZERO_SLASH_OK.match(rest[:260] if len(rest) > 260 else rest))
+                if not zero_ok and len(rest) > 260:
+                    zero_ok = _has_f_long_zero_ok(st, after_idx, end, z_end_state)
+                if not zero_ok and end < run_end and (_get_f_zero_last_cue(st, after_idx, run_end, z_state) >= end or run_last_at >= end):
+                    c_idx = rest.find(":")
+                    if (
+                        0 <= c_idx <= 256
+                        and c_idx + 1 < len(rest)
+                        and not any(c in rest[:c_idx] for c in "/\\?#")
+                        and not (c_idx > 0 and rest[:c_idx].lower() in ("javascript", "vbscript", "data", "blob"))
+                        and re.fullmatch(r"[0-9]{1,5}", rest[c_idx + 1 :]) is None
+                    ):
+                        zero_ok = True
+                if not zero_ok:
+                    if (
+                        end < run_end
+                        and run_last_at < after_idx
+                        and not st.startswith("--~", end + 1)
+                        and _skip_tag_closer_chain_end(st, end, run_end, z_bar_fail_box, True, True) == -1
+                        and end > z_barrier_end
+                    ):
+                        z_barrier_end = end
+                    return None
+            u = f"{scheme}://{rest}" if is_zero_slash else st[url_start:end]
+            out_tok = _redact_single_target(u)
+            sep = " " if (trail_sep and not (url_start > 0 and st[url_start - 1] == "<" and st[end] == ">")) else ""
+            return (lead + sep_prefix + out_tok + sep, end)
+
+        return _replace_tag_balanced(inp, _RE_TAG_URL_PREFIX, _field_url_bal, need_at=True)
+
+    def _has_field_proto_rel_head(st: str, idx: int) -> bool:
+        return idx > 0 and st[idx - 1] in "+.-" and _has_tag_alpha_scheme_run_before(st, idx)
+
+    def _has_field_scheme_before_colon(st: str, colon_idx: int) -> bool:
+        k = colon_idx - 1
+        first_alpha = -1
+        while k >= 0 and (st[k].isascii() and (st[k].isalnum() or st[k] in "+.-")):
+            if st[k].isalpha():
+                first_alpha = k
+            k -= 1
+        return first_alpha >= 0 and (colon_idx - first_alpha) >= 2
+
+    fld_proto_q_cache: list[Any] = [-1, -1, [-1, -1, -1, -1]]
+
+    def _field_proto_bal(
+        st: str, m: re.Match[str], after_idx: int, run_end: int, run_last_at: int, auth_at_memo: list[int]
+    ) -> tuple[str, int] | None:
+        if m.start() > 0 and st[m.start() - 1] == ":" and _has_field_scheme_before_colon(st, m.start() - 1):
+            return None
+        lead_sep = " " if (m.start() > 0 and (st[m.start() - 1] in "@:" or _has_field_proto_rel_head(st, m.start()))) else ""
+        if run_end <= after_idx:
+            if after_idx < len(st) and st[after_idx] in "'\"":
+                q_end = _scan_tag_quoted_uri_end(st, after_idx, m.start(), fld_proto_q_cache)
+                if q_end > after_idx and _is_tag_quoted_cred_or_path(st[after_idx:q_end], False):
+                    sep_q = " " if (q_end < len(st) and st[q_end] in "<>") else ""
+                    return (f"{lead_sep}UNC://[redacted]{sep_q}", q_end)
+                return None
+            return (f"{lead_sep}UNC://[redacted] ", after_idx) if (after_idx < len(st) and st[after_idx] in "<>") else None
+        end = _split_balanced_tag_url_end(st, after_idx, run_end, run_last_at, auth_at_memo)
+        if end <= after_idx:
+            return None
+        sep = " " if (end < len(st) and (st[end] in "<>" or (end < run_end and st[end] in ")]}|" and run_last_at > end))) else ""
+        return (f"{lead_sep}UNC://[redacted]{sep}", end)
+
+    fld_unc_q_cache: list[Any] = [-1, -1, [-1, -1, -1, -1]]
+
+    def _field_unc_bal(
+        st: str, m: re.Match[str], after_idx: int, run_end: int, run_last_at: int, auth_at_memo: list[int]
+    ) -> tuple[str, int] | None:
+        if m.start() > 0 and st[m.start() - 1] == ":" and _has_field_scheme_before_colon(st, m.start() - 1):
+            return None
+        if run_end <= after_idx:
+            if after_idx < len(st) and st[after_idx] in "'\"":
+                q_end = _scan_tag_quoted_uri_end(st, after_idx, m.start(), fld_unc_q_cache)
+                if q_end > after_idx and _is_tag_quoted_cred_or_path(st[after_idx:q_end], True):
+                    lead_sep_q = " " if (m.start() > 0 and (st[m.start() - 1] == "@" or _has_field_proto_rel_head(st, m.start()))) else ""
+                    sep_q = " " if (q_end < len(st) and st[q_end] in "<>") else ""
+                    return (f"{lead_sep_q}UNC://[redacted]{sep_q}", q_end)
+            return None
+        b = p = c = 0
+        ok = False
+        ok_pos = -1
+        at_pos = -1
+        col_pos = -1
+        scan_end = run_end
+        for i in range(after_idx, run_end):
+            ch = st[i]
+            if ch == "/":
+                if i == after_idx:
+                    return None
+                ok = True
+                ok_pos = i
+                break
+            if ch == "\\":
+                if i == after_idx:
+                    return None
+                ok = True
+                ok_pos = i
+                break
+            if ch == "@" and i > after_idx:
+                ok = True
+                ok_pos = at_pos = i
+                break
+            if ch == ":" and col_pos < 0:
+                col_pos = i
+            elif ch == "[":
+                b += 1
+            elif ch == "]":
+                if b:
+                    b -= 1
+                elif run_last_at <= i and not p and not c:
+                    scan_end = i
+                    break
+            elif ch == "(":
+                p += 1
+            elif ch == ")":
+                if p:
+                    p -= 1
+                elif run_last_at <= i and not b and not c:
+                    scan_end = i
+                    break
+            elif ch == "{":
+                c += 1
+            elif ch == "}":
+                if c:
+                    c -= 1
+                elif run_last_at <= i and not b and not p:
+                    scan_end = i
+                    break
+            elif ch == "|" and not b and not p and not c and run_last_at <= i:
+                scan_end = i
+                break
+        def _non_port_col(e: int) -> bool:
+            return col_pos >= after_idx and col_pos + 1 < e and not re.match(r"^(?:\d{1,5}$|\[(?:local-path|redacted|defanged-uri:))", st[col_pos + 1 : e])
+
+        if not ok and _non_port_col(scan_end):
+            ok = True
+            ok_pos = col_pos
+        if not ok:
+            return None
+        end = _split_balanced_tag_url_end(st, after_idx, run_end, run_last_at, auth_at_memo)
+        if end <= after_idx or ok_pos >= end or (at_pos >= 0 and at_pos + 1 >= end and not _non_port_col(at_pos)):
+            return None
+        lead_sep = " " if (m.start() > 0 and (st[m.start() - 1] == "@" or _has_field_proto_rel_head(st, m.start()))) else ""
+        sep = " " if (end < len(st) and (st[end] in "<>" or (end < run_end and st[end] in ")]}|" and run_last_at > end))) else ""
+        return (f"{lead_sep}UNC://[redacted]{sep}", end)
+
+    field_danger_ws_end = -1
+    fld_danger_q_cache: list[Any] = [-1, -1, [-1, -1, -1, -1]]
+
+    def _field_danger_bal(
+        st: str, m: re.Match[str], after_idx: int, run_end: int, run_last_at: int, auth_at_memo: list[int]
+    ) -> tuple[str, int] | None:
+        nonlocal field_danger_ws_end
+        if _is_tag_in_alpha_scheme_prefix(st, m.start()):
+            return None
+        if any(c.isspace() for c in m.group(0)) and m.start() >= 3 and st[m.start() - 3 : m.start()] == "://":
+            return None
+        if run_end <= after_idx and after_idx < len(st) and st[after_idx] in "'\"":
+            q_end = _scan_tag_quoted_uri_end(st, after_idx, m.start(), fld_danger_q_cache)
+            if q_end > after_idx:
+                sep_q = " " if (q_end < len(st) and st[q_end] in "<>") else ""
+                return (f"{m.group(1).lower()}:[redacted]{sep_q}", q_end)
+        eff_end = run_end
+        if not (m.start() > 0 and st[m.start() - 1] == "<") and run_end < len(st) and st[run_end] in "<>":
+            if field_danger_ws_end <= run_end:
+                p = run_end
+                while p < len(st) and st[p] not in " \t\n\r\"'":
+                    p += 1
+                field_danger_ws_end = p
+            eff_end = field_danger_ws_end
+        if st.startswith("[redacted]", after_idx) and (after_idx + 10 >= eff_end or st[after_idx + 10] in ")]}|"):
+            return None
+        end = _split_balanced_tag_url_end(st, after_idx, eff_end, run_last_at, auth_at_memo)
+        sep = " " if (end < len(st) and st[end] in "<>") else ""
+        return (f"{m.group(1).lower()}:[redacted]{sep}", end)
+
+    s = _run_field_url_pass(s)
+    s = _replace_tag_balanced(s, _RE_TAG_PROTO_REL, _field_proto_bal, need_at=True)
+    before_danger = s
+    s = _replace_tag_balanced(s, _RE_TAG_DANGEROUS, _field_danger_bal, need_at=True)
+    if s != before_danger:
+        s = _run_field_url_pass(s)
+    if "\\\\" in s:
+        s = _replace_tag_balanced(s, _RE_TAG_UNC_PREFIX, _field_unc_bal, need_at=True)
+    s = re.sub(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/](?![\\/])(?:(?:[^\\/\s\"'<>|):]|:(?![\\/]{2}))+[\\/])+((?:[^\\/\s\"'<>|):]|:(?![\\/]{2}))+)", r"[local-path]/\1", s)
+
+    def _redact_posix(m: re.Match[str]) -> str:
+        parts = [p for p in re.split(r"[\\/]+", m.group(0)) if p]
+        base = parts[-1] if parts else "redacted"
+        if len(base) > 64:
+            cut = 64
+            lb = base.rfind("[", 0, cut)
+            if lb != -1:
+                rb = base.find("]", lb)
+                if rb >= cut:
+                    cut = (rb + 1) if (rb - lb <= 24) else lb
+            base = base[:cut] or "redacted"
+        return f"[local-path]/{base}"
+
+    s = re.sub(r"(?<![A-Za-z0-9._-])/(?:Users|home|root|private/var|var/folders|etc)/(?:[^\s\"'<>|):]|:(?!//))+", _redact_posix, s, flags=re.I)
+    s = s.replace("<|", "< |").replace("|>", "| >")
+    s = re.sub(r"<<\s*(/?\s*SYS)\s*>>", r"< <\1> >", s, flags=re.I)
+    s = re.sub(r"\[\s*(/?\s*INST)\s*\]", r"[ \1 ]", s, flags=re.I)
     s = re.sub(
-        r"(?<![A-Za-z0-9])(?:(?:https?|wss?|ftp|file):[\\/]+|[A-Za-z][A-Za-z0-9+.-]{1,24}:[\\/]{2,})[^\s\"'<>|)]+",
-        lambda m: _redact_single_target(m.group(0)),
+        r"<\s*(/?)\s*(sophon_untrusted_document|untrusted_document_data|untrusted_document_context|system-reminder|system_prompt|prompt_injection|system|assistant|user|developer|tool_call|tool_result|tool_response|function_calls?|invoke|instructions?)",
+        r"< \1\2",
         s,
         flags=re.I,
     )
-    s = re.sub(
-        r"(?<![A-Za-z0-9:/\\])//(?:[^\s/?#\"'<>|)\\]*@(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(?::\d+)?(?:[/?#\\][^\s\"'<>|)]*)?|[A-Za-z0-9._-]+/[^\s\"'<>|)]+)",
-        "UNC://[redacted]",
-        s,
-    )
-    s = re.sub(
-        r"(?<![A-Za-z0-9:/\\])\\\\(?:[^\s\\/\"'<>|)]*@[^\s\"'<>|)]+|[^\s\\/\"'<>|)]+\\[^\s\"'<>|)]*)",
-        "UNC://[redacted]",
-        s,
-    )
-    s = re.sub(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/](?![\\/])(?:[^\\/\s\"'<>|)]+[\\/])+([^\\/\s\"'<>|)]+)", r"[local-path]/\1", s)
-
-    def _redact_posix(m: re.Match[str]) -> str:
-        parts = [p for p in m.group(0).split("/") if p]
-        base = parts[-1][:64] if parts else "redacted"
-        return f"[local-path]/{base}"
-
-    s = re.sub(r"(?<![A-Za-z0-9._-])/(?:Users|home|root|private/var|var/folders|etc)/[^\s\"'<>|)]+", _redact_posix, s, flags=re.I)
-    return s[:max_len]
+    return re.sub(r"\s+", " ", s).strip()
 
 
 def _mask_meta_identity(raw: Any) -> str:

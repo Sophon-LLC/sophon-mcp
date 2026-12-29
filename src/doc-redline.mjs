@@ -45,6 +45,7 @@ import {
 import {
   normalizeVisibleTextForPrepare,
   collectInjectionSpansForPrepare,
+  collectOrphanCredSpansForPrepare,
   defangResidualFenceAndUrlsForPrepare,
 } from './doc-injection.mjs';
 
@@ -108,6 +109,7 @@ const DEFAULT_MAX_PREVIEW_TOKENS = 1200;
 const MIN_PREVIEW_TOKENS = 128;
 const MAX_PREVIEW_TOKENS = 8000;
 const MAX_REDLINE_EVENTS = 500;
+const MAX_RAW_REDLINE_EVENTS = 4000;
 const MAX_COMMENTS = 500;
 const MAX_FINDINGS = 200;
 const MAX_PREVIEW_PARAS = 80;
@@ -149,7 +151,7 @@ const FORMATTING_CHANGE_TAGS = new Set([
 const NON_TEXT_CHILD_TAGS = new Set(['drawing', 'pict', 'object', 'tbl', 'oleobject']);
 
 const RE_COMPLETE_SOPHON_TOKEN =
-  /\[(?:REDACTED:[^\]]+|STRIPPED_INJECTION:[^\]]+|HTML_COMMENT_OPEN|HTML_COMMENT_CLOSE|HTML_TAG_DEFANGED|SOPHON_FENCE_TOKEN|DEFANGED_DELIMITER|defanged-uri:[^\]]+|heading)\]|\[img:|\[html-img|UNC:\/\/\[redacted\]/g;
+  /[A-Za-z][A-Za-z0-9+.-]{0,31}:\/\/\[redacted\](?:\/\.\.\.)?|\[(?:REDACTED:[^\]]+|STRIPPED_INJECTION:[^\]]+|HTML_COMMENT_OPEN|HTML_COMMENT_CLOSE|HTML_TAG_DEFANGED|SOPHON_FENCE_TOKEN|DEFANGED_DELIMITER|defanged-uri:[^\]]+|heading|html-img|redacted)\]|\[img:/g;
 
 function asciiCiRegex(pattern, extraFlags = 'gu') {
   let out = '';
@@ -384,7 +386,12 @@ function defangRedlineAnchor(raw, fctx = null) {
   if (!s) return 'document';
   const ctx = fctx || { injCounter: { count: 0 }, piiCounter: { count: 0 }, recordSecurityFinding: null };
   let a = sanitizeRedlineField(s, ctx, 160).text;
-  a = a.replace(/[`|]/g, '_').replace(/[\r\n]+/g, ' ').replace(/ {2,}/g, ' ').trim();
+  const cleaned = a.replace(/[`|]/g, '_').replace(/[\r\n]+/g, ' ').replace(/ {2,}/g, ' ').trim();
+  if (cleaned !== a) {
+    a = sanitizeRedlineField(cleaned, ctx, 160).text.replace(/[`|]/g, '_').replace(/[\r\n]+/g, ' ').replace(/ {2,}/g, ' ').trim();
+  } else {
+    a = cleaned;
+  }
   return a || 'document';
 }
 
@@ -443,6 +450,45 @@ function safeTruncatePreserveTokens(text, maxCp) {
   return prefix ? `${prefix}…` : '…';
 }
 
+function safeTailPreserveTokens(text, maxCp) {
+  if (!text) return '';
+  const cps = Array.from(text);
+  if (cps.length <= maxCp) return text;
+  let start = cps.length - maxCp;
+  if (text.includes('[')) {
+    const utf16ToCp = new Int32Array(text.length + 1);
+    let cpPos = 0;
+    for (let u = 0; u < text.length; ) {
+      utf16ToCp[u] = cpPos;
+      const code = text.charCodeAt(u);
+      if (code >= 0xd800 && code <= 0xdbff && u + 1 < text.length) {
+        const lo = text.charCodeAt(u + 1);
+        if (lo >= 0xdc00 && lo <= 0xdfff) {
+          utf16ToCp[u + 1] = cpPos;
+          u += 2;
+          cpPos += 1;
+          continue;
+        }
+      }
+      u += 1;
+      cpPos += 1;
+    }
+    utf16ToCp[text.length] = cpPos;
+    RE_COMPLETE_SOPHON_TOKEN.lastIndex = 0;
+    let m;
+    while ((m = RE_COMPLETE_SOPHON_TOKEN.exec(text)) !== null) {
+      const sCp = utf16ToCp[m.index];
+      const eCp = utf16ToCp[m.index + m[0].length];
+      if (sCp < start && start < eCp) {
+        start = eCp;
+        break;
+      }
+      if (sCp >= start) break;
+    }
+  }
+  return cps.slice(start).join('').trimStart();
+}
+
 function truncateByTokenBudget(text, maxTokens) {
   if (!text) return '';
   if (estimateTokens(text) <= maxTokens) return text;
@@ -471,7 +517,7 @@ function truncateByTokenBudget(text, maxTokens) {
  * payloads, neutralizes residual fences (including SOPHON_REDLINE_REPORT), HTML exfil tags & URLs,
  * and collapses newlines so Markdown digest forgery is impossible.
  */
-function sanitizeRedlineField(rawText, ctx, maxCp = MAX_FIELD_CP) {
+function sanitizeRedlineField(rawText, ctx, maxCp = MAX_FIELD_CP, fromTail = false) {
   const raw = String(rawText === undefined || rawText === null ? '' : rawText);
   if (!raw) return { text: '', hadSecurityHit: false, securityKinds: [] };
 
@@ -494,9 +540,11 @@ function sanitizeRedlineField(rawText, ctx, maxCp = MAX_FIELD_CP) {
     }
   }
 
-  // 2. Normalize visible text (strips stealth/control chars, collapses whitespace safely)
+  // 2. Normalize visible text (strips stealth/control chars) and collapse newlines BEFORE
+  // PII/injection/defang convergence so newline-split PII (PAN/IBAN) & directives never bypass detection
   const norm = normalizeVisibleTextForPrepare(raw);
-  let text = norm.text;
+  const normSingleLine = norm.text ? norm.text.replace(/[\r\n]+/g, ' ').replace(/ {2,}/g, ' ').trim() : '';
+  let text = normSingleLine;
 
   // 3. Simultaneous PII + Prompt-Injection span collection and union-interval merge
   if (text) {
@@ -567,18 +615,118 @@ function sanitizeRedlineField(rawText, ctx, maxCp = MAX_FIELD_CP) {
     }
   }
 
-  // 5. Residual HTML comments, Sophon fence tokens (incl. REDLINE_REPORT), HTML exfil tags, markdown beacons & credentialed URLs
+  // 5. Joint fixpoint convergence over {fence/URL/HTML defang, multi-pass injection stripping, zero-echo PII masking}
   if (text) {
-    let defanged = defangResidualFenceAndUrlsForPrepare(text);
-    RE_REDLINE_FENCE.lastIndex = 0;
-    defanged = defanged.replace(RE_REDLINE_FENCE, '[SOPHON_FENCE_TOKEN]');
-    RE_HTML_EXFIL_TAG.lastIndex = 0;
-    defanged = defanged.replace(RE_HTML_EXFIL_TAG, '[HTML_TAG_DEFANGED]');
-    if (defanged !== text) {
-      text = defanged;
-      if (!securityKinds.some((k) => k.startsWith('injection:'))) {
-        securityKinds.push('defanged_fence_or_uri');
-        bumpSev('high');
+    const applyRedlineDefang = (inp) => {
+      let d = inp;
+      RE_REDLINE_FENCE.lastIndex = 0;
+      d = d.replace(RE_REDLINE_FENCE, '[SOPHON_FENCE_TOKEN]');
+      d = defangResidualFenceAndUrlsForPrepare(d);
+      RE_HTML_EXFIL_TAG.lastIndex = 0;
+      d = d.replace(RE_HTML_EXFIL_TAG, '[HTML_TAG_DEFANGED]');
+      return d.replace(/[\r\n]+/g, ' ').replace(/ {2,}/g, ' ').trim();
+    };
+    const convergeRedlineInj = () => {
+      if (!text) return false;
+      let changed = false;
+      for (let pass = 0; pass < 32; pass += 1) {
+        const postInj = collectInjectionSpansForPrepare(text);
+        if (postInj.length === 0) break;
+        postInj.sort((a, b) => a.start - b.start || (b.end - b.start) - (a.end - a.start) || compareCodepoints(a.rule_id, b.rule_id));
+        const merged = [];
+        for (const sp of postInj) {
+          const last = merged.length > 0 ? merged[merged.length - 1] : null;
+          if (last && sp.start < last.end) {
+            if (sp.end > last.end) last.end = sp.end;
+          } else {
+            merged.push({ start: sp.start, end: sp.end, rule_id: sp.rule_id });
+          }
+        }
+        const out2 = [];
+        let cur2 = 0;
+        for (const sp of merged) {
+          if (sp.start > cur2) out2.push(text.slice(cur2, sp.start));
+          ctx.injCounter.count += 1;
+          out2.push(`[STRIPPED_INJECTION:${sp.rule_id}#${ctx.injCounter.count}]`);
+          securityKinds.push(`injection:${sp.rule_id}`);
+          bumpSev('critical');
+          cur2 = sp.end;
+        }
+        if (cur2 < text.length) out2.push(text.slice(cur2));
+        const nextText = out2.join('');
+        if (nextText === text) break;
+        text = nextText;
+        changed = true;
+      }
+      const remInj = collectInjectionSpansForPrepare(text);
+      if (remInj.length > 0) {
+        remInj.sort((a, b) => (a.severity === 'high' ? 0 : 1) - (b.severity === 'high' ? 0 : 1) || a.start - b.start || compareCodepoints(a.rule_id, b.rule_id));
+        ctx.injCounter.count += 1;
+        text = `[STRIPPED_INJECTION:${remInj[0].rule_id}#${ctx.injCounter.count}]`;
+        securityKinds.push(`injection:${remInj[0].rule_id}`);
+        bumpSev('critical');
+        changed = true;
+      }
+      return changed;
+    };
+    const applyRedlinePii = () => {
+      if (!text) return false;
+      const postPii = maskVisibleTextPiiForPrepare(text, ctx.piiCounter);
+      if (postPii.maskedSpans.length === 0) return false;
+      text = postPii.text;
+      for (const p of postPii.maskedSpans) {
+        securityKinds.push(`pii:${p.rule_id}`);
+        bumpSev(p.severity === 'high' ? 'critical' : 'high');
+      }
+      return true;
+    };
+    let injDirty = text !== normSingleLine;
+    let piiDirty = false;
+    for (let jPass = 0; jPass < 16; jPass += 1) {
+      let jChanged = false;
+      const defanged = applyRedlineDefang(text);
+      if (defanged !== text) {
+        text = defanged;
+        if (!securityKinds.some((k) => k.startsWith('injection:'))) {
+          securityKinds.push('defanged_fence_or_uri');
+          bumpSev('high');
+        }
+        piiDirty = true;
+        injDirty = true;
+        jChanged = true;
+      }
+      if (piiDirty) {
+        piiDirty = false;
+        if (applyRedlinePii()) {
+          injDirty = true;
+          jChanged = true;
+        }
+      }
+      if (injDirty) {
+        injDirty = false;
+        if (convergeRedlineInj()) {
+          piiDirty = true;
+          jChanged = true;
+        }
+      }
+      if (!jChanged && !injDirty && !piiDirty) break;
+    }
+    if (text && (injDirty || piiDirty)) {
+      if (applyRedlinePii()) text = applyRedlineDefang(text);
+      if (convergeRedlineInj()) text = applyRedlineDefang(text);
+      const remPii = collectPiiSpansForPrepare(text);
+      if (remPii.length > 0) {
+        ctx.piiCounter.count += 1;
+        text = `[REDACTED:${remPii[0].rule_id}#${ctx.piiCounter.count}]`;
+        securityKinds.push(`pii:${remPii[0].rule_id}`);
+        bumpSev(remPii[0].severity === 'high' ? 'critical' : 'high');
+      }
+      const remInj = collectInjectionSpansForPrepare(text);
+      if (remInj.length > 0) {
+        ctx.injCounter.count += 1;
+        text = `[STRIPPED_INJECTION:${remInj[0].rule_id}#${ctx.injCounter.count}]`;
+        securityKinds.push(`injection:${remInj[0].rule_id}`);
+        bumpSev('critical');
       }
     }
   }
@@ -590,7 +738,7 @@ function sanitizeRedlineField(rawText, ctx, maxCp = MAX_FIELD_CP) {
 
   // 7. Bound length without splitting replacement tokens or surrogate pairs
   if (maxCp > 0) {
-    text = safeTruncatePreserveTokens(text, maxCp);
+    text = fromTail ? safeTailPreserveTokens(text, maxCp) : safeTruncatePreserveTokens(text, maxCp);
   }
 
   const dedupKinds = Array.from(new Set(securityKinds)).sort(compareCodepoints);
@@ -1246,10 +1394,227 @@ function parseRelsMap(relsXml, state) {
   return map;
 }
 
+const REDLINE_ZERO_WIDTH_ALL = new Set([
+  0x00ad, 0x034f, 0x180e, 0x200b, 0x200c, 0x200d, 0x200e, 0x200f, 0x2060, 0x2061, 0x2062, 0x2063, 0x2064, 0xfeff,
+]);
+const REDLINE_BIDI_CONTROLS = new Set([
+  0x061c, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069,
+]);
+
+function isRedlineStealthCp(cp) {
+  return (
+    (cp >= 0xe0000 && cp <= 0xe007f) ||
+    (cp >= 0xfe00 && cp <= 0xfe0f) ||
+    (cp >= 0xe0100 && cp <= 0xe01ef) ||
+    REDLINE_ZERO_WIDTH_ALL.has(cp) ||
+    REDLINE_BIDI_CONTROLS.has(cp) ||
+    (cp >= 0x80 && cp <= 0x9f) ||
+    (cp < 0x20 && cp !== 0x09 && cp !== 0x0a && cp !== 0x0d) ||
+    cp === 0x7f
+  );
+}
+
+function isRedlineWsCp(cp) {
+  return (
+    cp === 0x09 ||
+    cp === 0x0a ||
+    cp === 0x0b ||
+    cp === 0x0c ||
+    cp === 0x0d ||
+    cp === 0x20 ||
+    cp === 0x00a0 ||
+    cp === 0x1680 ||
+    (cp >= 0x2000 && cp <= 0x200a) ||
+    cp === 0x2028 ||
+    cp === 0x2029 ||
+    cp === 0x202f ||
+    cp === 0x205f ||
+    cp === 0x3000
+  );
+}
+
+function stripStealthWithOffsets(raw) {
+  let clean = '';
+  const mapStart = [];
+  const mapEnd = [];
+  for (let u = 0; u < raw.length; ) {
+    const cp = raw.codePointAt(u);
+    const step = cp > 0xffff ? 2 : 1;
+    if (!isRedlineStealthCp(cp)) {
+      clean += raw.slice(u, u + step);
+      mapStart.push(u);
+      mapEnd.push(u + step);
+      if (step === 2) {
+        mapStart.push(u);
+        mapEnd.push(u + step);
+      }
+    }
+    u += step;
+  }
+  return { clean, mapStart, mapEnd };
+}
+
+function maskCrossSegmentSecrets(normSegs, anchorBase, state) {
+  if (normSegs.length < 2) return;
+  const stripped = normSegs.map((s) => (s.nonText || !s.text ? null : stripStealthWithOffsets(s.text)));
+  const views = [];
+  const seenSig = new Set();
+  const addView = (indices) => {
+    if (indices.length < 2) return;
+    const sig = indices.join(',');
+    if (seenSig.has(sig)) return;
+    seenSig.add(sig);
+    views.push(indices);
+  };
+  addView(
+    normSegs
+      .map((s, idx) =>
+        !s.nonText &&
+        stripped[idx] &&
+        stripped[idx].clean &&
+        (s.inAccept !== undefined ? s.inAccept : s.type === 'plain' || (!s.nested && (s.type === 'ins' || s.type === 'moveTo')))
+          ? idx
+          : -1,
+      )
+      .filter((i) => i >= 0),
+  );
+  addView(
+    normSegs
+      .map((s, idx) =>
+        !s.nonText &&
+        stripped[idx] &&
+        stripped[idx].clean &&
+        (s.inReject !== undefined ? s.inReject : s.type === 'plain' || (!s.nested && (s.type === 'del' || s.type === 'moveFrom')))
+          ? idx
+          : -1,
+      )
+      .filter((i) => i >= 0),
+  );
+  addView(normSegs.map((s, idx) => (!s.nonText && stripped[idx] && stripped[idx].clean && s.type === 'plain' ? idx : -1)).filter((i) => i >= 0));
+  addView(normSegs.map((s, idx) => (!s.nonText && stripped[idx] && stripped[idx].clean ? idx : -1)).filter((i) => i >= 0));
+
+  const segMasks = new Map();
+  const hitKinds = new Set();
+  let maxSev = null;
+  const sevRank = { low: 1, medium: 2, high: 3, critical: 4 };
+  const bumpSev = (sev) => {
+    if (!maxSev || (sevRank[sev] || 0) > (sevRank[maxSev] || 0)) maxSev = sev;
+  };
+
+  for (const idxs of views) {
+    const pieces = [];
+    const bounds = [];
+    let off = 0;
+    for (const segIdx of idxs) {
+      const c = stripped[segIdx].clean;
+      pieces.push(c);
+      bounds.push({ segIdx, start: off, end: off + c.length });
+      off += c.length;
+    }
+    const viewText = pieces.join('');
+    if (!viewText) continue;
+    const piiSpans = collectPiiSpansForPrepare(viewText);
+    const orphanSpans = collectOrphanCredSpansForPrepare(viewText);
+    const injSpans = collectInjectionSpansForPrepare(viewText);
+    if (piiSpans.length === 0 && orphanSpans.length === 0 && injSpans.length === 0) continue;
+    const allSpans = [
+      ...piiSpans.map((sp) => ({ ...sp, _kind: `pii:${sp.rule_id}`, _sev: sp.severity === 'high' ? 'critical' : 'high' })),
+      ...orphanSpans.map((sp) => ({ ...sp, _kind: `pii:${sp.rule_id}`, _sev: 'critical' })),
+      ...injSpans.map((sp) => ({ ...sp, _kind: `injection:${sp.rule_id}`, _sev: 'critical' })),
+    ];
+    for (const sp of allSpans) {
+      let lo = 0;
+      let hi = bounds.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (bounds[mid].end <= sp.start) lo = mid + 1;
+        else hi = mid;
+      }
+      const touched = [];
+      for (let bi = lo; bi < bounds.length; bi += 1) {
+        const b = bounds[bi];
+        if (b.start >= sp.end) break;
+        touched.push(b);
+      }
+      if (touched.length < 2) continue;
+      hitKinds.add(sp._kind);
+      bumpSev(sp._sev);
+      for (const b of touched) {
+        const ls = Math.max(sp.start, b.start) - b.start;
+        const le = Math.min(sp.end, b.end) - b.start;
+        if (le <= ls) continue;
+        const st = stripped[b.segIdx];
+        const rs = st.mapStart[ls];
+        const re = st.mapEnd[le - 1];
+        if (!segMasks.has(b.segIdx)) segMasks.set(b.segIdx, []);
+        segMasks.get(b.segIdx).push([rs, re]);
+      }
+    }
+  }
+
+  if (segMasks.size === 0) return false;
+  for (const [segIdx, rawRanges] of segMasks.entries()) {
+    rawRanges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const merged = [];
+    for (const [a, b] of rawRanges) {
+      if (merged.length > 0 && a <= merged[merged.length - 1][1]) {
+        if (b > merged[merged.length - 1][1]) merged[merged.length - 1][1] = b;
+      } else {
+        merged.push([a, b]);
+      }
+    }
+    const raw = normSegs[segIdx].text;
+    let out = '';
+    let cur = 0;
+    for (const [a, b] of merged) {
+      const slice = raw.slice(a, b);
+      const uni = scanUnicodeText(slice);
+      if (uni && (uni.total_hidden || 0) > 0) {
+        if ((uni.counts?.unicode_tag || 0) > 0 || (uni.counts?.bidi_control || 0) > 0) {
+          hitKinds.add('invisible_unicode_stealth');
+          bumpSev('critical');
+        } else if ((uni.counts?.zero_width || 0) >= 3) {
+          hitKinds.add('invisible_zero_width_cluster');
+          bumpSev('high');
+        }
+      }
+      if (a > cur) out += raw.slice(cur, a);
+      state.seamMaskSeq += 1;
+      out += `[REDACTED:SOPHON-REDLINE-006#${state.seamMaskSeq}]`;
+      cur = b;
+    }
+    if (cur < raw.length) out += raw.slice(cur);
+    normSegs[segIdx].text = out;
+  }
+  state.seamSecurityHits.push({
+    anchor: anchorBase,
+    severity: maxSev || 'critical',
+    kinds: Array.from(hitKinds).sort(compareCodepoints),
+  });
+  return true;
+}
+
+function finalizeCommentQuotes(state) {
+  const out = new Map();
+  for (const [cid, st] of state.commentQuoteState.entries()) {
+    let q = st.parts.join('');
+    if (st.hitCap && q && !q.endsWith(' ')) {
+      const lastSp = q.lastIndexOf(' ');
+      const trimmed = lastSp >= 0 ? q.slice(0, lastSp) : '';
+      q = trimmed || st.invPrefix;
+    }
+    out.set(cid, q);
+  }
+  return out;
+}
+
 function collapseWsPreserveEnds(raw) {
   if (!raw) return '';
   return raw.replace(/[ \t\r\n]+/g, ' ');
 }
+
+const MAX_RAW_COMMENT_QUOTE_CP = 4096;
+const MAX_STORED_COMMENT_INV_CP = 16;
 
 function parseDocxPart(partPath, rawXml, state) {
   if (!checkXmlBudget(rawXml, state)) return;
@@ -1257,47 +1622,109 @@ function parseDocxPart(partPath, rawXml, state) {
 
   const paraStack = [];
   const changeStack = []; // { kind, id, author, date, textParts: [], nested: bool, hasNonTextChild: bool }
-  const activeCommentIds = [];
-  const commentQuoteCps = state.commentQuoteCps;
+  const activeCommentSet = new Set();
+  let activeCommentSnap = null;
+  let commentSnapVer = 0;
+  let totalSegmentCommentRefs = 0;
+  const getActiveCommentSnap = () => {
+    if (activeCommentSet.size === 0) return null;
+    if (!activeCommentSnap) {
+      commentSnapVer += 1;
+      activeCommentSnap = { ids: Array.from(activeCommentSet), key: String(commentSnapVer) };
+    }
+    return activeCommentSnap;
+  };
   let inText = false;
   let inDelText = false;
   let inDelInstrText = false;
   let inInstrText = false;
   let pCounter = 0;
 
-  const appendCommentQuote = (chunk) => {
-    if (!chunk || activeCommentIds.length === 0) return;
-    for (const cid of activeCommentIds) {
-      const curCps = commentQuoteCps.get(cid) || 0;
-      if (curCps < MAX_ANCHOR_QUOTE_CP * 2) {
-        const existing = state.commentQuotes.get(cid) || '';
-        const chunkCps = Array.from(chunk);
-        const take = Math.min(chunkCps.length, MAX_ANCHOR_QUOTE_CP * 2 - curCps);
-        state.commentQuotes.set(cid, existing + chunkCps.slice(0, take).join(''));
-        commentQuoteCps.set(cid, curCps + take);
+  const appendCommentQuote = (chunk, cids = null) => {
+    const ids = cids === null ? (getActiveCommentSnap()?.ids || null) : cids;
+    if (!chunk || !ids || ids.length === 0) return;
+    for (const cid of ids) {
+      let st = state.commentQuoteState.get(cid);
+      if (!st) {
+        st = { parts: [], visibleCps: 0, invCps: 0, invPrefix: '', lastWasWs: true, hitCap: false };
+        state.commentQuoteState.set(cid, st);
+      }
+      if (st.hitCap) continue;
+      for (const ch of chunk) {
+        const cp = ch.codePointAt(0);
+        if (isRedlineStealthCp(cp)) {
+          if (st.invCps < MAX_STORED_COMMENT_INV_CP) {
+            st.parts.push(ch);
+            st.invPrefix += ch;
+            st.invCps += 1;
+          }
+          continue;
+        }
+        if (isRedlineWsCp(cp)) {
+          if (!st.lastWasWs && st.visibleCps > 0) {
+            if (st.visibleCps >= MAX_RAW_COMMENT_QUOTE_CP) {
+              st.hitCap = true;
+              break;
+            }
+            st.parts.push(' ');
+            st.visibleCps += 1;
+            st.lastWasWs = true;
+          }
+          continue;
+        }
+        if (st.visibleCps >= MAX_RAW_COMMENT_QUOTE_CP) {
+          st.hitCap = true;
+          break;
+        }
+        st.parts.push(ch);
+        st.visibleCps += 1;
+        st.lastWasWs = false;
       }
     }
   };
 
   const hasAncestorKind = (kinds) => changeStack.some((c) => kinds.includes(c.kind));
 
-  const emitChangeTextToPara = (chg, chunkText) => {
-    if (!chunkText) return;
+  const emitChangeTextToPara = (chg, chunkText, snap = undefined) => {
+    if (!chunkText || state.eventCapExceeded) return;
+    const cSnap = snap === undefined ? getActiveCommentSnap() : snap;
     if (paraStack.length > 0) {
-      paraStack[paraStack.length - 1].segments.push({
+      const p = paraStack[paraStack.length - 1];
+      const prev = p.segments.length > 0 ? p.segments[p.segments.length - 1] : null;
+      if (!prev || prev.type !== chg.kind) {
+        p.nonCoalescedChanges += 1;
+        if (state.rawRedlines.length + Math.floor(p.nonCoalescedChanges / 2) > MAX_RAW_REDLINE_EVENTS) {
+          state.eventCapExceeded = true;
+          return;
+        }
+      }
+      if (cSnap) {
+        totalSegmentCommentRefs += cSnap.ids.length;
+        if (totalSegmentCommentRefs > 200000) {
+          state.eventCapExceeded = true;
+          return;
+        }
+      }
+      p.segments.push({
         type: chg.kind,
         id: chg.id,
         author: chg.author,
         date: chg.date,
         text: chunkText,
         nested: chg.nested,
+        inAccept: chg.inAccept,
+        inReject: chg.inReject,
+        commentIds: cSnap ? cSnap.ids : null,
+        commentKey: cSnap ? cSnap.key : '',
       });
     }
   };
 
   const appendText = (chunk, isDelTag) => {
-    if (!chunk) return;
-    appendCommentQuote(chunk);
+    if (!chunk || state.eventCapExceeded) return;
+    if (paraStack.length === 0) {
+      appendCommentQuote(chunk, null);
+    }
     if (changeStack.length > 0) {
       const top = changeStack[changeStack.length - 1];
       top.textParts.push(chunk);
@@ -1311,28 +1738,52 @@ function parseDocxPart(partPath, rawXml, state) {
     if (isDelTag) return;
     if (paraStack.length > 0) {
       const p = paraStack[paraStack.length - 1];
-      p.segments.push({ type: 'plain', text: chunk });
+      const cSnap = getActiveCommentSnap();
+      if (cSnap) {
+        totalSegmentCommentRefs += cSnap.ids.length;
+        if (totalSegmentCommentRefs > 200000) {
+          state.eventCapExceeded = true;
+          return;
+        }
+      }
+      p.segments.push({
+        type: 'plain',
+        text: chunk,
+        inAccept: true,
+        inReject: true,
+        commentIds: cSnap ? cSnap.ids : null,
+        commentKey: cSnap ? cSnap.key : '',
+      });
       p.acceptParts.push(chunk);
       p.rejectParts.push(chunk);
     }
   };
 
   const finalizeParagraph = (p) => {
+    if (state.eventCapExceeded) return null;
+    if (p.leadingCommentIds && p.leadingCommentIds.length > 0) {
+      appendCommentQuote(' ', p.leadingCommentIds);
+    }
     const segs = p.segments;
-    if (!segs.some((s) => s.type !== 'plain')) return;
+    const hasChanges = segs.some((s) => s.type !== 'plain');
     const anchorBase = `${partPath}#para:${p.index}`;
 
-    // Merge adjacent plain segments AND coalesce adjacent same-type (ins/del/moveFrom/moveTo) segments so split secrets/words are united
+    // Merge adjacent plain segments AND coalesce adjacent same-type (ins/del/moveFrom/moveTo) segments
+    // when comment membership matches so split secrets/words are united without smearing comment boundaries.
     const normSegs = [];
     for (const s of segs) {
       const prev = normSegs.length > 0 ? normSegs[normSegs.length - 1] : null;
-      if (s.type === 'plain' && prev && prev.type === 'plain') {
+      const sameComment = prev && (prev.commentKey || '') === (s.commentKey || '');
+      if (s.type === 'plain' && prev && prev.type === 'plain' && sameComment) {
         prev.text += s.text;
       } else if (
         (s.type === 'ins' || s.type === 'del' || s.type === 'moveTo' || s.type === 'moveFrom') &&
         prev &&
         prev.type === s.type &&
+        sameComment &&
         Boolean(prev.nested) === Boolean(s.nested) &&
+        Boolean(prev.inAccept) === Boolean(s.inAccept) &&
+        Boolean(prev.inReject) === Boolean(s.inReject) &&
         !s.nonText &&
         !prev.nonText
       ) {
@@ -1347,34 +1798,134 @@ function parseDocxPart(partPath, rawXml, state) {
       }
     }
 
-    // Context helper: collapses runs of whitespace BEFORE slicing to MAX_CONTEXT_CP (prevents 120-space starvation)
-    // For nested changes (e.g., <w:del> inside <w:ins>), include enclosing non-nested <w:ins> context so polarity flips are caught!
-    const prefixAt = (idx, forNested) => {
-      let acc = '';
-      for (let j = idx - 1; j >= 0 && cpLength(acc) < MAX_CONTEXT_CP * 2; j -= 1) {
-        const s = normSegs[j];
-        if ((s.type === 'plain' || (forNested && s.type === 'ins' && !s.nested)) && s.text) {
-          acc = collapseWsPreserveEnds(s.text) + acc;
+    if (hasChanges) {
+      let estEvents = 0;
+      let ei = 0;
+      while (ei < normSegs.length) {
+        const ec = normSegs[ei];
+        if (ec.type === 'plain') { ei += 1; continue; }
+        let eni = ei + 1;
+        while (eni < normSegs.length && normSegs[eni].type === 'plain' && /^\s*$/.test(normSegs[eni].text)) eni += 1;
+        const en = eni < normSegs.length ? normSegs[eni] : null;
+        if (en && !ec.nested && !en.nested && !ec.nonText && !en.nonText && ((ec.type === 'del' && en.type === 'ins') || (ec.type === 'ins' && en.type === 'del'))) {
+          if ((ec.text || '').trim() || (en.text || '').trim()) estEvents += 1;
+          ei = eni + 1;
+        } else {
+          if ((ec.text || '').length > 0 || ec.nonText) estEvents += 1;
+          ei += 1;
+        }
+        if (state.rawRedlines.length + estEvents > MAX_RAW_REDLINE_EVENTS) {
+          state.eventCapExceeded = true;
+          return null;
         }
       }
-      acc = collapseWsPreserveEnds(acc);
-      return tailCodepoints(acc, MAX_CONTEXT_CP);
+    }
+
+    const hasCommentSplit = normSegs.length >= 2 && normSegs.some((s) => s.commentIds && s.commentIds.length > 0);
+    // Mask cross-segment secrets/injections across accept/reject/plain/linear views BEFORE context & comment-quote extraction
+    // so sibling redlines, nested del/ins, paragraph previews, and comment ranges can never bisect a split secret into clear text.
+    const hadCrossMask = (hasChanges || hasCommentSplit) ? maskCrossSegmentSecrets(normSegs, anchorBase, state) : false;
+
+    for (const seg of normSegs) {
+      if (seg.commentIds && seg.commentIds.length > 0 && seg.text) {
+        appendCommentQuote(seg.text, seg.commentIds);
+      }
+    }
+    if (!hasChanges) return null;
+
+    // Context helper: O(L) precomputed codepoint/whitespace index per paragraph (O(1) per redline)
+    // expanding to whole non-whitespace token boundaries (up to 2048 cp) BEFORE sanitization
+    // so credentialed URLs/tokens straddling the 120-cp boundary are never bisected before Zero-Echo masking.
+    const MAX_RAW_CONTEXT_CP = 2048;
+    const buildCtxIndex = (includeIns) => {
+      const cps = [];
+      const segStart = new Int32Array(normSegs.length + 1);
+      let prevIncluded = false;
+      for (let k = 0; k < normSegs.length; k += 1) {
+        segStart[k] = cps.length;
+        const s = normSegs[k];
+        if ((s.type === 'plain' || (includeIns && s.type === 'ins' && !s.nested)) && s.text) {
+          let t = collapseWsPreserveEnds(s.text);
+          if (t) {
+            if (prevIncluded && cps.length > 0 && cps[cps.length - 1] === ' ' && t[0] === ' ') t = t.slice(1);
+            for (const ch of t) cps.push(ch);
+            prevIncluded = true;
+          }
+        } else {
+          prevIncluded = false;
+        }
+      }
+      segStart[normSegs.length] = cps.length;
+      const n = cps.length;
+      const isWs = new Uint8Array(n);
+      const prevWs = new Int32Array(n + 1);
+      const nextWs = new Int32Array(n + 1);
+      let lastW = -1;
+      for (let k = 0; k < n; k += 1) {
+        prevWs[k] = lastW;
+        if (/\s/.test(cps[k])) {
+          isWs[k] = 1;
+          lastW = k;
+        }
+      }
+      prevWs[n] = lastW;
+      let nxtW = -1;
+      nextWs[n] = -1;
+      for (let k = n - 1; k >= 0; k -= 1) {
+        if (isWs[k]) nxtW = k;
+        nextWs[k] = nxtW;
+      }
+      return { cps, segStart, isWs, prevWs, nextWs };
+    };
+    const plainCtxIdx = buildCtxIndex(false);
+    let nestedCtxIdx = null;
+    const getCtxIdx = (forNested) => {
+      if (!forNested) return plainCtxIdx;
+      if (!nestedCtxIdx) nestedCtxIdx = buildCtxIndex(true);
+      return nestedCtxIdx;
+    };
+
+    const prefixAt = (idx, forNested) => {
+      const ci = getCtxIdx(forNested);
+      const hi = ci.segStart[idx];
+      if (hi <= 0) return '';
+      const lo = Math.max(0, hi - MAX_RAW_CONTEXT_CP);
+      const hitCap = lo > 0;
+      if (hi - lo <= MAX_CONTEXT_CP) return ci.cps.slice(lo, hi).join('');
+      const target = hi - MAX_CONTEXT_CP;
+      const ws = ci.prevWs[target];
+      if (ws >= lo) return ci.cps.slice(ws + 1, hi).join('');
+      if (!hitCap) return ci.cps.slice(0, hi).join('');
+      const w1 = ci.nextWs[lo];
+      if (w1 === -1 || w1 >= hi) return '';
+      let drop = w1;
+      while (drop < hi && ci.isWs[drop]) drop += 1;
+      return ci.cps.slice(drop, hi).join('');
     };
 
     const suffixAt = (idx, forNested) => {
-      let acc = '';
-      for (let j = idx + 1; j < normSegs.length && cpLength(acc) < MAX_CONTEXT_CP * 2; j += 1) {
-        const s = normSegs[j];
-        if ((s.type === 'plain' || (forNested && s.type === 'ins' && !s.nested)) && s.text) {
-          acc += collapseWsPreserveEnds(s.text);
-        }
-      }
-      acc = collapseWsPreserveEnds(acc);
-      return sliceCodepoints(acc, MAX_CONTEXT_CP);
+      const ci = getCtxIdx(forNested);
+      const lo = ci.segStart[idx + 1];
+      const n = ci.cps.length;
+      if (lo >= n) return '';
+      const hi = Math.min(n, lo + MAX_RAW_CONTEXT_CP);
+      const hitCap = hi < n;
+      if (hi - lo <= MAX_CONTEXT_CP) return ci.cps.slice(lo, hi).join('');
+      const target = lo + MAX_CONTEXT_CP;
+      const ws = ci.nextWs[target];
+      if (ws !== -1 && ws < hi) return ci.cps.slice(lo, ws).join('');
+      if (!hitCap) return ci.cps.slice(lo, hi).join('');
+      const wLast = ci.prevWs[hi];
+      if (wLast < lo) return '';
+      return ci.cps.slice(lo, wLast + 1).join('');
     };
 
     let idx = 0;
     while (idx < normSegs.length) {
+      if (state.rawRedlines.length > MAX_RAW_REDLINE_EVENTS) {
+        state.eventCapExceeded = true;
+        break;
+      }
       const cur = normSegs[idx];
       if (cur.type === 'plain') {
         idx += 1;
@@ -1383,7 +1934,7 @@ function parseDocxPart(partPath, rawXml, state) {
 
       // Pair adjacent non-nested del + [ws?] + ins (or ins + [ws?] + del) into a unified substitution
       let nextIdx = idx + 1;
-      if (nextIdx < normSegs.length && normSegs[nextIdx].type === 'plain' && /^\s*$/.test(normSegs[nextIdx].text)) {
+      while (nextIdx < normSegs.length && normSegs[nextIdx].type === 'plain' && /^\s*$/.test(normSegs[nextIdx].text)) {
         nextIdx += 1;
       }
       const next = nextIdx < normSegs.length ? normSegs[nextIdx] : null;
@@ -1462,8 +2013,22 @@ function parseDocxPart(partPath, rawXml, state) {
       idx += 1;
     }
 
-    const accText = p.acceptParts.join('').trim();
-    const rejText = p.rejectParts.join('').trim();
+    let accText = p.acceptParts.join('').trim();
+    let rejText = p.rejectParts.join('').trim();
+    if (hadCrossMask) {
+      const maskedAcc = normSegs
+        .filter((s) => !s.nonText && s.text && (s.inAccept !== undefined ? s.inAccept : s.type === 'plain' || (!s.nested && (s.type === 'ins' || s.type === 'moveTo'))))
+        .map((s) => s.text)
+        .join('');
+      const maskedRej = normSegs
+        .filter((s) => !s.nonText && s.text && (s.inReject !== undefined ? s.inReject : s.type === 'plain' || (!s.nested && (s.type === 'del' || s.type === 'moveFrom'))))
+        .map((s) => s.text)
+        .join('');
+      const extraAcc = p.textboxAcceptParts && p.textboxAcceptParts.length ? ` ${p.textboxAcceptParts.join(' ')}` : '';
+      const extraRej = p.textboxRejectParts && p.textboxRejectParts.length ? ` ${p.textboxRejectParts.join(' ')}` : '';
+      accText = (maskedAcc + extraAcc).trim();
+      rejText = (maskedRej + extraRej).trim();
+    }
     if ((accText || rejText) && accText !== rejText && state.rawPreviews.length < MAX_PREVIEW_PARAS) {
       state.rawPreviews.push({
         anchor: anchorBase,
@@ -1471,38 +2036,56 @@ function parseDocxPart(partPath, rawXml, state) {
         reject_all: rejText,
       });
     }
+    return { acc: accText, rej: rejText };
   };
 
   scanXmlLinear(clean, {
     onOpen(local, attrs, selfClosing) {
+      if (state.eventCapExceeded) return;
       const tag = local.toLowerCase();
       if (tag === 'p') {
-        // Insert whitespace boundary between multi-paragraph anchored quotes
-        if (activeCommentIds.length > 0) {
-          for (const cid of activeCommentIds) {
-            const existing = state.commentQuotes.get(cid) || '';
-            if (existing && !/\s$/.test(existing)) {
-              const curCps = commentQuoteCps.get(cid) || 0;
-              if (curCps < MAX_ANCHOR_QUOTE_CP * 2) {
-                state.commentQuotes.set(cid, existing + ' ');
-                commentQuoteCps.set(cid, curCps + 1);
-              }
-            }
-          }
-        }
-        paraStack.push({ index: pCounter, segments: [], acceptParts: [], rejectParts: [] });
+        paraStack.push({
+          index: pCounter,
+          segments: [],
+          nonCoalescedChanges: 0,
+          acceptParts: [],
+          rejectParts: [],
+          textboxAcceptParts: [],
+          textboxRejectParts: [],
+          leadingCommentIds: getActiveCommentSnap()?.ids || [],
+        });
         pCounter += 1;
         return;
       }
       if (tag === 'commentrangestart') {
+        if (changeStack.length > 0) {
+          const parent = changeStack[changeStack.length - 1];
+          const flushed = parent.textParts.join('');
+          parent.textParts = [];
+          if (flushed) emitChangeTextToPara(parent, flushed, getActiveCommentSnap());
+        }
         const cid = getAttr(attrs, 'w:id', 'id');
-        if (cid && !activeCommentIds.includes(cid)) activeCommentIds.push(cid);
+        if (cid && !activeCommentSet.has(cid)) {
+          activeCommentSet.add(cid);
+          activeCommentSnap = null;
+          if (activeCommentSet.size > 64) {
+            state.eventCapExceeded = true;
+            return;
+          }
+        }
         return;
       }
       if (tag === 'commentrangeend') {
+        if (changeStack.length > 0) {
+          const parent = changeStack[changeStack.length - 1];
+          const flushed = parent.textParts.join('');
+          parent.textParts = [];
+          if (flushed) emitChangeTextToPara(parent, flushed, getActiveCommentSnap());
+        }
         const cid = getAttr(attrs, 'w:id', 'id');
-        const idx = activeCommentIds.indexOf(cid);
-        if (idx !== -1) activeCommentIds.splice(idx, 1);
+        if (cid && activeCommentSet.delete(cid)) {
+          activeCommentSnap = null;
+        }
         return;
       }
       if (tag === 'ins' || tag === 'del' || tag === 'movefrom' || tag === 'moveto') {
@@ -1525,6 +2108,7 @@ function parseDocxPart(partPath, rawXml, state) {
             context_after: '',
             nested: changeStack.length > 0,
           });
+          if (state.rawRedlines.length > MAX_RAW_REDLINE_EVENTS) state.eventCapExceeded = true;
           return;
         }
         // Flush parent change's text accumulated BEFORE this nested change so document order is preserved!
@@ -1534,6 +2118,8 @@ function parseDocxPart(partPath, rawXml, state) {
           parent.textParts = [];
           if (flushed) emitChangeTextToPara(parent, flushed);
         }
+        const nextInAccept = !hasAncestorKind(['del', 'moveFrom']) && normKind !== 'del' && normKind !== 'moveFrom';
+        const nextInReject = !hasAncestorKind(['ins', 'moveTo']) && normKind !== 'ins' && normKind !== 'moveTo';
         changeStack.push({
           kind: normKind,
           id: getAttr(attrs, 'w:id', 'id'),
@@ -1541,6 +2127,8 @@ function parseDocxPart(partPath, rawXml, state) {
           date: getAttr(attrs, 'w:date', 'date'),
           textParts: [],
           nested: changeStack.length > 0,
+          inAccept: nextInAccept,
+          inReject: nextInReject,
           hasNonTextChild: false,
           emittedAny: false,
         });
@@ -1564,6 +2152,7 @@ function parseDocxPart(partPath, rawXml, state) {
           context_after: '',
           nested: changeStack.length > 0,
         });
+        if (state.rawRedlines.length > MAX_RAW_REDLINE_EVENTS) state.eventCapExceeded = true;
         return;
       }
       if (tag === 'fldsimple' && changeStack.length > 0) {
@@ -1582,6 +2171,7 @@ function parseDocxPart(partPath, rawXml, state) {
           author: getAttr(attrs, 'w:author', 'author'),
           date: getAttr(attrs, 'w:date', 'date'),
         });
+        if (state.rawFormattingChanges.length > MAX_RAW_REDLINE_EVENTS) state.eventCapExceeded = true;
         return;
       }
       if (changeStack.length > 0 && NON_TEXT_CHILD_TAGS.has(tag)) {
@@ -1602,6 +2192,7 @@ function parseDocxPart(partPath, rawXml, state) {
       }
     },
     onClose(local) {
+      if (state.eventCapExceeded) return;
       const tag = local.toLowerCase();
       if (tag === 't') {
         inText = false;
@@ -1619,7 +2210,13 @@ function parseDocxPart(partPath, rawXml, state) {
             if (joined) {
               emitChangeTextToPara(popped, joined);
             } else if (popped.hasNonTextChild) {
-              paraStack[paraStack.length - 1].segments.push({
+              const curP = paraStack[paraStack.length - 1];
+              curP.nonCoalescedChanges += 1;
+              if (state.rawRedlines.length + Math.floor(curP.nonCoalescedChanges / 2) > MAX_RAW_REDLINE_EVENTS) {
+                state.eventCapExceeded = true;
+                return;
+              }
+              curP.segments.push({
                 type: popped.kind,
                 id: popped.id,
                 author: popped.author,
@@ -1656,24 +2253,32 @@ function parseDocxPart(partPath, rawXml, state) {
               context_after: '',
               nested: Boolean(popped.nested),
             });
+            if (state.rawRedlines.length > MAX_RAW_REDLINE_EVENTS) state.eventCapExceeded = true;
           }
         }
       } else if (tag === 'p') {
         if (paraStack.length > 0) {
           const poppedPara = paraStack.pop();
+          const maskedPreview = finalizeParagraph(poppedPara);
           // Preserve nested textbox (<w:txbxContent><w:p>) accept/reject text into outer enclosing paragraph
           if (paraStack.length > 0) {
             const parentPara = paraStack[paraStack.length - 1];
-            const innerAcc = poppedPara.acceptParts.join('').trim();
-            const innerRej = poppedPara.rejectParts.join('').trim();
-            if (innerAcc) parentPara.acceptParts.push(parentPara.acceptParts.length ? ` ${innerAcc}` : innerAcc);
-            if (innerRej) parentPara.rejectParts.push(parentPara.rejectParts.length ? ` ${innerRej}` : innerRej);
+            const innerAcc = (maskedPreview ? maskedPreview.acc : poppedPara.acceptParts.join('')).trim();
+            const innerRej = (maskedPreview ? maskedPreview.rej : poppedPara.rejectParts.join('')).trim();
+            if (innerAcc) {
+              parentPara.acceptParts.push(parentPara.acceptParts.length ? ` ${innerAcc}` : innerAcc);
+              parentPara.textboxAcceptParts.push(innerAcc);
+            }
+            if (innerRej) {
+              parentPara.rejectParts.push(parentPara.rejectParts.length ? ` ${innerRej}` : innerRej);
+              parentPara.textboxRejectParts.push(innerRej);
+            }
           }
-          finalizeParagraph(poppedPara);
         }
       }
     },
     onText(chunk) {
+      if (state.eventCapExceeded) return;
       if (inDelInstrText) {
         appendText(decodeXmlEntities(chunk), true);
         return;
@@ -1690,7 +2295,7 @@ function parseDocxPart(partPath, rawXml, state) {
     },
   });
 
-  while (paraStack.length > 0) {
+  while (paraStack.length > 0 && !state.eventCapExceeded) {
     finalizeParagraph(paraStack.pop());
   }
 }
@@ -1725,6 +2330,7 @@ function parseDocxComments(xmlTexts, commentQuotes, state) {
 
   scanXmlLinear(clean, {
     onOpen(local, attrs, selfClosing) {
+      if (state.eventCapExceeded) return;
       const tag = local.toLowerCase();
       if (tag === 'comment' && !selfClosing) {
         cur = {
@@ -1749,17 +2355,21 @@ function parseDocxComments(xmlTexts, commentQuotes, state) {
       }
     },
     onClose(local) {
+      if (state.eventCapExceeded) return;
       const tag = local.toLowerCase();
       if (tag === 't' || tag === 'deltext') inText = false;
       else if (tag === 'comment' && cur) {
         rawComments.push(cur);
         cur = null;
+        if (rawComments.length > MAX_RAW_REDLINE_EVENTS) state.eventCapExceeded = true;
       }
     },
     onText(chunk) {
+      if (state.eventCapExceeded) return;
       if (cur && inText) cur.textParts.push(decodeXmlEntities(chunk));
     },
   });
+  if (state.eventCapExceeded) return [];
 
   // Index by array position (NOT by w:id!) so duplicate w:id elements cannot overwrite resolution state
   const paraIdToIndex = new Map();
@@ -2949,8 +3559,9 @@ export function auditDocumentRevisionsBuffer(buf, options = {}) {
     rawFormattingChanges: [],
     rawComments: [],
     rawPreviews: [],
-    commentQuotes: new Map(),
-    commentQuoteCps: new Map(),
+    commentQuoteState: new Map(),
+    seamSecurityHits: [],
+    seamMaskSeq: 0,
     pdfEofMarkerCount: 0,
     pdfIncrementalRevisions: 0,
     pdfUninspectedStreams: 0,
@@ -3016,10 +3627,11 @@ export function auditDocumentRevisionsBuffer(buf, options = {}) {
       );
       for (const [partPath, xml] of docxParts) {
         parseDocxPart(partPath, xml, state);
-        if (state.xmlCapExceeded) break;
+        if (state.xmlCapExceeded || state.eventCapExceeded) break;
       }
-      if (!state.xmlCapExceeded) {
-        state.rawComments.push(...parseDocxComments(pkg.xmlTexts, state.commentQuotes, state));
+      if (!state.xmlCapExceeded && !state.eventCapExceeded) {
+        const finalizedQuotes = finalizeCommentQuotes(state);
+        state.rawComments.push(...parseDocxComments(pkg.xmlTexts, finalizedQuotes, state));
       }
     } else if (format === 'xlsx') {
       parseXlsxRedlinesAndComments(pkg.xmlTexts, state);
@@ -3034,6 +3646,20 @@ export function auditDocumentRevisionsBuffer(buf, options = {}) {
         etag,
         policy,
         reason: `OOXML XML part exceeds ${MAX_XML_SCAN_BYTES}-byte offline scan cap; fail-closed.`,
+      });
+    }
+    if (
+      state.eventCapExceeded ||
+      state.rawRedlines.length > MAX_RAW_REDLINE_EVENTS ||
+      state.rawFormattingChanges.length > MAX_RAW_REDLINE_EVENTS ||
+      state.rawComments.length > MAX_RAW_REDLINE_EVENTS
+    ) {
+      return buildFailClosedRedlineResult({
+        format,
+        bytes: buffer.length,
+        etag,
+        policy,
+        reason: `Document exceeds ${MAX_RAW_REDLINE_EVENTS}-event offline redline/comment scan cap; fail-closed.`,
       });
     }
   }
@@ -3094,10 +3720,42 @@ export function auditDocumentRevisionsBuffer(buf, options = {}) {
     },
   });
 
-  const sanitizeAnchorTracked = (rawAnchor, sourceLabel) => {
-    const anchorCtx = makeFieldCtx('document:anchor', `${sourceLabel} anchor`);
-    return defangRedlineAnchor(rawAnchor, anchorCtx);
+  const cleanFieldCache = new Map();
+  const cleanClauseCache = new Set();
+  const cleanAnchorCache = new Map();
+
+  const sanitizeFieldCached = (rawVal, fctx, maxCp, keepTail = false) => {
+    if (!rawVal) return '';
+    const key = `${maxCp}|${keepTail ? 1 : 0}|${rawVal}`;
+    if (cleanFieldCache.has(key)) return cleanFieldCache.get(key);
+    const pB = piiCounter.count;
+    const iB = injCounter.count;
+    const sB = sensitiveOrInjectionHits;
+    const res = sanitizeRedlineField(rawVal, fctx, maxCp, keepTail).text;
+    if (piiCounter.count === pB && injCounter.count === iB && sensitiveOrInjectionHits === sB && cleanFieldCache.size < 1024) {
+      cleanFieldCache.set(key, res);
+    }
+    return res;
   };
+
+  const sanitizeAnchorTracked = (rawAnchor, sourceLabel) => {
+    if (cleanAnchorCache.has(rawAnchor)) return cleanAnchorCache.get(rawAnchor);
+    const pB = piiCounter.count;
+    const iB = injCounter.count;
+    const sB = sensitiveOrInjectionHits;
+    const anchorCtx = makeFieldCtx('document:anchor', `${sourceLabel} anchor`);
+    const res = defangRedlineAnchor(rawAnchor, anchorCtx);
+    if (piiCounter.count === pB && injCounter.count === iB && sensitiveOrInjectionHits === sB && cleanAnchorCache.size < 1024) {
+      cleanAnchorCache.set(rawAnchor, res);
+    }
+    return res;
+  };
+
+  // 0. Record any cross-segment split-run security findings masked during paragraph extraction
+  for (const hit of state.seamSecurityHits) {
+    const hAnchor = sanitizeAnchorTracked(hit.anchor, 'split-run redline');
+    makeFieldCtx(hAnchor, 'split-run redline').recordSecurityFinding(hit.severity, hit.kinds);
+  }
 
   // 1. Process content redlines
   const redlines = [];
@@ -3109,13 +3767,13 @@ export function auditDocumentRevisionsBuffer(buf, options = {}) {
     const anchor = sanitizeAnchorTracked(raw.anchor, `tracked ${raw.kind}`);
     const fctx = makeFieldCtx(anchor, `tracked ${raw.kind}`);
 
-    const sAuthor = sanitizeRedlineField(raw.author, fctx, 80).text;
-    const sSecAuthor = raw.secondary_author ? sanitizeRedlineField(raw.secondary_author, fctx, 80).text : '';
-    const sDate = normalizeSanitizedDate(raw.date, fctx);
-    let sBefore = sanitizeRedlineField(raw.before_text, fctx, MAX_FIELD_CP).text;
-    let sAfter = sanitizeRedlineField(raw.after_text, fctx, MAX_FIELD_CP).text;
-    let sCtxBefore = sanitizeRedlineField(raw.context_before, fctx, MAX_CONTEXT_CP).text;
-    let sCtxAfter = sanitizeRedlineField(raw.context_after, fctx, MAX_CONTEXT_CP).text;
+    const sAuthor = sanitizeFieldCached(raw.author, fctx, 80);
+    const sSecAuthor = raw.secondary_author ? sanitizeFieldCached(raw.secondary_author, fctx, 80) : '';
+    const sDate = raw.date ? normalizeSanitizedDate(raw.date, fctx) : '';
+    let sBefore = sanitizeFieldCached(raw.before_text, fctx, MAX_FIELD_CP);
+    let sAfter = sanitizeFieldCached(raw.after_text, fctx, MAX_FIELD_CP);
+    let sCtxBefore = sanitizeFieldCached(raw.context_before, fctx, MAX_CONTEXT_CP, true);
+    let sCtxAfter = sanitizeFieldCached(raw.context_after, fctx, MAX_CONTEXT_CP, false);
 
     let safeBeforeClause = joinClause(raw.context_before, sCtxBefore, raw.before_text, sBefore, raw.context_after, sCtxAfter);
     let safeAfterClause = joinClause(raw.context_before, sCtxBefore, raw.after_text, sAfter, raw.context_after, sCtxAfter);
@@ -3126,7 +3784,7 @@ export function auditDocumentRevisionsBuffer(buf, options = {}) {
       [safeBeforeClause, 'before'],
       [safeAfterClause, 'after'],
     ]) {
-      if (!clauseStr) continue;
+      if (!clauseStr || cleanClauseCache.has(clauseStr)) continue;
       const crossPii = collectPiiSpansForPrepare(clauseStr);
       const crossInj = collectInjectionSpansForPrepare(clauseStr);
       if (crossPii.length > 0 || crossInj.length > 0) {
@@ -3157,6 +3815,8 @@ export function auditDocumentRevisionsBuffer(buf, options = {}) {
           }
         }
         boundarySanitized = true;
+      } else if (cleanClauseCache.size < 1024) {
+        cleanClauseCache.add(clauseStr);
       }
     }
     if (boundarySanitized) {
@@ -3247,8 +3907,8 @@ export function auditDocumentRevisionsBuffer(buf, options = {}) {
     const raw = state.rawFormattingChanges[i];
     const anchor = sanitizeAnchorTracked(raw.anchor, `formatting change (${raw.change_element})`);
     const fctx = makeFieldCtx(anchor, `formatting change (${raw.change_element})`);
-    const sAuthor = sanitizeRedlineField(raw.author, fctx, 80).text;
-    const sDate = normalizeSanitizedDate(raw.date, fctx);
+    const sAuthor = sanitizeFieldCached(raw.author, fctx, 80);
+    const sDate = raw.date ? normalizeSanitizedDate(raw.date, fctx) : '';
     trackAuthor(sAuthor, 'formatting_changes');
     if (formattingChanges.length < MAX_REDLINE_EVENTS) {
       formattingChanges.push({
