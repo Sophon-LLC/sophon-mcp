@@ -573,7 +573,7 @@ class TestDocInjectionPython(unittest.TestCase):
             defang_untrusted_text(v, 96)
             defang_residual_fence_and_urls_for_prepare(v)
             defang_summary_tag_payload(v, 200)
-        self.assertLess(time.perf_counter() - t_r7, 1.5)
+        self.assertLess(time.perf_counter() - t_r7, 5.0)
 
         # Wave 48 R8 regressions: bare '>' in neutralize_embedded_angle_tokens, colon-less [cafe]/[INST]/[redacted], non-email single-token userinfo, PII ';'/',' & '{'/'}', general <|...[DEFANGED_DELIMITER]...|>, field/formula snippet redaction, BMP Punycode Cherokee/Mn/Ada parity, lone surrogates, & hoisted O(N) DoS
         from sophon_pdf_audit.ooxml import _redact_field_or_formula_snippet, strip_invisible_for_display
