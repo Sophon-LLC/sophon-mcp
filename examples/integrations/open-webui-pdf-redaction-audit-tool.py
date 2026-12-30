@@ -2,7 +2,7 @@
 title: Sophon Offline PDF Redaction & Metadata Auditor
 author: Sophon LLC
 author_url: https://github.com/Sophon-LLC/sophon-mcp
-version: 1.13.0
+version: 1.14.5
 license: MIT
 description: Zero-dependency offline O(N) PDF static auditor (Python stdlib). Detects fake black-box overlay redactions (with ISO 32000-1 /ToUnicode CMap, PDF 1.5+ /ObjStm, /Encoding + /Differences, consecutive-Tj coalescing, and CTM-aware graphics fill colors), residual /Info and XMP metadata, unflattened annotations, /OCProperties, /CropBox+/MediaBox, and multiple %%EOF incremental updates before sharing or RAG ingestion.
 """

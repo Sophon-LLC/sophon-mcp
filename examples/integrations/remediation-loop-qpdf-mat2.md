@@ -38,4 +38,5 @@ npx --yes --package=https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v
 Run the same loop against the MIT-licensed 25-fixture corpus (including `SYNTH-CANARY-OVERLAY-9942`):
 - Repository: https://github.com/Sophon-LLC/office-pdf-local-fidelity-benchmark
 - Zero-upload browser checkers (15 locales, `connect-src 'none'`): https://cueoffice.ai/tools/pdf-redaction-checker · https://cueoffice.ai/tools/ooxml-security-checker · GitHub Pages Mirror: https://sophon-llc.github.io/office-pdf-local-fidelity-benchmark/
-- Security Architecture & Gate Builder: https://cueoffice.ai/docs/security
+- Security Architecture & Gate Builder: https://cueoffice.ai/docs/security · RFC 9116 `security.txt`: https://cueoffice.ai/.well-known/security.txt
+- Cue Office Desktop (True Visual Editing, Scanned PDF OCR & Pro/Team Plans): https://cueoffice.ai/pricing · Download: https://cueoffice.ai/download
