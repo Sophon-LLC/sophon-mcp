@@ -29,4 +29,7 @@
 
 ## Reporting a Vulnerability
 
-Please report security issues privately to **support@sophoninc.com** with reproduction steps or a synthetic test fixture. Do not open public issues containing sensitive customer documents. We aim to acknowledge reports within 48 hours and publish fixes promptly.
+Please report security issues privately to **feedback@sophoninc.com** (or via [https://cueoffice.ai/support](https://cueoffice.ai/support)) with reproduction steps or a synthetic test fixture. Do not open public issues containing sensitive customer documents. We aim to acknowledge reports within 48 hours and publish fixes promptly.
+
+- **RFC 9116 `security.txt`**: [cueoffice.ai/.well-known/security.txt](https://cueoffice.ai/.well-known/security.txt) · [mcp.cueoffice.ai/.well-known/security.txt](https://mcp.cueoffice.ai/.well-known/security.txt) · [sophon-llc.github.io/.well-known/security.txt](https://sophon-llc.github.io/.well-known/security.txt)
+- **Full Security Architecture & Real-World Benchmark Evidence**: [https://cueoffice.ai/docs/security](https://cueoffice.ai/docs/security)

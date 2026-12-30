@@ -18,8 +18,10 @@ jobs:
         with:
           node-version: "22"
           registry-url: "https://registry.npmjs.org"
-      - name: Run unit tests
-        run: node --test
+      - name: Run unit tests & verify SEP-1865 UI bundle parity
+        run: |
+          node --test
+          npm run build:ui -- --check
       - name: Pin npm version for OIDC Trusted Publishing
         run: npm install -g npm@11.5.1
       - name: Dry-run pack check
