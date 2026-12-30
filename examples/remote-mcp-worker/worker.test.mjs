@@ -114,6 +114,11 @@ test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return state
   assert.ok(htmlBody.includes('https://cueoffice.ai/docs/mcp#hosted-tiers'));
   assert.ok(htmlBody.includes('https://cueoffice.ai/pricing?'));
   assert.ok(htmlBody.includes('https://mcp.example.com/llms.txt'));
+  assert.ok(htmlBody.includes('property="og:image"'));
+  assert.ok(htmlBody.includes('name="twitter:card"'));
+  assert.ok(htmlBody.includes('class="skip-link" href="#main-content"'));
+  assert.ok(htmlBody.includes('class="table-wrap"'));
+  assert.ok(htmlBody.includes('https://deepmind.google/models/gemma/gemmaverse/cue-ai/'));
   assert.ok(!htmlBody.includes('<script'));
 
   const robotsRes = await worker.fetch(new Request('https://mcp.example.com/robots.txt'));

@@ -843,12 +843,27 @@ function renderStatusHtml(origin) {
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <meta name="description" content="Stateless, zero-persistence Streamable HTTP MCP server for Cue Office: 17 read-only OOXML, PDF, and invisible Unicode security tools plus an interactive SEP-1865 workbench." />
 <link rel="canonical" href="${escapeHtml(origin)}/" />
+<meta property="og:type" content="website" />
+<meta property="og:site_name" content="Cue Office" />
+<meta property="og:url" content="${escapeHtml(origin)}/" />
+<meta property="og:title" content="Cue Office Remote MCP Server (v${escapeHtml(SERVER_INFO.version)})" />
+<meta property="og:description" content="Stateless, zero-persistence Streamable HTTP MCP server: 17 read-only OOXML, PDF &amp; Unicode security tools plus an interactive SEP-1865 workbench." />
+<meta property="og:image" content="https://cueoffice.ai/brand/og-image-v2.png" />
+<meta property="og:image:width" content="1200" />
+<meta property="og:image:height" content="630" />
+<meta property="og:image:alt" content="Cue Office Remote MCP Server" />
+<meta name="twitter:card" content="summary_large_image" />
+<meta name="twitter:title" content="Cue Office Remote MCP Server (v${escapeHtml(SERVER_INFO.version)})" />
+<meta name="twitter:description" content="17 read-only stateless OOXML, PDF &amp; Unicode security tools + SEP-1865 MCP App workbench (zero persistence)." />
+<meta name="twitter:image" content="https://cueoffice.ai/brand/og-image-v2.png" />
 <title>Cue Office Remote MCP Server (${escapeHtml(SERVER_INFO.version)})</title>
 <style>
   :root { color-scheme: light dark; --bg:#0d1117; --card:#161b22; --bd:#30363d; --fg:#e6edf3; --muted:#8b949e; --accent:#e33e2b; --ok:#3fb950; --link:#58a6ff; }
   @media (prefers-color-scheme: light) { :root { --bg:#faf8f6; --card:#ffffff; --bd:#e6ddd6; --fg:#1f2328; --muted:#57606a; --accent:#e33e2b; --ok:#1a7f37; --link:#0969da; } }
   * { box-sizing:border-box; }
   body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,sans-serif; background:var(--bg); color:var(--fg); line-height:1.55; }
+  .skip-link { position:absolute; left:-9999px; top:0; padding:10px 14px; border-radius:8px; background:var(--link); color:#fff; font-weight:700; text-decoration:none; z-index:1000; }
+  .skip-link:focus { left:16px; top:16px; outline:2px solid var(--fg); outline-offset:2px; }
   main { max-width:920px; margin:0 auto; padding:36px 20px 56px; }
   .hdr { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; border-bottom:1px solid var(--bd); padding-bottom:16px; }
   .brand { display:flex; align-items:center; gap:12px; }
@@ -859,8 +874,9 @@ function renderStatusHtml(origin) {
   a { color:var(--link); text-decoration:none; }
   a:hover { text-decoration:underline; }
   .card { background:var(--card); border:1px solid var(--bd); border-radius:12px; padding:16px; margin-top:14px; }
-  pre { margin:8px 0 0; padding:12px; border-radius:8px; background:rgba(127,127,127,0.1); overflow-x:auto; font-size:12.5px; }
-  code { font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace; font-size:0.92em; }
+  pre { margin:8px 0 0; padding:12px; border-radius:8px; background:rgba(127,127,127,0.1); overflow-x:auto; font-size:12.5px; max-width:100%; }
+  code { font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace; font-size:0.92em; overflow-wrap:anywhere; }
+  .table-wrap { width:100%; overflow-x:auto; -webkit-overflow-scrolling:touch; }
   table { width:100%; border-collapse:collapse; font-size:13px; }
   th, td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--bd); }
   th { color:var(--muted); font-size:11.5px; text-transform:uppercase; letter-spacing:0.04em; }
@@ -868,7 +884,8 @@ function renderStatusHtml(origin) {
 </style>
 </head>
 <body>
-<main>
+<a class="skip-link" href="#main-content">Skip to main content</a>
+<main id="main-content">
   <div class="hdr">
     <div class="brand">
       <img src="https://cueoffice.ai/brand/cue-mark-warm-v2-180.png" alt="Cue Office" width="38" height="38" style="border-radius:10px" />
@@ -913,13 +930,15 @@ MCP App UI:   ${escapeHtml(INSPECTOR_APP_URI)} (${escapeHtml(INSPECTOR_APP_MIME)
 
   <div class="card">
     <h2 style="margin-top:0">Exposed Tools (${TOOLS.length} Read-Only)</h2>
-    <table>
-      <thead><tr><th>Tool</th><th>Title</th><th>Safety</th></tr></thead>
-      <tbody>${toolRows}</tbody>
-    </table>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="Exposed read-only MCP tools">
+      <table>
+        <thead><tr><th>Tool</th><th>Title</th><th>Safety</th></tr></thead>
+        <tbody>${toolRows}</tbody>
+      </table>
+    </div>
   </div>
 
-  <p style="margin-top:24px;font-size:12px">Published by <a href="https://sophoninc.com/">Sophon LLC</a> (Sheridan, WY) · <a href="https://cueoffice.ai/">Cue Office</a> · Independent of Microsoft, Anthropic, OpenAI, and Google.</p>
+  <p style="margin-top:24px;font-size:12px">Published by <a href="https://sophoninc.com/">Sophon LLC</a> (Sheridan, WY) · <a href="https://cueoffice.ai/">Cue Office</a> · <a href="https://deepmind.google/models/gemma/gemmaverse/cue-ai/">Google DeepMind Gemmaverse (Cue, May 2026)</a> · <a href="https://cueoffice.ai/support">Support</a> · Independent of Microsoft, Anthropic, OpenAI, and Google.</p>
 </main>
 </body>
 </html>`;
