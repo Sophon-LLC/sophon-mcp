@@ -22,6 +22,10 @@ import {
   VALID_REDLINE_MODES,
 } from '../src/ooxml-sanitize.mjs';
 import { MAX_OOXML_BYTES } from '../src/ooxml-audit.mjs';
+import { handleStandaloneVersionFlag } from '../src/cli-meta.mjs';
+
+const _cliVersionExit = handleStandaloneVersionFlag(process.argv.slice(2), 'sophon-ooxml-sanitize');
+if (_cliVersionExit !== null) process.exit(_cliVersionExit);
 
 const USAGE = `sophon-ooxml-sanitize v${SANITIZE_ENGINE_VERSION} — Copy-Only Deterministic OOXML (.docx/.xlsx/.pptx) Safe Sanitizer
 
@@ -128,6 +132,9 @@ function writeAtomicSafe(inputMeta, outPath, data, force) {
 }
 
 function parseArgs(argv) {
+  if (argv.length === 1 && (argv[0] === '-h' || argv[0] === '--help')) {
+    return { help: true };
+  }
   const opts = {
     input: null,
     out: null,
@@ -140,7 +147,7 @@ function parseArgs(argv) {
   };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
-    if (a === '-h' || a === '--help') return { help: true };
+    if (a === '-h' || a === '--help') throw new Error('-h/--help cannot be combined with targets or other options.');
     if (a === '--json') continue;
     if (a === '--dry-run') { opts.dry_run = true; continue; }
     if (a === '--force') { opts.force = true; continue; }

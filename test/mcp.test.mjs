@@ -1123,3 +1123,32 @@ test('Release integrity gate (Wave 27.1): all manifests, lockfile bins, Python v
   assert.ok(wrangler.observability.logs.head_sampling_rate <= 0.1, 'wrangler.jsonc must sample logs <= 10%');
   assert.ok(wrangler.observability.traces.head_sampling_rate <= 0.05, 'wrangler.jsonc must sample traces <= 5%');
 });
+
+test('Wave 62: all 13 Node CLI entrypoints enforce fail-closed -V/--version and sole-arg --help parity', () => {
+  const root = path.resolve(__dirname, '..');
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  const expectedVer = pkg.version;
+
+  for (const [cliName, relPath] of Object.entries(pkg.bin)) {
+    const absPath = path.join(root, relPath);
+    for (const flag of ['--version', '-V']) {
+      const okRes = spawnSync(process.execPath, [absPath, flag], { encoding: 'utf8' });
+      assert.equal(okRes.status, 0, `${cliName} ${flag} must exit 0 (stderr=${okRes.stderr})`);
+      assert.equal(okRes.stdout.trim(), `${cliName} ${expectedVer}`, `${cliName} ${flag} must print exact version`);
+    }
+    const combinedRes = spawnSync(process.execPath, [absPath, '--version', 'nonexistent.pdf'], { encoding: 'utf8' });
+    assert.equal(combinedRes.status, 2, `${cliName} --version combined with target must fail closed with exit 2`);
+    assert.match(combinedRes.stderr, /cannot be combined/i, `${cliName} combined --version must explain fail-closed rejection`);
+  }
+
+  // sophon-mcp --help exits 0 cleanly without blocking on stdin; combined --help fails closed
+  const mcpHelp = spawnSync(process.execPath, [path.join(root, 'src/index.mjs'), '--help'], { encoding: 'utf8' });
+  assert.equal(mcpHelp.status, 0);
+  assert.match(mcpHelp.stdout, new RegExp(`sophon-mcp ${expectedVer.replace(/\./g, '\\.')}`));
+  const mcpHelpBad = spawnSync(process.execPath, [path.join(root, 'src/index.mjs'), '--help', '--http'], { encoding: 'utf8' });
+  assert.equal(mcpHelpBad.status, 2);
+
+  // sophon-ooxml-sanitize --help combined with target now fails closed (consistent with all sibling CLIs)
+  const sanHelpBad = spawnSync(process.execPath, [path.join(root, 'bin/sophon-ooxml-sanitize.mjs'), '--help', 'doc.docx'], { encoding: 'utf8' });
+  assert.notEqual(sanHelpBad.status, 0);
+});

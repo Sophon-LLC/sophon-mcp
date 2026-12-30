@@ -18,6 +18,10 @@ import {
   RECONCILE_ENGINE_VERSION,
   SARIF_RECONCILE_RULES,
 } from '../src/ooxml-reconcile.mjs';
+import { handleStandaloneVersionFlag } from '../src/cli-meta.mjs';
+
+const _cliVersionExit = handleStandaloneVersionFlag(process.argv.slice(2), 'sophon-ooxml-reconcile');
+if (_cliVersionExit !== null) process.exit(_cliVersionExit);
 
 const USAGE = `sophon-ooxml-reconcile v${RECONCILE_ENGINE_VERSION} — Offline Cross-Document OOXML Numeric & Chart Reconciler CLI
 

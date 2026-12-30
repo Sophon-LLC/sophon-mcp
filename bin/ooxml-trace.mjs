@@ -12,6 +12,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { traceOoxmlBuffer, MAX_OOXML_BYTES, TRACE_ENGINE_VERSION } from '../src/ooxml-trace.mjs';
+import { handleStandaloneVersionFlag } from '../src/cli-meta.mjs';
+
+const _cliVersionExit = handleStandaloneVersionFlag(process.argv.slice(2), 'sophon-ooxml-trace');
+if (_cliVersionExit !== null) process.exit(_cliVersionExit);
 
 const USAGE = `sophon-ooxml-trace v${TRACE_ENGINE_VERSION} — Offline OOXML (.xlsx/.docx/.pptx) Lineage & Impact Tracer CLI
 

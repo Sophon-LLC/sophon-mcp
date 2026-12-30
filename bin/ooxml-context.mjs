@@ -12,6 +12,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { extractOoxmlContext, MAX_OOXML_BYTES, CONTEXT_ENGINE_VERSION } from '../src/ooxml-context.mjs';
+import { handleStandaloneVersionFlag } from '../src/cli-meta.mjs';
+
+const _cliVersionExit = handleStandaloneVersionFlag(process.argv.slice(2), 'sophon-ooxml-context');
+if (_cliVersionExit !== null) process.exit(_cliVersionExit);
 
 const USAGE = `sophon-ooxml-context v${CONTEXT_ENGINE_VERSION} — Offline Progressive OOXML (.docx/.xlsx/.pptx) Context CLI
 

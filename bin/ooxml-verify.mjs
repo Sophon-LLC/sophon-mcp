@@ -19,6 +19,10 @@ import {
   VERIFY_ENGINE_VERSION,
   SARIF_VERIFY_RULES,
 } from '../src/ooxml-verify.mjs';
+import { handleStandaloneVersionFlag } from '../src/cli-meta.mjs';
+
+const _cliVersionExit = handleStandaloneVersionFlag(process.argv.slice(2), 'sophon-ooxml-verify');
+if (_cliVersionExit !== null) process.exit(_cliVersionExit);
 
 const OOXML_EXT_RE = /\.(docx|xlsx|pptx|docm|xlsm|pptm)$/i;
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.venv', 'venv', 'dist', 'build', '.next']);

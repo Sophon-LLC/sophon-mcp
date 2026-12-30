@@ -22,6 +22,10 @@ import {
 } from '../src/doc-redline.mjs';
 import { defangUntrustedText } from '../src/doc-injection.mjs';
 import { compareCodepoints } from '../src/ooxml-verify.mjs';
+import { handleStandaloneVersionFlag } from '../src/cli-meta.mjs';
+
+const _cliVersionExit = handleStandaloneVersionFlag(process.argv.slice(2), 'sophon-doc-redline');
+if (_cliVersionExit !== null) process.exit(_cliVersionExit);
 
 const DOC_EXT_RE = /\.(docx|xlsx|pptx|docm|xlsm|pptm|pdf)$/i;
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.venv', 'venv', 'dist', 'build', '.next']);

@@ -2,6 +2,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { auditOoxmlBuffer, MAX_OOXML_BYTES, redactBeaconTarget } from '../src/ooxml-audit.mjs';
+import { handleStandaloneVersionFlag } from '../src/cli-meta.mjs';
+
+const _cliVersionExit = handleStandaloneVersionFlag(process.argv.slice(2), 'sophon-ooxml-audit');
+if (_cliVersionExit !== null) process.exit(_cliVersionExit);
 
 const SEVERITY_RANK = { clean: 0, low: 1, medium: 2, high: 3 };
 const OOXML_EXT_RE = /\.(docx|xlsx|pptx|docm|xlsm|pptm)$/i;

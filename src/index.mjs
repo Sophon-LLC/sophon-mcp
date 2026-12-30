@@ -14,8 +14,29 @@ import {
   resolveToolsetFromSearchParams,
 } from './server.mjs';
 import { INSPECTOR_APP_MIME, INSPECTOR_APP_URI } from './ui/inspector-app-html.mjs';
+import { handleStandaloneVersionFlag } from './cli-meta.mjs';
 
 const args = process.argv.slice(2);
+const versionExit = handleStandaloneVersionFlag(args, 'sophon-mcp');
+if (versionExit !== null) process.exit(versionExit);
+if (args.length === 1 && (args[0] === '-h' || args[0] === '--help')) {
+  process.stdout.write(
+    `sophon-mcp ${SERVER_INFO.version} — Zero-dependency MIT MCP Server (stdio + Streamable HTTP)\n\n` +
+      'Usage:\n' +
+      '  sophon-mcp [--toolset full|core|security]           Run over stdio (default)\n' +
+      '  sophon-mcp --http [--port 3333] [--toolset ...]     Run loopback Streamable HTTP server\n' +
+      '  sophon-mcp -V, --version                            Print version and exit\n' +
+      '  sophon-mcp -h, --help                               Show this help\n'
+  );
+  process.exit(0);
+}
+for (const tok of args) {
+  if (tok === '--') break;
+  if (tok === '-h' || tok === '--help') {
+    process.stderr.write('sophon-mcp: -h/--help cannot be combined with other options.\n');
+    process.exit(2);
+  }
+}
 const useHttp = args.includes('--http');
 const portIdx = args.indexOf('--port');
 const port = portIdx !== -1 && args[portIdx + 1] ? Number(args[portIdx + 1]) : Number(process.env.PORT || 3333);

@@ -2,6 +2,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { auditPdfBuffer } from '../src/pdf-audit.mjs';
+import { handleStandaloneVersionFlag } from '../src/cli-meta.mjs';
+
+const _cliVersionExit = handleStandaloneVersionFlag(process.argv.slice(2), 'sophon-pdf-audit');
+if (_cliVersionExit !== null) process.exit(_cliVersionExit);
 
 const SEVERITY_RANK = { clean: 0, low: 1, medium: 2, high: 3 };
 const MAX_PDF_BYTES = 5 * 1024 * 1024;

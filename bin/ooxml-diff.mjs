@@ -13,6 +13,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { diffOoxmlBuffers, MAX_OOXML_BYTES, DIFF_ENGINE_VERSION } from '../src/ooxml-diff.mjs';
+import { handleStandaloneVersionFlag } from '../src/cli-meta.mjs';
+
+const _cliVersionExit = handleStandaloneVersionFlag(process.argv.slice(2), 'sophon-ooxml-diff');
+if (_cliVersionExit !== null) process.exit(_cliVersionExit);
 
 const VALID_FAIL_ON = new Set(['none', 'regression', 'security', 'any']);
 

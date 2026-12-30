@@ -530,6 +530,41 @@ class TestSophonPdfAuditPython(unittest.TestCase):
             self.assertEqual(_cli.main(["--sar", str(py_sarif), str(leaky)]), 2)
             self.assertEqual(_cli.main(["--fail-on", "HIGH", str(leaky)]), 1)
 
+    def test_wave62_version_flag_and_module_entrypoint(self):
+        import io
+        import os
+        import pathlib
+        import subprocess as _sp
+        import sys
+        from contextlib import redirect_stdout, redirect_stderr
+        from sophon_pdf_audit import __version__, cli as _cli
+
+        for flag in ("--version", "-V"):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = _cli.main([flag])
+            self.assertEqual(rc, 0)
+            self.assertEqual(buf.getvalue().strip(), f"sophon-pdf-audit {__version__}")
+
+        err = io.StringIO()
+        with redirect_stderr(err):
+            rc = _cli.main(["--version", "target.pdf"])
+        self.assertEqual(rc, 2)
+        self.assertIn("cannot be combined", err.getvalue())
+
+        # python3 -m sophon_pdf_audit --version executes cleanly via __main__.py
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        env = dict(os.environ, PYTHONPATH=str(repo_root / "python"))
+        mod_res = _sp.run(
+            [sys.executable, "-m", "sophon_pdf_audit", "--version"],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        self.assertEqual(mod_res.returncode, 0, mod_res.stderr)
+        self.assertEqual(mod_res.stdout.strip(), f"sophon-pdf-audit {__version__}")
+
 
 if __name__ == "__main__":
     unittest.main()

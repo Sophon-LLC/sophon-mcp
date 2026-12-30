@@ -11,6 +11,7 @@ import sys
 import urllib.parse
 from typing import Any, List
 
+from . import __version__
 from .core import SEVERITY_RANK, audit_pdf_file, walk_pdf_dir
 
 _VALID_RANK = {"clean": 0, "low": 1, "medium": 2, "high": 3}
@@ -241,13 +242,19 @@ def main(argv: List[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     ap = _build_parser()
 
-    # Strict fail-closed help handling matching Node CLI: only exit 0 when -h/--help is the sole argument.
+    # Strict fail-closed version & help handling matching Node CLI: only exit 0 when passed alone.
+    if raw_argv in (["-V"], ["--version"]):
+        print(f"sophon-pdf-audit {__version__}")
+        return 0
     if raw_argv in (["-h"], ["--help"]):
         print(ap.format_help(), end="")
         return 0
     for tok in raw_argv:
         if tok == "--":
             break
+        if tok in ("-V", "--version"):
+            print("sophon-pdf-audit: -V/--version cannot be combined with targets or other options.", file=sys.stderr)
+            return 2
         if tok in ("-h", "--help"):
             print("sophon-pdf-audit: -h/--help cannot be combined with targets or other options.", file=sys.stderr)
             return 2
