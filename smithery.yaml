@@ -1,0 +1,18 @@
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    properties:
+      toolset:
+        type: string
+        enum: [core, full, security]
+        default: core
+        description: "MCP toolset profile: core (8 flagship Office/PDF tools, >55% token diet), full (all 17 tools), or security (7 security/redaction tools)."
+  commandFunction: |-
+    (config) => ({
+      command: "node",
+      args: ["src/index.mjs", "--toolset", config.toolset || "core"]
+    })
+build:
+  dockerfile: Dockerfile
+  dockerBuildPath: .

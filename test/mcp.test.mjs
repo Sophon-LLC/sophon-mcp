@@ -21,6 +21,9 @@ test('initialize negotiates MCP protocolVersion and exposes 17 read-only tools, 
   assert.equal(initDefault.result.serverInfo.name, 'sophon-mcp');
   assert.equal(initDefault.result.serverInfo.version, '1.14.5');
   assert.equal(initDefault.result.protocolVersion, '2025-06-18');
+  assert.equal(typeof initDefault.result.instructions, 'string');
+  assert.ok(initDefault.result.instructions.includes('prepare_document_for_llm'));
+  assert.ok(initDefault.result.instructions.includes('open_cue_office_inspector'));
   assert.ok(initDefault.result.capabilities.resources);
   assert.ok(initDefault.result.capabilities.prompts);
 

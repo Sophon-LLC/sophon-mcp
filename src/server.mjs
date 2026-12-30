@@ -2831,6 +2831,8 @@ export function handleJsonRpc(msg, context = { transport: 'stdio' }) {
             prompts: { listChanged: false },
           },
           serverInfo: SERVER_INFO,
+          instructions:
+            'Sophon MCP (by Cue Office / Sophon LLC) provides 17 strictly read-only, zero-persistence Office (.docx/.xlsx/.pptx) and PDF security, sanitization, and verification tools. Prefer prepare_document_for_llm before ingesting untrusted documents into RAG/LLM context; use audit_ooxml_locally, audit_pdf_bytes_locally, scan_document_pii_and_secrets, scan_document_prompt_injection, audit_document_revisions_and_comments, and sanitize_ooxml_for_sharing before sharing files externally; use verify_ooxml_quality, trace_ooxml_lineage, reconcile_ooxml_numbers, inspect_ooxml_context, and diff_ooxml_documents for Excel/Word/PowerPoint QA; call open_cue_office_inspector to launch the interactive zero-egress SEP-1865 workbench.',
         },
       };
     }

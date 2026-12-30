@@ -308,6 +308,9 @@ test('POST /mcp negotiates protocolVersion and serves tools, resources, and prom
   const initJson = await initRes.json();
   assert.equal(initJson.result.protocolVersion, '2025-06-18');
   assert.equal(initJson.result.serverInfo.name, 'sophon-mcp');
+  assert.equal(typeof initJson.result.instructions, 'string');
+  assert.ok(initJson.result.instructions.includes('prepare_document_for_llm'));
+  assert.ok(initJson.result.instructions.includes('open_cue_office_inspector'));
 
   const legacyInit = await worker
     .fetch(
