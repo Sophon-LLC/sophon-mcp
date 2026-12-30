@@ -902,6 +902,11 @@ MCP App UI:   ${escapeHtml(INSPECTOR_APP_URI)} (${escapeHtml(INSPECTOR_APP_MIME)
 </html>`;
 }
 
+function isJsonMediaType(rawContentType) {
+  const mime = String(rawContentType || '').split(';', 1)[0].trim().toLowerCase();
+  return /^application\/(?:json|json-rpc|[a-z0-9.+-]+\+json)$/.test(mime);
+}
+
 function renderRobotsTxt() {
   return [
     'User-agent: *',
@@ -910,6 +915,7 @@ function renderRobotsTxt() {
     'Allow: /llms.txt',
     'Allow: /.well-known/mcp/server-card.json',
     'Allow: /.well-known/mcp.json',
+    'Allow: /.well-known/api-catalog',
     'Disallow: /mcp',
     '',
   ].join('\n');
@@ -927,6 +933,7 @@ function renderLlmsTxt(origin) {
     `- Full Profile (${TOOLSET_SUMMARY.full} tools + open voice/document benchmarks): ${origin}/mcp`,
     `- SEP-1649 Server Card: ${origin}/.well-known/mcp/server-card.json`,
     `- Discovery Manifest: ${origin}/.well-known/mcp.json`,
+    `- RFC 9727 API Catalog: ${origin}/.well-known/api-catalog`,
     `- Health & Quota JSON: ${origin}/health`,
     '',
     '## Edge Quotas & Unlimited Offline Alternative',
@@ -2486,7 +2493,13 @@ export default {
     }
 
     if (request.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: corsHeaders(request, pathname === '/mcp') });
+      return new Response(null, {
+        status: 204,
+        headers: {
+          ...corsHeaders(request, pathname === '/mcp'),
+          'access-control-max-age': '600',
+        },
+      });
     }
 
     if (hasForbiddenCredentialQueryParam(url.searchParams)) {
@@ -2633,6 +2646,7 @@ export default {
         {
           version: '1.0',
           protocolVersion: PROTOCOL_VERSION,
+          supportedProtocolVersions: SUPPORTED_PROTOCOL_VERSIONS,
           name: 'io.github.Sophon-LLC/sophon-mcp',
           title: 'Sophon MCP (Stateless Remote Worker)',
           serverInfo: {
@@ -2648,8 +2662,20 @@ export default {
             type: 'streamable-http',
             endpoint: `${url.origin}/mcp${endpointSuffix}`,
           },
+          healthUrl: `${url.origin}/health`,
+          llmsTxtUrl: `${url.origin}/llms.txt`,
+          apiCatalogUrl: `${url.origin}/.well-known/api-catalog`,
           toolset: tsRes.toolset,
           toolsets: TOOLSET_SUMMARY,
+          rateLimits: {
+            rpcPer60s: 30,
+            heavyDocPer60s: 10,
+            heavyUnicodeThresholdBytes: HEAVY_UNICODE_TEXT_BYTES,
+            ipv6PrefixBucketing: '/64',
+            maxRequestBytes: MAX_REQUEST_BYTES,
+            maxDecodedBytes: MAX_EDGE_DECODED_BYTES,
+            maxSanitizedBytes: MAX_EDGE_DECODED_BYTES,
+          },
           tiers: HOSTED_TIER_SUMMARY,
           capabilities: {
             tools: { listChanged: false },
@@ -2717,6 +2743,38 @@ export default {
       );
     }
 
+    if ((request.method === 'GET' || request.method === 'HEAD') && pathname === '/.well-known/api-catalog') {
+      const apiCatalogHeaders = {
+        ...corsHeaders(),
+        'content-type': 'application/linkset+json; profile="https://www.rfc-editor.org/info/rfc9727"; charset=utf-8',
+        'cache-control': DISCOVERY_CACHE_CONTROL,
+      };
+      if (request.method === 'HEAD') {
+        return new Response(null, { status: 200, headers: apiCatalogHeaders });
+      }
+      return new Response(
+        JSON.stringify({
+          linkset: [
+            {
+              anchor: `${url.origin}/mcp`,
+              'service-desc': [
+                { href: `${url.origin}/.well-known/mcp/server-card.json`, type: 'application/json' },
+                { href: `${url.origin}/.well-known/mcp.json`, type: 'application/json' },
+              ],
+              'service-doc': [
+                { href: 'https://cueoffice.ai/docs/mcp', type: 'text/html' },
+                { href: 'https://cueoffice.ai/docs/mcp.md', type: 'text/markdown' },
+                { href: 'https://cueoffice.ai/docs/security', type: 'text/html' },
+              ],
+              status: [{ href: `${url.origin}/health`, type: 'application/json' }],
+              describedby: [{ href: `${url.origin}/llms.txt`, type: 'text/plain' }],
+            },
+          ],
+        }),
+        { status: 200, headers: apiCatalogHeaders }
+      );
+    }
+
     if (pathname === '/mcp' && request.method !== 'POST') {
       return new Response(
         JSON.stringify({
@@ -2728,6 +2786,7 @@ export default {
           headers: {
             'content-type': 'application/json; charset=utf-8',
             allow: 'POST, OPTIONS',
+            'accept-post': 'application/json',
             'x-mcp-tier': 'public-free',
             ...corsHeaders(request, true),
           },
@@ -2822,6 +2881,22 @@ export default {
             { ...mcpProtoHeaders, 'retry-after': '60', 'x-ratelimit-limit': '30', 'x-ratelimit-window': '60' }
           );
         }
+      }
+      if (!isJsonMediaType(request.headers.get('content-type'))) {
+        return jsonResponse(
+          {
+            jsonrpc: '2.0',
+            id: null,
+            error: {
+              code: -32600,
+              message: 'Unsupported Media Type: POST /mcp requires Content-Type: application/json.',
+            },
+          },
+          415,
+          request,
+          true,
+          { ...mcpProtoHeaders, 'accept-post': 'application/json' }
+        );
       }
       const { invalidLength, tooLarge, text } = await readBoundedText(request, MAX_REQUEST_BYTES);
       if (invalidLength) {

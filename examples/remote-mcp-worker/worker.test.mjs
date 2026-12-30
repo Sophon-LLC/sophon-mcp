@@ -1335,3 +1335,67 @@ test('Wave 55: /mcp responses echo negotiated or validated MCP-Protocol-Version 
   assert.equal(legacyBatch.status, 200);
   assert.equal(legacyBatch.headers.get('mcp-protocol-version'), '2025-03-26');
 });
+
+test('Wave 58: strict 415 Content-Type CSRF guard, OPTIONS preflight cache, and RFC 9727 api-catalog + server-card parity', async () => {
+  // 1. CORS simple-request Content-Types (text/plain, form-urlencoded, missing) fail closed 415 before reading body
+  for (const ct of ['text/plain', 'text/plain; charset=utf-8', 'application/x-www-form-urlencoded', null]) {
+    const hdrs = ct ? { 'content-type': ct } : {};
+    const res = await worker.fetch(
+      new Request('https://mcp.example.com/mcp', {
+        method: 'POST',
+        headers: hdrs,
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+      })
+    );
+    assert.equal(res.status, 415, `expected 415 for Content-Type=${ct}`);
+    assert.equal(res.headers.get('accept-post'), 'application/json');
+    assert.equal(res.headers.get('x-mcp-tier'), 'public-free');
+    assert.equal(res.headers.get('mcp-protocol-version'), '2025-06-18');
+  }
+
+  // 2. Valid JSON media types with charset/subtype succeed
+  for (const ct of ['application/json; charset=utf-8', 'application/json-rpc']) {
+    const res = await worker.fetch(
+      new Request('https://mcp.example.com/mcp', {
+        method: 'POST',
+        headers: { 'content-type': ct },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'ping' }),
+      })
+    );
+    assert.equal(res.status, 200, `expected 200 for Content-Type=${ct}`);
+  }
+
+  // 3. OPTIONS /mcp includes Access-Control-Max-Age: 600; 405 includes Accept-Post: application/json
+  const optRes = await worker.fetch(
+    new Request('https://mcp.example.com/mcp', {
+      method: 'OPTIONS',
+      headers: { origin: 'https://chatgpt.com' },
+    })
+  );
+  assert.equal(optRes.status, 204);
+  assert.equal(optRes.headers.get('access-control-max-age'), '600');
+  const mnaRes = await worker.fetch(new Request('https://mcp.example.com/mcp', { method: 'GET' }));
+  assert.equal(mnaRes.status, 405);
+  assert.equal(mnaRes.headers.get('accept-post'), 'application/json');
+
+  // 4. GET & HEAD /.well-known/api-catalog (RFC 9727) + enriched server-card.json
+  const headCat = await worker.fetch(new Request('https://mcp.example.com/.well-known/api-catalog', { method: 'HEAD' }));
+  assert.equal(headCat.status, 200);
+  assert.match(headCat.headers.get('content-type') || '', /application\/linkset\+json/);
+  assert.equal(headCat.headers.get('cache-control'), 'public, max-age=300');
+
+  const getCat = await worker.fetch(new Request('https://mcp.example.com/.well-known/api-catalog'));
+  assert.equal(getCat.status, 200);
+  const catJson = await getCat.json();
+  assert.equal(catJson.linkset[0].anchor, 'https://mcp.example.com/mcp');
+  assert.equal(catJson.linkset[0].status[0].href, 'https://mcp.example.com/health');
+
+  const cardJson = await worker
+    .fetch(new Request('https://mcp.example.com/.well-known/mcp/server-card.json'))
+    .then((r) => r.json());
+  assert.deepEqual(cardJson.supportedProtocolVersions, ['2025-06-18', '2025-03-26']);
+  assert.equal(cardJson.rateLimits.rpcPer60s, 30);
+  assert.equal(cardJson.rateLimits.ipv6PrefixBucketing, '/64');
+  assert.equal(cardJson.healthUrl, 'https://mcp.example.com/health');
+  assert.equal(cardJson.apiCatalogUrl, 'https://mcp.example.com/.well-known/api-catalog');
+});

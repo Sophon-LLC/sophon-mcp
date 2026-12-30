@@ -674,6 +674,16 @@ test('Streamable HTTP transport serves /health, POST /mcp, and enforces P1-2 DNS
     assert.equal(badProto.status, 400);
     assert.equal(badProto.headers.get('mcp-protocol-version'), '2025-06-18');
 
+    // Wave 58: local HTTP rejects non-JSON Content-Type (CORS simple-request CSRF defense) with 415
+    const badCt = await fetch(`http://127.0.0.1:${port}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 230, method: 'ping' }),
+    });
+    assert.equal(badCt.status, 415);
+    assert.equal(badCt.headers.get('accept-post'), 'application/json');
+    assert.equal(badCt.headers.get('mcp-protocol-version'), '2025-06-18');
+
     // HTTP transport prompts instruct document_base64 instead of local file_path
     const httpPrompt = await fetch(`http://127.0.0.1:${port}/mcp`, {
       method: 'POST',

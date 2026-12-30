@@ -160,7 +160,15 @@ if (useHttp) {
     const urlPath = parsedUrl.pathname;
     const reqToolsetRes = resolveToolsetFromSearchParams(parsedUrl.searchParams, defaultToolset);
 
+function isJsonMediaType(rawContentType) {
+  const mime = String(rawContentType || '').split(';', 1)[0].trim().toLowerCase();
+  return /^application\/(?:json|json-rpc|[a-z0-9.+-]+\+json)$/.test(mime);
+}
+
     if (req.method === 'OPTIONS') {
+      if (originCheck.echoOrigin) {
+        res.setHeader('Access-Control-Max-Age', '600');
+      }
       res.writeHead(204);
       res.end();
       return;
@@ -248,7 +256,11 @@ if (useHttp) {
     }
 
     if (urlPath === '/mcp' && req.method !== 'POST') {
-      res.writeHead(405, { 'Content-Type': 'application/json', Allow: 'POST, OPTIONS' });
+      res.writeHead(405, {
+        'Content-Type': 'application/json',
+        Allow: 'POST, OPTIONS',
+        'Accept-Post': 'application/json',
+      });
       res.end(
         JSON.stringify({
           error: 'Method Not Allowed',
@@ -287,6 +299,25 @@ if (useHttp) {
             error: { code: -32600, message: reqToolsetRes.error },
           })
         );
+        return;
+      }
+      if (!isJsonMediaType(req.headers['content-type'])) {
+        res.writeHead(415, {
+          'Content-Type': 'application/json',
+          'Accept-Post': 'application/json',
+          'MCP-Protocol-Version': reqProto,
+        });
+        res.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: null,
+            error: {
+              code: -32600,
+              message: 'Unsupported Media Type: POST /mcp requires Content-Type: application/json.',
+            },
+          })
+        );
+        req.resume();
         return;
       }
       const declared = Number(req.headers['content-length'] || 0);
