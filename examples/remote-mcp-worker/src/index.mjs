@@ -839,6 +839,8 @@ function renderStatusHtml(origin) {
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="description" content="Stateless, zero-persistence Streamable HTTP MCP server for Cue Office: 17 read-only OOXML, PDF, and invisible Unicode security tools plus an interactive SEP-1865 workbench." />
+<link rel="canonical" href="${escapeHtml(origin)}/" />
 <title>Cue Office Remote MCP Server (${escapeHtml(SERVER_INFO.version)})</title>
 <style>
   :root { color-scheme: light dark; --bg:#0d1117; --card:#161b22; --bd:#30363d; --fg:#e6edf3; --muted:#8b949e; --accent:#e33e2b; --ok:#3fb950; --link:#58a6ff; }

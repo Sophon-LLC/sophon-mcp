@@ -1411,6 +1411,11 @@ test('Wave 58: strict 415 Content-Type CSRF guard, OPTIONS preflight cache, and 
     assert.equal(htmlRoot.headers.get('referrer-policy'), 'no-referrer');
     assert.match(htmlRoot.headers.get('link') || '', /rel="api-catalog"/);
     assert.match(htmlRoot.headers.get('link') || '', /rel="service-desc"/);
+    if (method === 'GET') {
+      const body = await htmlRoot.text();
+      assert.match(body, /<meta name="description" content="Stateless, zero-persistence Streamable HTTP MCP server/);
+      assert.match(body, /<link rel="canonical" href="https:\/\/mcp\.example\.com\/" \/>/);
+    }
   }
   const healthRes = await worker.fetch(new Request('https://mcp.example.com/health'));
   assert.match(healthRes.headers.get('link') || '', /rel="api-catalog"/);
