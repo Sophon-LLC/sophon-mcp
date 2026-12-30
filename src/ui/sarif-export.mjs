@@ -7,7 +7,7 @@
  *   Browser RAM (connect-src 'none') === SEP-1865/Apps SDK UI === Node.js CLI === Python CLI.
  */
 
-export const SARIF_UI_VERSION = '1.14.4';
+export const SARIF_UI_VERSION = '1.14.5';
 
 export const SARIF_UI_MODES = Object.freeze([
   'pdf_audit',

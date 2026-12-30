@@ -65,7 +65,7 @@ function createMockHostHarness() {
 test('SEP-1865 zero-dep client completes ui/initialize handshake, tools/call, openLink, sendMessage, updateModelContext, and host notifications', async () => {
   const h = createMockHostHarness();
   const transport = new PostMessageTransport(h.hostWindow, h.hostWindow, h.appWindow);
-  const app = new App({ name: 'Cue Office Inspector', version: '1.14.4' }, {}, { autoResize: false });
+  const app = new App({ name: 'Cue Office Inspector', version: '1.14.5' }, {}, { autoResize: false });
 
   const received = {
     toolInput: null,
@@ -158,7 +158,7 @@ test('SEP-1865 zero-dep client completes ui/initialize handshake, tools/call, op
 
   // Verify connect() timeout cleans up listeners and allows clean reconnect
   const h2 = createMockHostHarness();
-  const app2 = new App({ name: 'Cue Office Inspector', version: '1.14.4' }, {}, { autoResize: false });
+  const app2 = new App({ name: 'Cue Office Inspector', version: '1.14.5' }, {}, { autoResize: false });
   await assert.rejects(
     app2.connect(new PostMessageTransport(h2.hostWindow, h2.hostWindow, h2.appWindow), { timeoutMs: 25 }),
     /timed out/i

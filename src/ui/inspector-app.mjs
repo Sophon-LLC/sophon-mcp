@@ -14,7 +14,7 @@ import {
   stripSarifInvisible,
 } from './sarif-export.mjs';
 
-const APP_VERSION = '1.14.4';
+const APP_VERSION = '1.14.5';
 const MAX_SINGLE_FILE_BYTES = 5 * 1024 * 1024;
 const MAX_DIFF_FILE_BYTES = 3 * 1024 * 1024;
 const APP_NAME = 'Cue Office Inspector';

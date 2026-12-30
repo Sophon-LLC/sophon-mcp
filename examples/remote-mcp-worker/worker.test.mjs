@@ -73,7 +73,7 @@ function makeTinyDocx(bodyXml) {
   return Buffer.concat([...localParts, cdBuf, eocd]);
 }
 
-test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return stateless discovery metadata for v1.14.4', async () => {
+test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return stateless discovery metadata for v1.14.5', async () => {
   const healthRes = await worker.fetch(new Request('https://mcp.example.com/health'));
   assert.equal(healthRes.status, 200);
   const health = await healthRes.json();
@@ -137,7 +137,7 @@ test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return state
   assert.ok(llmsTxt.includes('https://github.com/Sophon-LLC/agent-plugins'));
   assert.ok(llmsTxt.includes('30 req/60s/IP'));
   assert.ok(llmsTxt.includes('5 MiB'));
-  assert.ok(llmsTxt.includes('v1.14.4.tar.gz'));
+  assert.ok(llmsTxt.includes('v1.14.5.tar.gz'));
   assert.ok(!llmsTxt.includes('@sophon-llc/sophon-mcp'));
   const headLlms = await worker.fetch(new Request('https://mcp.example.com/llms.txt', { method: 'HEAD' }));
   assert.equal(headLlms.status, 200);
@@ -158,7 +158,7 @@ test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return state
   assert.equal(wellKnownRes.status, 200);
   const wk = await wellKnownRes.json();
   assert.equal(wk.name, 'io.github.Sophon-LLC/sophon-mcp');
-  assert.equal(wk.version, '1.14.4');
+  assert.equal(wk.version, '1.14.5');
   assert.equal(wk.endpoint, 'https://mcp.example.com/mcp');
   assert.equal(wk.serverCard, 'https://mcp.example.com/.well-known/mcp/server-card.json');
 
@@ -167,7 +167,7 @@ test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return state
   const card = await cardRes.json();
   assert.equal(card.version, '1.0');
   assert.equal(card.protocolVersion, '2025-06-18');
-  assert.equal(card.serverInfo.version, '1.14.4');
+  assert.equal(card.serverInfo.version, '1.14.5');
   assert.equal(card.transport.type, 'streamable-http');
   assert.equal(card.transport.endpoint, 'https://mcp.example.com/mcp');
   assert.equal(card.tools.length, 17);
@@ -217,7 +217,7 @@ test('OPTIONS /mcp and POST /mcp enforce strict browser CORS allowlist while dis
   const evilPostJson = await evilPost.json();
   assert.match(
     evilPostJson.error.message,
-    /https:\/\/github\.com\/Sophon-LLC\/sophon-mcp\/archive\/refs\/tags\/v1\.14\.4\.tar\.gz/
+    /https:\/\/github\.com\/Sophon-LLC\/sophon-mcp\/archive\/refs\/tags\/v1\.14\.5\.tar\.gz/
   );
   assert.ok(!evilPostJson.error.message.includes('@sophon-llc/sophon-mcp'));
 
@@ -943,7 +943,7 @@ test('Worker rejects credential query params on all GET/POST routes (including h
   assert.match(rpcDeniedJson.error.message, /https:\/\/cueoffice\.ai\/docs\/mcp#hosted-tiers/);
   assert.match(
     rpcDeniedJson.error.message,
-    /https:\/\/github\.com\/Sophon-LLC\/sophon-mcp\/archive\/refs\/tags\/v1\.14\.4\.tar\.gz/
+    /https:\/\/github\.com\/Sophon-LLC\/sophon-mcp\/archive\/refs\/tags\/v1\.14\.5\.tar\.gz/
   );
   assert.ok(!rpcDeniedJson.error.message.includes('@sophon-llc/sophon-mcp'));
 
@@ -971,7 +971,7 @@ test('Worker rejects credential query params on all GET/POST routes (including h
   assert.match(heavyDeniedJson.error.message, /https:\/\/cueoffice\.ai\/docs\/mcp#hosted-tiers/);
   assert.match(
     heavyDeniedJson.error.message,
-    /https:\/\/github\.com\/Sophon-LLC\/sophon-mcp\/archive\/refs\/tags\/v1\.14\.4\.tar\.gz/
+    /https:\/\/github\.com\/Sophon-LLC\/sophon-mcp\/archive\/refs\/tags\/v1\.14\.5\.tar\.gz/
   );
   assert.ok(!heavyDeniedJson.error.message.includes('@sophon-llc/sophon-mcp'));
 

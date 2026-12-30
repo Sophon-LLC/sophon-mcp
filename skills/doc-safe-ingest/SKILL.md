@@ -22,7 +22,7 @@ Use this skill whenever an AI agent or human needs to **safely ingest, summarize
 
 ## How to Run
 
-### Via MCP (`sophon-mcp` v1.14.4+)
+### Via MCP (`sophon-mcp` v1.14.5+)
 Call **`prepare_document_for_llm`**:
 ```json
 {
@@ -38,9 +38,9 @@ Call **`prepare_document_for_llm`**:
 
 ### Via Standalone Node / Python CLI (Offline, Zero Dependencies)
 ```bash
-npx --yes --package=https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.14.4.tar.gz sophon-doc-prepare --policy rag_ingest --markdown-out safe.md ./proposal.pdf
+npx --yes --package=https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.14.5.tar.gz sophon-doc-prepare --policy rag_ingest --markdown-out safe.md ./proposal.pdf
 # Or strict outbound share gate with OASIS SARIF 2.1.0:
-npx --yes --package=https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.14.4.tar.gz sophon-doc-prepare --policy external_share_gate --fail-on block --sarif gate.sarif ./deliverables/
+npx --yes --package=https://github.com/Sophon-LLC/sophon-mcp/archive/refs/tags/v1.14.5.tar.gz sophon-doc-prepare --policy external_share_gate --fail-on block --sarif gate.sarif ./deliverables/
 ```
 
 ## References
