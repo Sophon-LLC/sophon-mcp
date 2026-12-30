@@ -118,6 +118,7 @@ test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return state
   assert.equal(robotsRes.headers.get('access-control-allow-origin'), '*');
   const robotsTxt = await robotsRes.text();
   assert.ok(robotsTxt.includes('Allow: /llms.txt'));
+  assert.ok(robotsTxt.includes('Allow: /.well-known/security.txt'));
   assert.ok(robotsTxt.includes('Disallow: /mcp'));
   const headRobots = await worker.fetch(new Request('https://mcp.example.com/robots.txt', { method: 'HEAD' }));
   assert.equal(headRobots.status, 200);
@@ -152,6 +153,12 @@ test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return state
   assert.ok(llmsTxt.includes('https://github.com/Sophon-LLC/agent-plugins'));
   assert.ok(llmsTxt.includes('30 req/60s/IP'));
   assert.ok(llmsTxt.includes('5 MiB'));
+  assert.ok(llmsTxt.includes('https://mcp.example.com/.well-known/security.txt'));
+  assert.ok(llmsTxt.includes('initialize.result.instructions'));
+  assert.ok(llmsTxt.includes('smithery.yaml'));
+  assert.ok(llmsTxt.includes('https://cueoffice.ai/download'));
+  assert.ok(llmsTxt.includes('https://cueoffice.ai/support'));
+  assert.ok(llmsTxt.includes('https://deepmind.google/models/gemma/gemmaverse/cue-ai/'));
   assert.ok(llmsTxt.includes('v1.14.5.tar.gz'));
   assert.ok(!llmsTxt.includes('@sophon-llc/sophon-mcp'));
   const headLlms = await worker.fetch(new Request('https://mcp.example.com/llms.txt', { method: 'HEAD' }));

@@ -896,11 +896,12 @@ MCP App UI:   ${escapeHtml(INSPECTOR_APP_URI)} (${escapeHtml(INSPECTOR_APP_MIME)
       <a href="${escapeHtml(origin)}/.well-known/api-catalog">RFC 9727 API Catalog</a>
       <a href="${escapeHtml(origin)}/health">Health JSON</a>
       <a href="${escapeHtml(origin)}/llms.txt">llms.txt</a>
+      <a href="${escapeHtml(origin)}/.well-known/security.txt">security.txt</a>
       <a href="https://cueoffice.ai/tools">Zero-Upload Browser Tools</a>
       <a href="https://cueoffice.ai/docs/security">Security Architecture</a>
       <a href="https://cueoffice.ai/docs/mcp#hosted-tiers">Quotas &amp; Pro Tiers</a>
-      <a href="${escapeHtml(buildPricingUpgradeUrl('discovery_tier', 'html_landing'))}">Cue Office Pro &amp; Team Pricing</a>
-      <a href="${escapeHtml(buildPricingUpgradeUrl('discovery_tier', 'mcp_discovery'))}">Pricing (Pro &amp; Team)</a>
+      <a href="${escapeHtml(buildPricingUpgradeUrl('discovery_tier', 'mcp_discovery'))}">Cue Office Pro &amp; Team Pricing</a>
+      <a href="https://cueoffice.ai/download">Download Cue Office</a>
       <a href="https://cueoffice.ai/docs/mcp">Developer Docs</a>
       <a href="https://github.com/Sophon-LLC/cue-office-antigravity">Antigravity Plugin</a>
       <a href="https://github.com/Sophon-LLC/agent-plugins">16 MIT Skills</a>
@@ -938,6 +939,7 @@ function renderRobotsTxt() {
     'Allow: /.well-known/mcp/server-card.json',
     'Allow: /.well-known/mcp.json',
     'Allow: /.well-known/api-catalog',
+    'Allow: /.well-known/security.txt',
     'Disallow: /mcp',
     '',
   ].join('\n');
@@ -956,18 +958,21 @@ function renderLlmsTxt(origin) {
     `- SEP-1649 Server Card: ${origin}/.well-known/mcp/server-card.json`,
     `- Discovery Manifest: ${origin}/.well-known/mcp.json`,
     `- RFC 9727 API Catalog: ${origin}/.well-known/api-catalog`,
+    `- RFC 9116 Security Disclosure: ${origin}/.well-known/security.txt`,
     `- Health & Quota JSON: ${origin}/health`,
+    `- MCP ${PROTOCOL_VERSION} Guidance: initialize.result.instructions + server-card.json top-level instructions + Smithery manifest (https://github.com/Sophon-LLC/sophon-mcp/blob/main/smithery.yaml)`,
     '',
     '## Edge Quotas & Unlimited Offline Alternative',
     `- Anonymous public edge limits: 30 req/60s/IP RPC, 10 req/60s/IP heavy document calls (plus >64 KiB Unicode scans), max ${MAX_JSONRPC_BATCH} ops/batch on 2025-03-26 (max ${MAX_HEAVY_DOC_BATCH} heavy doc call/batch; batching removed in 2025-06-18), 5 MiB (${MAX_EDGE_DECODED_BYTES} bytes) decoded payload ceiling, 10 MiB (${MAX_REQUEST_BYTES} bytes) HTTP request ceiling.`,
     `- Machine-readable quota errors: HTTP 429 (RATE_LIMIT_EXCEEDED / HEAVY_DOC_RATE_LIMIT_EXCEEDED), HTTP 413 (PAYLOAD_LIMIT_EXCEEDED), and oversized tool inputs (EDGE_FILE_SIZE_LIMIT_EXCEEDED) return structured upgrade_url, hosted_tiers_url, browser_zero_upload_url, and local_unlimited_cmd fields for AI agents.`,
-    `- Cue Office Desktop Pro & Team Plans (visual editing, export, scanned PDF OCR, Cue AI): ${buildPricingUpgradeUrl('discovery_tier', 'mcp_discovery')} · Agent API & Prepaid Credits Roadmap: ${HOSTED_TIERS_URL}`,
+    `- Cue Office Desktop Pro & Team Plans (visual editing, export, scanned PDF OCR, Cue AI): ${buildPricingUpgradeUrl('discovery_tier', 'mcp_discovery')} · Download: https://cueoffice.ai/download · Support: https://cueoffice.ai/support · Agent API & Prepaid Credits Roadmap: ${HOSTED_TIERS_URL}`,
     `- Unlimited offline local stdio MCP (zero network upload, no git required): \`${OFFLINE_STDIO_CMD}\``,
     `- Zero-upload 15-locale browser checkers (CSP connect-src 'none', client-side 9/9 SARIF 2.1.0 export): https://cueoffice.ai/tools`,
     `- Interactive SEP-1865 & ChatGPT Apps SDK UI (${INSPECTOR_APP_URI}, <140 KiB, client-side 9/9 OASIS SARIF 2.1.0 export — 4-surface Browser RAM + UI + Node + Python parity)`,
     '- Security Architecture & Real-World Benchmark Evidence: https://cueoffice.ai/docs/security (Markdown: https://cueoffice.ai/docs/security.md)',
     '- Developer Docs (MCP / CLI / Skills): https://cueoffice.ai/docs/mcp · https://cueoffice.ai/docs/cli · https://cueoffice.ai/docs/skills',
     '- Source & MIT License: https://github.com/Sophon-LLC/sophon-mcp · 16 MIT Agent Skills: https://github.com/Sophon-LLC/agent-plugins · Antigravity Plugin: https://github.com/Sophon-LLC/cue-office-antigravity',
+    '- Independent Provenance: Built by Sophon LLC (Sheridan, WY), creator of Cue by Sophon — featured in Google DeepMind Gemmaverse (May 2026: https://deepmind.google/models/gemma/gemmaverse/cue-ai/, 44% lower median dictation polish latency 876 ms -> 488 ms with local Gemma 4 E4B).',
     '',
   ].join('\n');
 }
