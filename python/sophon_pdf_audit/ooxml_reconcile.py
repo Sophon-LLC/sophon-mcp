@@ -1801,6 +1801,10 @@ def _read_regular_ooxml(file_path: str, label: str) -> bytes:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from ._cli_meta import handle_standalone_version_flag
+    _ver_rc = handle_standalone_version_flag(list(sys.argv[1:] if argv is None else argv), "sophon-ooxml-reconcile")
+    if _ver_rc is not None:
+        return _ver_rc
     args = list(sys.argv[1:] if argv is None else argv)
     usage = (
         f"sophon-ooxml-reconcile v{RECONCILE_ENGINE_VERSION} — Offline Cross-Document OOXML Numeric & Chart Reconciler CLI\n\n"

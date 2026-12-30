@@ -4183,6 +4183,10 @@ def _validate_output_path(flag_name: str, val: str) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from ._cli_meta import handle_standalone_version_flag
+    _ver_rc = handle_standalone_version_flag(list(sys.argv[1:] if argv is None else argv), "sophon-doc-redline")
+    if _ver_rc is not None:
+        return _ver_rc
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     usage = (
         f"sophon-doc-redline v{REDLINE_ENGINE_VERSION} — Offline Document Redline, Track-Changes & Review-Comment Audit CLI\n\n"

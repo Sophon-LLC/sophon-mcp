@@ -2566,7 +2566,12 @@ def _write_atomic_safe(input_meta: dict[str, Any], out_path: str, payload: bytes
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="sophon-ooxml-sanitize", description="Copy-only deterministic OOXML (.docx/.xlsx/.pptx) safe sanitizer.")
+    from ._cli_meta import handle_standalone_version_flag
+    _raw = list(sys.argv[1:] if argv is None else argv)
+    _ver_rc = handle_standalone_version_flag(_raw, "sophon-ooxml-sanitize")
+    if _ver_rc is not None:
+        return _ver_rc
+    parser = argparse.ArgumentParser(prog="sophon-ooxml-sanitize", add_help=False, allow_abbrev=False, description="Copy-only deterministic OOXML (.docx/.xlsx/.pptx) safe sanitizer.")
     parser.add_argument("input", help="Input .docx, .xlsx, or .pptx file")
     parser.add_argument("--out", help="Destination path for sanitized copy (required unless --dry-run)")
     parser.add_argument("--dry-run", action="store_true", help="Compute sanitization delta without writing output file")
@@ -2582,8 +2587,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--fail-on-remaining", action="store_true")
     parser.add_argument("--json", action="store_true", help="Emit JSON output (default)")
+    if _raw in (["-h"], ["--help"]):
+        sys.stdout.write(parser.format_help())
+        return 0
+    for _tok in _raw:
+        if _tok == "--":
+            break
+        if _tok in ("-h", "--help"):
+            sys.stderr.write("sophon-ooxml-sanitize: -h/--help cannot be combined with targets or other options.\n")
+            return 2
     try:
-        args = parser.parse_args(argv)
+        args = parser.parse_args(_raw)
     except SystemExit as exc:
         return int(exc.code) if isinstance(exc.code, int) else 2
 

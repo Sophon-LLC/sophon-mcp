@@ -2585,6 +2585,10 @@ def _collect_files(targets: list[str]) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from ._cli_meta import handle_standalone_version_flag
+    _ver_rc = handle_standalone_version_flag(list(sys.argv[1:] if argv is None else argv), "sophon-ooxml-verify")
+    if _ver_rc is not None:
+        return _ver_rc
     args_list = list(sys.argv[1:] if argv is None else argv)
     if len(args_list) == 1 and args_list[0] in ("-h", "--help"):
         print(

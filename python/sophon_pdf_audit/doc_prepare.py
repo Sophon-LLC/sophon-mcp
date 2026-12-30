@@ -1160,6 +1160,10 @@ def _write_github_output(checked: int, failed: int, highest_risk: str, sarif_pat
 
 
 def main(argv: list[str] | None = None) -> int:
+    from ._cli_meta import handle_standalone_version_flag
+    _ver_rc = handle_standalone_version_flag(list(sys.argv[1:] if argv is None else argv), "sophon-doc-prepare")
+    if _ver_rc is not None:
+        return _ver_rc
     args = list(sys.argv[1:] if argv is None else argv)
     usage = (
         f"sophon-doc-prepare v{PREPARE_ENGINE_VERSION} — Offline Safe LLM Document Ingestion & Unified Pre-Flight Gate CLI\n\n"

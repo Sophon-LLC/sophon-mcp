@@ -565,6 +565,44 @@ class TestSophonPdfAuditPython(unittest.TestCase):
         self.assertEqual(mod_res.returncode, 0, mod_res.stderr)
         self.assertEqual(mod_res.stdout.strip(), f"sophon-pdf-audit {__version__}")
 
+    def test_wave69_all_12_python_clis_version_and_sanitize_help_parity(self):
+        import importlib
+        import io
+        import pathlib
+        import re
+        from contextlib import redirect_stdout, redirect_stderr
+        from sophon_pdf_audit import __version__, ooxml_sanitize
+
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        toml_text = (repo_root / "python" / "pyproject.toml").read_text(encoding="utf-8")
+        section = toml_text.split("[project.scripts]")[1].split("[")[0]
+        scripts = re.findall(r'^([a-z0-9-]+)\s*=\s*"([^"]+):main"', section, re.M)
+        self.assertEqual(len(scripts), 12)
+
+        for cli_name, mod_name in scripts:
+            mod = importlib.import_module(mod_name)
+            for flag in ("--version", "-V"):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = mod.main([flag])
+                self.assertEqual(rc, 0, f"{cli_name} {flag}")
+                self.assertEqual(buf.getvalue().strip(), f"{cli_name} {__version__}")
+            err = io.StringIO()
+            with redirect_stderr(err):
+                rc2 = mod.main(["--version", "dummy.docx"])
+            self.assertEqual(rc2, 2, f"{cli_name} combined --version must fail closed")
+            self.assertIn("cannot be combined", err.getvalue())
+
+        # sophon-ooxml-sanitize sole-arg --help parity with Node CLI
+        help_buf = io.StringIO()
+        with redirect_stdout(help_buf):
+            self.assertEqual(ooxml_sanitize.main(["--help"]), 0)
+        self.assertIn("sophon-ooxml-sanitize", help_buf.getvalue())
+        help_err = io.StringIO()
+        with redirect_stderr(help_err):
+            self.assertEqual(ooxml_sanitize.main(["--help", "doc.docx"]), 2)
+        self.assertIn("cannot be combined", help_err.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

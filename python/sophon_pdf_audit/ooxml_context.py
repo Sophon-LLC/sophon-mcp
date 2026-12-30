@@ -1930,6 +1930,10 @@ def extract_ooxml_context(
 
 
 def main(argv: list[str] | None = None) -> int:
+    from ._cli_meta import handle_standalone_version_flag
+    _ver_rc = handle_standalone_version_flag(list(sys.argv[1:] if argv is None else argv), "sophon-ooxml-context")
+    if _ver_rc is not None:
+        return _ver_rc
     raw = list(sys.argv[1:] if argv is None else argv)
     ap = argparse.ArgumentParser(
         prog="sophon-ooxml-context",

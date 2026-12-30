@@ -765,6 +765,10 @@ def trace_ooxml_bytes(
 
 
 def main(argv: list[str] | None = None) -> int:
+    from ._cli_meta import handle_standalone_version_flag
+    _ver_rc = handle_standalone_version_flag(list(sys.argv[1:] if argv is None else argv), "sophon-ooxml-trace")
+    if _ver_rc is not None:
+        return _ver_rc
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     usage = (
         f"sophon-ooxml-trace v{TRACE_ENGINE_VERSION} — Offline OOXML (.xlsx/.docx/.pptx) Lineage & Impact Tracer CLI\n\n"

@@ -4450,6 +4450,10 @@ def _collect_ooxml(targets: list[str]) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from ._cli_meta import handle_standalone_version_flag
+    _ver_rc = handle_standalone_version_flag(list(sys.argv[1:] if argv is None else argv), "sophon-ooxml-audit")
+    if _ver_rc is not None:
+        return _ver_rc
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     parser = argparse.ArgumentParser(
         prog="sophon-ooxml-audit",
