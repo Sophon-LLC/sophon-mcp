@@ -84,6 +84,11 @@ test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return state
   assert.equal(health.rateLimits.heavyDocPer60s, 10);
   assert.equal(health.docsUrl, 'https://cueoffice.ai/docs/mcp#hosted-tiers');
   assert.equal(health.securityDocsUrl, 'https://cueoffice.ai/docs/security');
+  assert.equal(health.securityTxtUrl, 'https://mcp.example.com/.well-known/security.txt');
+  assert.equal(health.smitheryManifest, 'https://github.com/Sophon-LLC/sophon-mcp/blob/main/smithery.yaml');
+  assert.equal(health.downloadUrl, 'https://cueoffice.ai/download');
+  assert.equal(health.supportUrl, 'https://cueoffice.ai/support');
+  assert.equal(health.deepmindGemmaverseUrl, 'https://deepmind.google/models/gemma/gemmaverse/cue-ai/');
   assert.equal(health.toolsHubUrl, 'https://cueoffice.ai/tools');
   assert.equal(health.llmsTxtUrl, 'https://mcp.example.com/llms.txt');
   assert.equal(health.tools.length, 17);
@@ -190,6 +195,10 @@ test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return state
   assert.equal(card.version, '1.0');
   assert.equal(card.protocolVersion, '2025-06-18');
   assert.equal(card.serverInfo.version, '1.14.5');
+  assert.equal(card.securityTxtUrl, 'https://mcp.example.com/.well-known/security.txt');
+  assert.equal(card.smitheryManifest, 'https://github.com/Sophon-LLC/sophon-mcp/blob/main/smithery.yaml');
+  assert.equal(card.downloadUrl, 'https://cueoffice.ai/download');
+  assert.equal(card.supportUrl, 'https://cueoffice.ai/support');
   assert.equal(typeof card.instructions, 'string');
   assert.ok(card.instructions.includes('prepare_document_for_llm'));
   assert.equal(card.transport.type, 'streamable-http');
