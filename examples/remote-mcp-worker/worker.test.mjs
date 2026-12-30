@@ -126,6 +126,20 @@ test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return state
   const badRobots = await worker.fetch(new Request('https://mcp.example.com/robots.txt?token=leak'));
   assert.equal(badRobots.status, 400);
 
+  const secRes = await worker.fetch(new Request('https://mcp.example.com/.well-known/security.txt'));
+  assert.equal(secRes.status, 200);
+  assert.match(secRes.headers.get('content-type') || '', /text\/plain/i);
+  assert.equal(secRes.headers.get('cache-control'), 'public, max-age=3600');
+  const secTxt = await secRes.text();
+  assert.ok(secTxt.includes('Contact: mailto:feedback@sophoninc.com'));
+  assert.ok(secTxt.includes('Canonical: https://mcp.example.com/.well-known/security.txt'));
+  assert.ok(secTxt.includes('Policy: https://cueoffice.ai/docs/security'));
+  const headSec = await worker.fetch(new Request('https://mcp.example.com/.well-known/security.txt', { method: 'HEAD' }));
+  assert.equal(headSec.status, 200);
+  assert.equal(await headSec.text(), '');
+  const badSec = await worker.fetch(new Request('https://mcp.example.com/.well-known/security.txt?api_key=leak'));
+  assert.equal(badSec.status, 400);
+
   const llmsRes = await worker.fetch(new Request('https://mcp.example.com/llms.txt'));
   assert.equal(llmsRes.status, 200);
   assert.match(llmsRes.headers.get('content-type') || '', /text\/plain/i);

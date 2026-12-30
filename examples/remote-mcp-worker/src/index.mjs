@@ -2553,6 +2553,27 @@ export default {
       });
     }
 
+    if ((request.method === 'GET' || request.method === 'HEAD') && pathname === '/.well-known/security.txt') {
+      const securityTxt = [
+        '# RFC 9116 Security Disclosure Policy — Cue Office Remote MCP Server (Sophon LLC)',
+        'Contact: mailto:feedback@sophoninc.com',
+        'Contact: https://cueoffice.ai/support',
+        'Expires: 2027-12-30T00:00:00.000Z',
+        'Preferred-Languages: en',
+        `Canonical: ${url.origin}/.well-known/security.txt`,
+        'Policy: https://cueoffice.ai/docs/security',
+        '',
+      ].join('\n');
+      return new Response(request.method === 'HEAD' ? null : securityTxt, {
+        status: 200,
+        headers: {
+          ...corsHeaders(),
+          'content-type': 'text/plain; charset=utf-8',
+          'cache-control': 'public, max-age=3600',
+        },
+      });
+    }
+
     if ((request.method === 'GET' || request.method === 'HEAD') && pathname === '/llms.txt') {
       return new Response(request.method === 'HEAD' ? null : renderLlmsTxt(url.origin), {
         status: 200,
