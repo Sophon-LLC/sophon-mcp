@@ -5,7 +5,7 @@
   "description": "Read-only, zero-dependency Node.js MCP server (MCP 2025-06-18 + SEP-1865 + OpenAI ChatGPT Apps SDK) and Agent Skills for Copy-Only Deterministic OOXML Sanitization (sanitize_ooxml_for_sharing), Document Redline, Track-Changes & Review-Comment Auditing (audit_document_revisions_and_comments), Safe LLM Document Ingestion & Unified Pre-Flight Firewall (prepare_document_for_llm), Layer-Aware OOXML & PDF Prompt-Injection Firewalling, Layer-Aware Document PII & Secret Scanning, offline PDF redaction/metadata auditing, OOXML (.docx/.xlsx/.pptx) security auditing, Progressive OOXML Context (L0-L2), L3 Semantic Diffing, Deterministic OOXML Quality & Formula-Graph Verification, OOXML Lineage & Impact Tracing, Cross-Document OOXML Numeric & Chart Reconciliation, invisible Unicode scanning, OOXML fidelity fixture lookups, and 17 open voice-agent benchmarks.",
   "author": {
     "name": "Sophon LLC",
-    "email": "support@sophoninc.com",
+    "email": "feedback@sophoninc.com",
     "url": "https://sophoninc.com"
   },
   "homepage": "https://cueoffice.ai/docs/mcp",

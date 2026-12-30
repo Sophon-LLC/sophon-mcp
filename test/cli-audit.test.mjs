@@ -225,6 +225,11 @@ test('plugin.json conforms strictly to agent-plugins.org 1.0.0 schema keys and a
   assert.equal(codex.version, pkg.version);
   assert.equal(manifest.version, pkg.version);
   assert.equal(server.version, pkg.version);
+  assert.equal(plugin.author?.email, 'feedback@sophoninc.com');
+  assert.equal(codex.author?.email, 'feedback@sophoninc.com');
+  const dockerfile = fs.readFileSync(path.resolve(process.cwd(), 'Dockerfile'), 'utf8');
+  assert.ok(dockerfile.includes('smithery.yaml'), 'Dockerfile must copy smithery.yaml');
+  assert.ok(dockerfile.includes('SECURITY.md'), 'Dockerfile must copy SECURITY.md');
   assert.ok(server.description.length <= 100, `server.json description exceeds 100 chars (${server.description.length})`);
   assert.match(server.packages[0].fileSha256 || '', /^[a-f0-9]{64}$/, 'server.json mcpb package must include valid 64-hex fileSha256');
 });
