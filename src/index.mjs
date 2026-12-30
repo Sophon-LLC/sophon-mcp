@@ -306,7 +306,9 @@ function isJsonMediaType(rawContentType) {
           'Content-Type': 'application/json',
           'Accept-Post': 'application/json',
           'MCP-Protocol-Version': reqProto,
+          Connection: 'close',
         });
+        res.once('finish', () => req.destroy());
         res.end(
           JSON.stringify({
             jsonrpc: '2.0',
@@ -317,7 +319,6 @@ function isJsonMediaType(rawContentType) {
             },
           })
         );
-        req.resume();
         return;
       }
       const declared = Number(req.headers['content-length'] || 0);

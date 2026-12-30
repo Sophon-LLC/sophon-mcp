@@ -83,6 +83,21 @@ const PRICING_BASE_URL = 'https://cueoffice.ai/pricing';
 const HOSTED_TIERS_URL = 'https://cueoffice.ai/docs/mcp#hosted-tiers';
 const TOOLS_HUB_URL = 'https://cueoffice.ai/tools';
 const DISCOVERY_CACHE_CONTROL = 'public, max-age=300';
+const DISCOVERY_LINK_HEADER =
+  '</.well-known/api-catalog>; rel="api-catalog", </.well-known/mcp/server-card.json>; rel="service-desc"';
+const PERMISSIONS_POLICY =
+  'camera=(), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=(), serial=()';
+const STATUS_HTML_HEADERS = {
+  'content-type': 'text/html; charset=utf-8',
+  'cache-control': DISCOVERY_CACHE_CONTROL,
+  link: DISCOVERY_LINK_HEADER,
+  vary: 'accept',
+  'x-frame-options': 'DENY',
+  'permissions-policy': PERMISSIONS_POLICY,
+  'content-security-policy':
+    "default-src 'none'; style-src 'unsafe-inline'; img-src https://cueoffice.ai data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  'referrer-policy': 'no-referrer',
+};
 
 const ALLOWED_UPGRADE_TAGS = new Set([
   'rate_limit',
@@ -868,11 +883,13 @@ function renderStatusHtml(origin) {
 Core Profile: ${escapeHtml(endpoint)}?toolset=core (${TOOLSET_SUMMARY.core} flagship tools, ~50% fewer schema tokens)
 Security Set: ${escapeHtml(endpoint)}?toolset=security (${TOOLSET_SUMMARY.security} security/compliance/remediation tools)
 Server Card:  ${escapeHtml(origin)}/.well-known/mcp/server-card.json
+API Catalog:  ${escapeHtml(origin)}/.well-known/api-catalog
 Health JSON:  ${escapeHtml(origin)}/health
 LLMs Index:   ${escapeHtml(origin)}/llms.txt
 MCP App UI:   ${escapeHtml(INSPECTOR_APP_URI)} (${escapeHtml(INSPECTOR_APP_MIME)})</code></pre>
     <div class="links">
       <a href="${escapeHtml(origin)}/.well-known/mcp/server-card.json">SEP-1649 Server Card</a>
+      <a href="${escapeHtml(origin)}/.well-known/api-catalog">RFC 9727 API Catalog</a>
       <a href="${escapeHtml(origin)}/health">Health JSON</a>
       <a href="${escapeHtml(origin)}/llms.txt">llms.txt</a>
       <a href="https://cueoffice.ai/tools">Zero-Upload Browser Tools</a>
@@ -2553,12 +2570,15 @@ export default {
       const isHtmlRoot = pathname === '/' && accept.includes('text/html');
       return new Response(null, {
         status: 200,
-        headers: {
-          ...corsHeaders(),
-          'content-type': isHtmlRoot ? 'text/html; charset=utf-8' : 'application/json; charset=utf-8',
-          'cache-control': DISCOVERY_CACHE_CONTROL,
-          ...(pathname === '/' ? { vary: 'accept' } : {}),
-        },
+        headers: isHtmlRoot
+          ? { ...corsHeaders(), ...STATUS_HTML_HEADERS }
+          : {
+              ...corsHeaders(),
+              'content-type': 'application/json; charset=utf-8',
+              'cache-control': DISCOVERY_CACHE_CONTROL,
+              link: DISCOVERY_LINK_HEADER,
+              ...(pathname === '/' ? { vary: 'accept' } : {}),
+            },
       });
     }
 
@@ -2569,12 +2589,7 @@ export default {
           status: 200,
           headers: {
             ...corsHeaders(),
-            'content-type': 'text/html; charset=utf-8',
-            'cache-control': DISCOVERY_CACHE_CONTROL,
-            vary: 'accept',
-            'content-security-policy':
-              "default-src 'none'; style-src 'unsafe-inline'; img-src https://cueoffice.ai data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-            'referrer-policy': 'no-referrer',
+            ...STATUS_HTML_HEADERS,
           },
         });
       }
@@ -2618,7 +2633,7 @@ export default {
         200,
         null,
         false,
-        { 'cache-control': DISCOVERY_CACHE_CONTROL }
+        { 'cache-control': DISCOVERY_CACHE_CONTROL, link: DISCOVERY_LINK_HEADER }
       );
       if (pathname === '/') res.headers.set('vary', 'accept');
       return res;
@@ -2638,6 +2653,7 @@ export default {
             ...corsHeaders(),
             'content-type': 'application/json; charset=utf-8',
             'cache-control': DISCOVERY_CACHE_CONTROL,
+            link: DISCOVERY_LINK_HEADER,
           },
         });
       }
@@ -2702,7 +2718,7 @@ export default {
         200,
         null,
         false,
-        { 'cache-control': DISCOVERY_CACHE_CONTROL }
+        { 'cache-control': DISCOVERY_CACHE_CONTROL, link: DISCOVERY_LINK_HEADER }
       );
     }
 
@@ -2714,6 +2730,7 @@ export default {
             ...corsHeaders(),
             'content-type': 'application/json; charset=utf-8',
             'cache-control': DISCOVERY_CACHE_CONTROL,
+            link: DISCOVERY_LINK_HEADER,
           },
         });
       }
@@ -2739,7 +2756,7 @@ export default {
         200,
         null,
         false,
-        { 'cache-control': DISCOVERY_CACHE_CONTROL }
+        { 'cache-control': DISCOVERY_CACHE_CONTROL, link: DISCOVERY_LINK_HEADER }
       );
     }
 
@@ -2857,6 +2874,22 @@ export default {
         );
       }
       const mcpProtoHeaders = { 'mcp-protocol-version': resolveRespProto() };
+      if (!isJsonMediaType(request.headers.get('content-type'))) {
+        return jsonResponse(
+          {
+            jsonrpc: '2.0',
+            id: null,
+            error: {
+              code: -32600,
+              message: 'Unsupported Media Type: POST /mcp requires Content-Type: application/json.',
+            },
+          },
+          415,
+          request,
+          true,
+          { ...mcpProtoHeaders, 'accept-post': 'application/json' }
+        );
+      }
       const clientIp = normalizeRateLimitIp(request.headers.get('cf-connecting-ip') || 'anonymous');
       if (env && env.MCP_RPC_LIMITER && typeof env.MCP_RPC_LIMITER.limit === 'function') {
         const rpcLimit = await env.MCP_RPC_LIMITER.limit({ key: `rpc:${clientIp}` });
@@ -2881,22 +2914,6 @@ export default {
             { ...mcpProtoHeaders, 'retry-after': '60', 'x-ratelimit-limit': '30', 'x-ratelimit-window': '60' }
           );
         }
-      }
-      if (!isJsonMediaType(request.headers.get('content-type'))) {
-        return jsonResponse(
-          {
-            jsonrpc: '2.0',
-            id: null,
-            error: {
-              code: -32600,
-              message: 'Unsupported Media Type: POST /mcp requires Content-Type: application/json.',
-            },
-          },
-          415,
-          request,
-          true,
-          { ...mcpProtoHeaders, 'accept-post': 'application/json' }
-        );
       }
       const { invalidLength, tooLarge, text } = await readBoundedText(request, MAX_REQUEST_BYTES);
       if (invalidLength) {

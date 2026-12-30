@@ -1398,4 +1398,44 @@ test('Wave 58: strict 415 Content-Type CSRF guard, OPTIONS preflight cache, and 
   assert.equal(cardJson.rateLimits.ipv6PrefixBucketing, '/64');
   assert.equal(cardJson.healthUrl, 'https://mcp.example.com/health');
   assert.equal(cardJson.apiCatalogUrl, 'https://mcp.example.com/.well-known/api-catalog');
+
+  // 5. Wave 59: RFC 9727 Link headers + unified Permissions-Policy + HEAD/GET parity + 415 before rate-limiter
+  for (const method of ['GET', 'HEAD']) {
+    const htmlRoot = await worker.fetch(
+      new Request('https://mcp.example.com/', { method, headers: { accept: 'text/html' } })
+    );
+    assert.equal(htmlRoot.status, 200);
+    assert.equal(htmlRoot.headers.get('x-frame-options'), 'DENY');
+    assert.match(htmlRoot.headers.get('permissions-policy') || '', /payment=\(\).*bluetooth=\(\).*serial=\(\)/);
+    assert.match(htmlRoot.headers.get('content-security-policy') || '', /frame-ancestors 'none'/);
+    assert.equal(htmlRoot.headers.get('referrer-policy'), 'no-referrer');
+    assert.match(htmlRoot.headers.get('link') || '', /rel="api-catalog"/);
+    assert.match(htmlRoot.headers.get('link') || '', /rel="service-desc"/);
+  }
+  const healthRes = await worker.fetch(new Request('https://mcp.example.com/health'));
+  assert.match(healthRes.headers.get('link') || '', /rel="api-catalog"/);
+  for (const wkPath of ['/.well-known/mcp/server-card.json', '/.well-known/mcp.json']) {
+    const headWk = await worker.fetch(new Request(`https://mcp.example.com${wkPath}`, { method: 'HEAD' }));
+    assert.equal(headWk.status, 200);
+    assert.match(headWk.headers.get('link') || '', /rel="api-catalog"/, `HEAD ${wkPath} must emit Link header`);
+  }
+  let limiterCalls = 0;
+  const mockEnv = {
+    MCP_RPC_LIMITER: {
+      limit: async () => {
+        limiterCalls += 1;
+        return { success: true };
+      },
+    },
+  };
+  const preLimit415 = await worker.fetch(
+    new Request('https://mcp.example.com/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'text/plain' },
+      body: '{}',
+    }),
+    mockEnv
+  );
+  assert.equal(preLimit415.status, 415);
+  assert.equal(limiterCalls, 0, '415 Content-Type guard must fire before MCP_RPC_LIMITER');
 });
