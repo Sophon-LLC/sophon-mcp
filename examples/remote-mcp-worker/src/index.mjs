@@ -79,6 +79,8 @@ const MAX_EDGE_DIFF_BYTES = 3 * 1024 * 1024;
 const MAX_UNICODE_TEXT_BYTES = 2 * 1024 * 1024;
 const HEAVY_UNICODE_TEXT_BYTES = 64 * 1024; // >64 KiB text scans count toward MCP_HEAVY_DOC_LIMITER
 
+const SERVER_INSTRUCTIONS =
+  'Sophon MCP (by Cue Office / Sophon LLC, stateless remote Streamable HTTP) provides 17 strictly read-only, zero-persistence Office (.docx/.xlsx/.pptx) and PDF security, sanitization, and verification tools (base64 inputs, <=5 MiB remote cap; use local stdio/CLI for unlimited offline files). Prefer prepare_document_for_llm before ingesting untrusted documents into LLM context; use audit_ooxml_locally, audit_pdf_bytes_locally, scan_document_pii_and_secrets, scan_document_prompt_injection, audit_document_revisions_and_comments, and sanitize_ooxml_for_sharing before external sharing; use verify_ooxml_quality, trace_ooxml_lineage, reconcile_ooxml_numbers, inspect_ooxml_context, and diff_ooxml_documents for Office QA; call open_cue_office_inspector to launch the interactive zero-egress SEP-1865 workbench.';
 const PRICING_BASE_URL = 'https://cueoffice.ai/pricing';
 const HOSTED_TIERS_URL = 'https://cueoffice.ai/docs/mcp#hosted-tiers';
 const TOOLS_HUB_URL = 'https://cueoffice.ai/tools';
@@ -897,6 +899,7 @@ MCP App UI:   ${escapeHtml(INSPECTOR_APP_URI)} (${escapeHtml(INSPECTOR_APP_MIME)
       <a href="https://cueoffice.ai/tools">Zero-Upload Browser Tools</a>
       <a href="https://cueoffice.ai/docs/security">Security Architecture</a>
       <a href="https://cueoffice.ai/docs/mcp#hosted-tiers">Quotas &amp; Pro Tiers</a>
+      <a href="${escapeHtml(buildPricingUpgradeUrl('discovery_tier', 'html_landing'))}">Cue Office Pro &amp; Team Pricing</a>
       <a href="${escapeHtml(buildPricingUpgradeUrl('discovery_tier', 'mcp_discovery'))}">Pricing (Pro &amp; Team)</a>
       <a href="https://cueoffice.ai/docs/mcp">Developer Docs</a>
       <a href="https://github.com/Sophon-LLC/cue-office-antigravity">Antigravity Plugin</a>
@@ -2206,8 +2209,7 @@ export function handleJsonRpc(msg, context = {}) {
             prompts: { listChanged: false },
           },
           serverInfo: SERVER_INFO,
-          instructions:
-            'Sophon MCP (by Cue Office / Sophon LLC, stateless remote Streamable HTTP) provides 17 strictly read-only, zero-persistence Office (.docx/.xlsx/.pptx) and PDF security, sanitization, and verification tools (base64 inputs, <=5 MiB remote cap; use local stdio/CLI for unlimited offline files). Prefer prepare_document_for_llm before ingesting untrusted documents into LLM context; use audit_ooxml_locally, audit_pdf_bytes_locally, scan_document_pii_and_secrets, scan_document_prompt_injection, audit_document_revisions_and_comments, and sanitize_ooxml_for_sharing before external sharing; use verify_ooxml_quality, trace_ooxml_lineage, reconcile_ooxml_numbers, inspect_ooxml_context, and diff_ooxml_documents for Office QA; call open_cue_office_inspector to launch the interactive zero-egress SEP-1865 workbench.',
+          instructions: SERVER_INSTRUCTIONS,
         },
       };
     }
@@ -2697,6 +2699,7 @@ export default {
             maxSanitizedBytes: MAX_EDGE_DECODED_BYTES,
           },
           tiers: HOSTED_TIER_SUMMARY,
+          instructions: SERVER_INSTRUCTIONS,
           capabilities: {
             tools: { listChanged: false },
             resources: { subscribe: false, listChanged: false },

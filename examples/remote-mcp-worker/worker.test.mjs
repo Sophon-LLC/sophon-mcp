@@ -107,6 +107,7 @@ test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return state
   assert.ok(htmlBody.includes('https://cueoffice.ai/tools'));
   assert.ok(htmlBody.includes('https://cueoffice.ai/docs/security'));
   assert.ok(htmlBody.includes('https://cueoffice.ai/docs/mcp#hosted-tiers'));
+  assert.ok(htmlBody.includes('https://cueoffice.ai/pricing?'));
   assert.ok(htmlBody.includes('https://mcp.example.com/llms.txt'));
   assert.ok(!htmlBody.includes('<script'));
 
@@ -168,6 +169,8 @@ test('GET /health, HEAD /, HTML landing page, and /.well-known/mcp* return state
   assert.equal(card.version, '1.0');
   assert.equal(card.protocolVersion, '2025-06-18');
   assert.equal(card.serverInfo.version, '1.14.5');
+  assert.equal(typeof card.instructions, 'string');
+  assert.ok(card.instructions.includes('prepare_document_for_llm'));
   assert.equal(card.transport.type, 'streamable-http');
   assert.equal(card.transport.endpoint, 'https://mcp.example.com/mcp');
   assert.equal(card.tools.length, 17);
