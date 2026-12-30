@@ -97,9 +97,11 @@ const STATUS_HTML_HEADERS = {
   'x-frame-options': 'DENY',
   'permissions-policy': PERMISSIONS_POLICY,
   'content-security-policy':
-    "default-src 'none'; style-src 'unsafe-inline'; img-src https://cueoffice.ai data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' https://cueoffice.ai data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   'referrer-policy': 'no-referrer',
 };
+
+const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="64 64 896 896" role="img" aria-label="Cue Office icon"><defs><linearGradient id="cueWarm" x1="0" y1="1" x2="1" y2="0"><stop stop-color="#c2338a"/><stop offset=".45" stop-color="#e5321f"/><stop offset="1" stop-color="#fb8b2e"/></linearGradient></defs><rect x="100" y="100" width="824" height="824" rx="180" ry="180" fill="#fff4ed" stroke="#ffe1d0" stroke-width="16"/><g transform="translate(114,922) scale(0.0812,-0.0812)" fill="url(#cueWarm)" stroke="url(#cueWarm)" stroke-width="160" stroke-linejoin="round"><path d="M7560 7447 c-25 -7 -75 -34 -111 -59 -89 -61 -132 -73 -339 -98 -1067 -127 -2020 -398 -2870 -813 -925 -452 -1659 -1102 -1966 -1742 -107 -223 -151 -384 -161 -585 -32 -694 616 -1137 1802 -1232 206 -16 729 -16 960 0 562 40 1196 161 1780 337 219 67 486 158 514 176 13 9 13 9 -4 4 -360 -115 -1052 -255 -1535 -309 -405 -46 -972 -55 -1300 -22 -861 86 -1408 345 -1561 741 -213 548 364 1358 1446 2030 353 219 843 472 1205 620 511 210 969 365 1415 480 429 110 558 126 693 85 82 -25 140 -22 203 11 142 72 146 290 7 358 -57 27 -122 34 -178 18z"/></g></svg>\n`;
 
 const ALLOWED_UPGRADE_TAGS = new Set([
   'rate_limit',
@@ -843,6 +845,8 @@ function renderStatusHtml(origin) {
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <meta name="description" content="Stateless, zero-persistence Streamable HTTP MCP server for Cue Office: 17 read-only OOXML, PDF, and invisible Unicode security tools plus an interactive SEP-1865 workbench." />
 <link rel="canonical" href="${escapeHtml(origin)}/" />
+<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+<link rel="alternate" type="application/rss+xml" title="Cue Office Updates &amp; Security Releases" href="https://cueoffice.ai/feed.xml" />
 <meta property="og:type" content="website" />
 <meta property="og:site_name" content="Cue Office" />
 <meta property="og:url" content="${escapeHtml(origin)}/" />
@@ -2564,6 +2568,28 @@ export default {
         request,
         pathname === '/mcp'
       );
+    }
+
+    if ((request.method === 'GET' || request.method === 'HEAD') && pathname === '/favicon.svg') {
+      return new Response(request.method === 'HEAD' ? null : FAVICON_SVG, {
+        status: 200,
+        headers: {
+          ...corsHeaders(),
+          'content-type': 'image/svg+xml; charset=utf-8',
+          'cache-control': 'public, max-age=86400',
+        },
+      });
+    }
+
+    if ((request.method === 'GET' || request.method === 'HEAD') && pathname === '/favicon.ico') {
+      return new Response(null, {
+        status: 301,
+        headers: {
+          ...corsHeaders(),
+          location: 'https://cueoffice.ai/favicon.ico',
+          'cache-control': 'public, max-age=86400',
+        },
+      });
     }
 
     if ((request.method === 'GET' || request.method === 'HEAD') && pathname === '/robots.txt') {

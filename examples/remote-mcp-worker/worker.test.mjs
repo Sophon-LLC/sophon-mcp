@@ -1485,3 +1485,27 @@ test('Wave 58: strict 415 Content-Type CSRF guard, OPTIONS preflight cache, and 
   assert.equal(preLimit415.status, 415);
   assert.equal(limiterCalls, 0, '415 Content-Type guard must fire before MCP_RPC_LIMITER');
 });
+
+test('Wave 93: /favicon.svg (200 SVG), /favicon.ico (301), and HTML icon + RSS links', async () => {
+  const svgRes = await worker.fetch(new Request('https://mcp.cueoffice.ai/favicon.svg'));
+  assert.equal(svgRes.status, 200);
+  assert.match(svgRes.headers.get('content-type') || '', /image\/svg\+xml/);
+  const svgBody = await svgRes.text();
+  assert.ok(svgBody.includes('<svg') && svgBody.includes('Cue Office icon'));
+
+  const svgHead = await worker.fetch(new Request('https://mcp.cueoffice.ai/favicon.svg', { method: 'HEAD' }));
+  assert.equal(svgHead.status, 200);
+
+  const icoRes = await worker.fetch(new Request('https://mcp.cueoffice.ai/favicon.ico'));
+  assert.equal(icoRes.status, 301);
+  assert.equal(icoRes.headers.get('location'), 'https://cueoffice.ai/favicon.ico');
+
+  const htmlRes = await worker.fetch(
+    new Request('https://mcp.cueoffice.ai/', { headers: { accept: 'text/html' } })
+  );
+  assert.equal(htmlRes.status, 200);
+  assert.match(htmlRes.headers.get('content-security-policy') || '', /img-src 'self' https:\/\/cueoffice\.ai data:/);
+  const html = await htmlRes.text();
+  assert.ok(html.includes('<link rel="icon" type="image/svg+xml" href="/favicon.svg" />'));
+  assert.ok(html.includes('href="https://cueoffice.ai/feed.xml"'));
+});
