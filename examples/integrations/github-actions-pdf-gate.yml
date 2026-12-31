@@ -6,6 +6,7 @@ on:
   pull_request:
     paths:
       - '**/*.pdf'
+      - '**/*.PDF'
 
 permissions:
   contents: read
@@ -16,14 +17,33 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Audit PDFs for redaction leaks and hidden metadata
+      - name: Collect all tracked PDFs (including dist/ and build/)
+        id: pdfs
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Explicit file list ensures PDFs in dist/, build/, or nested dirs are never skipped by directory recursion.
+          mapfile -t pdf_files < <(git -c core.quotepath=false ls-files -- '*.[pP][dD][fF]')
+          if [ "${#pdf_files[@]}" -eq 0 ]; then
+            echo "No tracked PDF files remain in repository (e.g. PR deleted the last PDF)."
+            echo "has_files=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "has_files=true" >> "$GITHUB_OUTPUT"
+          eof="SOPHON_EOF_$(date +%s%N)"
+          {
+            echo "files<<${eof}"
+            printf '%s\n' "${pdf_files[@]}"
+            echo "${eof}"
+          } >> "$GITHUB_OUTPUT"
+      - name: Audit tracked PDFs for redaction leaks and hidden metadata
+        if: steps.pdfs.outputs.has_files == 'true'
         uses: Sophon-LLC/sophon-mcp@v1.14.5
         with:
           mode: 'pdf'
-          paths: '.'
+          paths: ${{ steps.pdfs.outputs.files }}
           fail-on: 'high'
           sarif-file: 'sophon-pdf-audit.sarif'
-          # Fail closed when paths match zero PDFs so empty globs are never mistaken for a clean audit.
           allow-empty: 'false'
       # Optional: remove this step if GitHub Code Scanning is not enabled on your repository.
       - name: Upload SARIF 2.1.0 alerts to GitHub Code Scanning
