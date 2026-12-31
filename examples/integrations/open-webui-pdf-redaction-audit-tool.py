@@ -919,6 +919,7 @@ def build_pdf_font_context(
         "global_fonts": {},
         "stream_fonts_by_obj_key": {},
         "content_stream_obj_keys": set(),
+        "obj_map": {},
     }
     if not non_stream_latin1:
         return empty
@@ -1095,6 +1096,7 @@ def build_pdf_font_context(
         "global_fonts": global_fonts,
         "stream_fonts_by_obj_key": stream_fonts_by_obj_key,
         "content_stream_obj_keys": content_stream_obj_keys,
+        "obj_map": obj_map,
     }
 
 
@@ -2141,31 +2143,52 @@ def _parse_single_indirect_ref(val: Optional[str]) -> Optional[str]:
     return f"{m.group(1)} {m.group(2)}" if m else None
 
 
-def _is_extgstate_dict_safe(raw_val: Optional[str], obj_map: dict[str, str]) -> bool:
+def _parse_extgstate_spec(raw_val: Optional[str], obj_map: dict[str, str]) -> tuple[Optional[bool], Optional[bool], Optional[bool]]:
     resolved = _resolve_pdf_indirect_value(raw_val, obj_map)
     if not resolved or "<<" not in resolved:
-        return False
+        return (False, False, False)
     d = parse_pdf_dict_entries(resolved)
+    ca_safe: Optional[bool] = None
+    bm_safe: Optional[bool] = None
+    smask_safe: Optional[bool] = None
     if "ca" in d:
         ca_val = _resolve_pdf_indirect_value(d.get("ca"), obj_map)
         if not ca_val or not NUM_TOKEN_RE.match(ca_val):
-            return False
-        fv = _safe_float(ca_val)
-        if fv is None or fv < 0.5:
-            return False
+            ca_safe = False
+        else:
+            fv = _safe_float(ca_val)
+            ca_safe = (fv is not None) and (fv >= 0.5)
     if "BM" in d:
         bm_name = _resolve_dict_name_value(d.get("BM"), obj_map)
-        if bm_name not in ("/Normal", "/Compatible"):
-            return False
+        bm_safe = bm_name in ("/Normal", "/Compatible")
     if "SMask" in d:
         sm_name = _resolve_dict_name_value(d.get("SMask"), obj_map)
-        if sm_name != "/None":
+        smask_safe = sm_name == "/None"
+    return (ca_safe, bm_safe, smask_safe)
+
+
+def _merge_extgstate_spec(
+    a: tuple[Optional[bool], Optional[bool], Optional[bool]],
+    b: tuple[Optional[bool], Optional[bool], Optional[bool]],
+) -> tuple[Optional[bool], Optional[bool], Optional[bool]]:
+    def _mp(x: Optional[bool], y: Optional[bool]) -> Optional[bool]:
+        if x is False or y is False:
             return False
-    return True
+        if x is None and y is None:
+            return None
+        if x is None:
+            return y
+        if y is None:
+            return x
+        return x and y
+
+    return (_mp(a[0], b[0]), _mp(a[1], b[1]), _mp(a[2], b[2]))
 
 
-def _extract_extgstate_from_resources(res_val: Optional[str], obj_map: dict[str, str]) -> dict[str, bool]:
-    out: dict[str, bool] = {}
+def _extract_extgstate_from_resources(
+    res_val: Optional[str], obj_map: dict[str, str]
+) -> dict[str, tuple[Optional[bool], Optional[bool], Optional[bool]]]:
+    out: dict[str, tuple[Optional[bool], Optional[bool], Optional[bool]]] = {}
     res_body = _resolve_pdf_indirect_value(res_val, obj_map)
     if not res_body or "<<" not in res_body:
         return out
@@ -2179,12 +2202,14 @@ def _extract_extgstate_from_resources(res_val: Optional[str], obj_map: dict[str,
     ext_dict = parse_pdf_dict_entries(ext_body)
     for k, v in ext_dict.items():
         norm_name = "/" + decode_pdf_name_token(k)
-        out[norm_name] = _is_extgstate_dict_safe(v, obj_map)
+        out[norm_name] = _parse_extgstate_spec(v, obj_map)
     return out
 
 
-def _resolve_page_extgstate_map(page_dict: dict[str, str], obj_map: dict[str, str]) -> dict[str, bool]:
-    merged: dict[str, bool] = {}
+def _resolve_page_extgstate_map(
+    page_dict: dict[str, str], obj_map: dict[str, str]
+) -> dict[str, tuple[Optional[bool], Optional[bool], Optional[bool]]]:
+    merged: dict[str, tuple[Optional[bool], Optional[bool], Optional[bool]]] = {}
     chain: list[dict[str, str]] = []
     cur_dict: Optional[dict[str, str]] = page_dict
     seen_parents: set[str] = set()
@@ -2217,7 +2242,7 @@ def _extract_content_spans_and_dark_rects_with_meta(
     stream_id: int = 0,
     allow_banner_exemption: bool = True,
     pdf_has_unsafe_extgstate: bool = False,
-    ext_gstate_map: Optional[dict[str, bool]] = None,
+    ext_gstate_map: Optional[dict[str, tuple[Optional[bool], Optional[bool], Optional[bool]]]] = None,
     page_id: Optional[str] = None,
 ) -> tuple[
     list[tuple[str, float, float, str, int, bool, Optional[str]]],
@@ -2234,7 +2259,9 @@ def _extract_content_spans_and_dark_rects_with_meta(
     dark_fill = True  # ISO 32000-1 §8.4.1 Table 52 default DeviceGray 0.0 (black)
     light_fill = False
     fill_cs = "/DeviceGray"
-    fill_opacity_safe = True
+    ca_safe = True
+    bm_safe = True
+    smask_safe = True
     text_render_mode = 0  # ISO 32000-1 §9.3.6 Table 106 default 0 (fill)
     text_horiz_scale = 100.0  # ISO 32000-1 §9.3.3 Tz default 100%
     font_size = 12.0
@@ -2243,7 +2270,7 @@ def _extract_content_spans_and_dark_rects_with_meta(
     ctm: tuple[float, float, float, float, float, float] = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
     active_font: Optional[dict[str, Any]] = None
     gs_stack: list[
-        tuple[bool, bool, str, bool, int, float, float, tuple[float, float, float, float, float, float], float, Optional[dict[str, Any]]]
+        tuple[bool, bool, str, bool, bool, bool, int, float, float, tuple[float, float, float, float, float, float], float, Optional[dict[str, Any]]]
     ] = []
     in_text = False
     can_coalesce = False
@@ -2290,7 +2317,9 @@ def _extract_content_spans_and_dark_rects_with_meta(
         is_vis_light = (
             allow_banner_exemption
             and light_fill
-            and fill_opacity_safe
+            and ca_safe
+            and bm_safe
+            and smask_safe
             and (text_render_mode == 0)
             and (_eff_font_pt() > 2.0)
         )
@@ -2477,7 +2506,9 @@ def _extract_content_spans_and_dark_rects_with_meta(
             dark_fill = True
             light_fill = False
             fill_cs = "/DeviceGray"
-            fill_opacity_safe = True
+            ca_safe = True
+            bm_safe = True
+            smask_safe = True
             text_render_mode = 0
             text_horiz_scale = 100.0
             font_size = 12.0
@@ -2573,18 +2604,23 @@ def _extract_content_spans_and_dark_rects_with_meta(
                 raw_gs = str(op_stack[-1][1])
                 gs_name = "/" + decode_pdf_name_token(raw_gs[1:])
                 if ext_gstate_map is not None and gs_name in ext_gstate_map:
-                    if not ext_gstate_map[gs_name]:
-                        fill_opacity_safe = False
+                    sp_ca, sp_bm, sp_sm = ext_gstate_map[gs_name]
+                    if sp_ca is not None:
+                        ca_safe = sp_ca
+                    if sp_bm is not None:
+                        bm_safe = sp_bm
+                    if sp_sm is not None:
+                        smask_safe = sp_sm
                 elif pdf_has_unsafe_extgstate:
-                    fill_opacity_safe = False
+                    ca_safe = False
             elif pdf_has_unsafe_extgstate:
-                fill_opacity_safe = False
+                ca_safe = False
             op_stack.clear()
         elif tok == "q":
             can_coalesce = False
             if len(gs_stack) < 64:
                 gs_stack.append(
-                    (dark_fill, light_fill, fill_cs, fill_opacity_safe, text_render_mode, text_horiz_scale, font_size, ctm, tl, active_font)
+                    (dark_fill, light_fill, fill_cs, ca_safe, bm_safe, smask_safe, text_render_mode, text_horiz_scale, font_size, ctm, tl, active_font)
                 )
             else:
                 state["hit_cap"] = True
@@ -2592,7 +2628,7 @@ def _extract_content_spans_and_dark_rects_with_meta(
         elif tok == "Q":
             can_coalesce = False
             if gs_stack:
-                dark_fill, light_fill, fill_cs, fill_opacity_safe, text_render_mode, text_horiz_scale, font_size, ctm, tl, active_font = gs_stack.pop()
+                dark_fill, light_fill, fill_cs, ca_safe, bm_safe, smask_safe, text_render_mode, text_horiz_scale, font_size, ctm, tl, active_font = gs_stack.pop()
             op_stack.clear()
         elif tok == "cm":
             can_coalesce = False
@@ -3022,53 +3058,88 @@ def _has_any_overlap(
     if not spans or not rects:
         return False
     cell = 64.0
-    grid: dict[tuple[int, int], list[tuple[Any, ...]]] = {}
-    large_rects: list[tuple[Any, ...]] = []
+    grid_by_page: dict[str, dict[tuple[int, int], list[tuple[Any, ...]]]] = {}
+    large_by_page: dict[str, list[tuple[Any, ...]]] = {}
+    grid_all: dict[tuple[int, int], list[tuple[Any, ...]]] = {}
+    large_all: list[tuple[Any, ...]] = []
+    has_pageless_spans = any(not (sp[6] if len(sp) >= 7 else None) for sp in spans)
     insertions = 0
+    all_insertions = 0
 
     for rc in rects:
+        p_key = (rc[7] if len(rc) >= 8 and rc[7] else "") or ""
         x1, y1, x2, y2 = rc[0], rc[1], rc[2], rc[3]
         gx1, gx2 = math.floor((x1 - 8.0) / cell), math.floor((x2 + 4.0) / cell)
         gy1, gy2 = math.floor((y1 - 8.0) / cell), math.floor((y2 + 8.0) / cell)
         cell_count = (gx2 - gx1 + 1) * (gy2 - gy1 + 1)
         if cell_count > 32:
-            if len(large_rects) < MAX_LARGE_RECTS:
-                large_rects.append(rc)
+            lp = large_by_page.setdefault(p_key, [])
+            if len(lp) < MAX_LARGE_RECTS:
+                lp.append(rc)
             else:
                 state["hit_cap"] = True
+            if has_pageless_spans:
+                if len(large_all) < MAX_LARGE_RECTS:
+                    large_all.append(rc)
+                else:
+                    state["hit_cap"] = True
             continue
         if insertions + cell_count > MAX_GRID_INSERTIONS:
             state["hit_cap"] = True
             break
+        p_grid = grid_by_page.setdefault(p_key, {})
         for gx in range(gx1, gx2 + 1):
             for gy in range(gy1, gy2 + 1):
-                grid.setdefault((gx, gy), []).append(rc)
+                p_grid.setdefault((gx, gy), []).append(rc)
                 insertions += 1
+                if has_pageless_spans and all_insertions < MAX_GRID_INSERTIONS:
+                    grid_all.setdefault((gx, gy), []).append(rc)
+                    all_insertions += 1
 
     checks = 0
+
+    def _check_bucket(sp: tuple[Any, ...], arr: Optional[list[tuple[Any, ...]]]) -> int:
+        nonlocal checks
+        if not arr:
+            return 0
+        for rc in arr:
+            checks += 1
+            if _overlaps(sp, rc) and not _is_benign_dark_banner_overlap(sp, rc):
+                return 1
+            if checks >= MAX_OVERLAP_CHECKS:
+                state["hit_cap"] = True
+                return -1
+        return 0
+
+    global_grid = grid_by_page.get("")
+    global_large = large_by_page.get("")
+
     for sp in spans:
         if REDACTED_RE.match(sp[0].strip()):
             continue
-        arr = grid.get((math.floor(sp[1] / cell), math.floor(sp[2] / cell)))
-        if arr:
-            for rc in arr:
-                checks += 1
-                sp_pid = sp[6] if len(sp) >= 7 else None
-                rc_pid = rc[7] if len(rc) >= 8 else None
-                if not (sp_pid and rc_pid and sp_pid != rc_pid) and _overlaps(sp, rc) and not _is_benign_dark_banner_overlap(sp, rc):
-                    return True
-                if checks >= MAX_OVERLAP_CHECKS:
-                    state["hit_cap"] = True
-                    return False
-        for rc in large_rects:
-            checks += 1
-            sp_pid = sp[6] if len(sp) >= 7 else None
-            rc_pid = rc[7] if len(rc) >= 8 else None
-            if not (sp_pid and rc_pid and sp_pid != rc_pid) and _overlaps(sp, rc) and not _is_benign_dark_banner_overlap(sp, rc):
-                return True
-            if checks >= MAX_OVERLAP_CHECKS:
-                state["hit_cap"] = True
-                return False
+        ck = (math.floor(sp[1] / cell), math.floor(sp[2] / cell))
+        sp_pid = sp[6] if len(sp) >= 7 else None
+        if sp_pid:
+            p_grid = grid_by_page.get(sp_pid)
+            r1 = _check_bucket(sp, p_grid.get(ck) if p_grid else None)
+            if r1 != 0:
+                return r1 > 0
+            r2 = _check_bucket(sp, large_by_page.get(sp_pid))
+            if r2 != 0:
+                return r2 > 0
+            r3 = _check_bucket(sp, global_grid.get(ck) if global_grid else None)
+            if r3 != 0:
+                return r3 > 0
+            r4 = _check_bucket(sp, global_large)
+            if r4 != 0:
+                return r4 > 0
+        else:
+            r1 = _check_bucket(sp, grid_all.get(ck))
+            if r1 != 0:
+                return r1 > 0
+            r2 = _check_bucket(sp, large_all)
+            if r2 != 0:
+                return r2 > 0
     return False
 
 
@@ -3199,13 +3270,13 @@ def audit_pdf_bytes_stdlib(
             all_rects.append((x1, y1, x2, y2, "annot", 0, True, None))
 
     obj_cap = {"hit_cap": False}
-    obj_map = index_pdf_objects(non_stream_latin1, stream_entries, obj_cap)
+    obj_map = font_ctx.get("obj_map") if isinstance(font_ctx.get("obj_map"), dict) else index_pdf_objects(non_stream_latin1, stream_entries, obj_cap)
     pdf_has_unsafe_extgstate = _detect_unsafe_extgstate(annot_corpora)
 
-    page_content_groups: list[tuple[str, list[str], dict[str, bool]]] = []
+    page_content_groups: list[tuple[str, list[str], dict[str, tuple[Optional[bool], Optional[bool], Optional[bool]]]]] = []
     grouped_stream_obj_keys: set[str] = set()
     form_obj_keys: set[str] = set()
-    global_ext_gstate_map: dict[str, bool] = {}
+    global_ext_gstate_map: dict[str, tuple[Optional[bool], Optional[bool], Optional[bool]]] = {}
     for obj_key, body in obj_map.items():
         if not body or "<<" not in body:
             continue
@@ -3218,14 +3289,14 @@ def audit_pdf_bytes_stdlib(
             for gk, gv in _extract_extgstate_from_resources(d.get("Resources"), obj_map).items():
                 if gk not in global_ext_gstate_map:
                     global_ext_gstate_map[gk] = gv
-                elif not gv:
-                    global_ext_gstate_map[gk] = False
+                else:
+                    global_ext_gstate_map[gk] = _merge_extgstate_spec(global_ext_gstate_map[gk], gv)
         elif "ExtGState" in d:
             for gk, gv in _extract_extgstate_from_resources(body, obj_map).items():
                 if gk not in global_ext_gstate_map:
                     global_ext_gstate_map[gk] = gv
-                elif not gv:
-                    global_ext_gstate_map[gk] = False
+                else:
+                    global_ext_gstate_map[gk] = _merge_extgstate_spec(global_ext_gstate_map[gk], gv)
         if type_name == "/Page" or "Contents" in d:
             contents_val = d.get("Contents")
             if contents_val:
@@ -3248,7 +3319,7 @@ def audit_pdf_bytes_stdlib(
         content: str,
         ft: dict[str, dict[str, Any]],
         allow_banner_exemption: bool = True,
-        ext_gstate_map: Optional[dict[str, bool]] = None,
+        ext_gstate_map: Optional[dict[str, tuple[Optional[bool], Optional[bool], Optional[bool]]]] = None,
         page_id: Optional[str] = None,
     ) -> None:
         nonlocal overlay_risk, next_stream_id

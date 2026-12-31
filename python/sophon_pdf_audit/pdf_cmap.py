@@ -913,6 +913,7 @@ def build_pdf_font_context(
         "global_fonts": {},
         "stream_fonts_by_obj_key": {},
         "content_stream_obj_keys": set(),
+        "obj_map": {},
     }
     if not non_stream_latin1:
         return empty
@@ -1089,6 +1090,7 @@ def build_pdf_font_context(
         "global_fonts": global_fonts,
         "stream_fonts_by_obj_key": stream_fonts_by_obj_key,
         "content_stream_obj_keys": content_stream_obj_keys,
+        "obj_map": obj_map,
     }
 
 

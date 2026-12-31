@@ -762,6 +762,34 @@ class TestSophonPdfAuditPython(unittest.TestCase):
             self.assertTrue(bad_gs["signals"]["possible_overlay_redaction_risk"], eng)
             self.assertEqual(bad_gs["risk_level"], "high", eng)
 
+            restored_gs = fn(build_extgs_pdf("/B gs /A gs"))
+            self.assertFalse(restored_gs["signals"]["possible_overlay_redaction_risk"], eng)
+            self.assertEqual(restored_gs["risk_level"], "clean", eng)
+
+        sticky_bm_pdf = (
+            b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
+            b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
+            b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 220 80] /Resources << /ExtGState << /A << /ca 1 >> /C << /ca 0.25 /BM /Multiply >> >> >> /Contents 4 0 R >> endobj\n"
+            b"4 0 obj << /Length 80 >>\nstream\n/C gs /A gs\n0 g 0 0 220 80 re f\n1 g BT /F1 12 Tf 20 30 Td (Summary) Tj ET\nendstream\nendobj\n%%EOF\n"
+        )
+        page_kids = " ".join(f"{idx + 4} 0 R" for idx in range(450))
+        page_objs = "".join(
+            f"{idx + 4} 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 220 80] /Contents 3 0 R >> endobj\n"
+            for idx in range(450)
+        )
+        many_page_pdf = (
+            "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
+            f"2 0 obj << /Type /Pages /Kids [{page_kids}] /Count 450 >> endobj\n"
+            "3 0 obj << /Length 64 >>\nstream\n0 g 0 0 220 80 re f\n1 g BT /F1 12 Tf 20 30 Td (Summary) Tj ET\nendstream\nendobj\n"
+            + page_objs
+            + "%%EOF\n"
+        ).encode("latin-1")
+        for eng, fn in (("core", audit_pdf_bytes_stdlib), ("open-webui", ow.audit_pdf_bytes_stdlib)):
+            self.assertEqual(fn(sticky_bm_pdf)["risk_level"], "high", eng)
+            mp = fn(many_page_pdf)
+            self.assertEqual(mp["risk_level"], "clean", eng)
+            self.assertEqual(mp["signals"]["uninspected_streams"], 0, eng)
+
         img_only_pdf = (
             b"%PDF-1.4\n1 0 obj << /Length 30 >>\nstream\nq 200 0 0 200 72 500 cm /Im1 Do Q\nendstream\nendobj\n"
             b"2 0 obj << /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length 12 >>\n"

@@ -982,6 +982,7 @@ export function buildPdfFontContext(nonStreamLatin1, streamEntries, streamByObj)
     globalFonts: new Map(),
     streamFontsByObjKey: new Map(),
     contentStreamObjKeys: new Set(),
+    objMap: new Map(),
   };
   if (!nonStreamLatin1) return empty;
 
@@ -1166,6 +1167,7 @@ export function buildPdfFontContext(nonStreamLatin1, streamEntries, streamByObj)
     globalFonts,
     streamFontsByObjKey,
     contentStreamObjKeys,
+    objMap,
   };
 }
 

@@ -534,6 +534,36 @@ test('P1 pdf-audit paint-order dark-banner FP elimination, adversarial evasion d
     const usedBadExtRep = auditPdfBuffer(buildExtGsPdf('/B gs'));
     assert.equal(usedBadExtRep.signals.possible_overlay_redaction_risk, true, 'Invoking /B (/ca 0.25) gs must flag HIGH');
     assert.equal(usedBadExtRep.risk_level, 'high');
+    // R4 P1 regression: restoring opacity via `/B gs /A gs` must return clean, while sticky /BM /Multiply stays high
+    const restoredExtRep = auditPdfBuffer(buildExtGsPdf('/B gs /A gs'));
+    assert.equal(restoredExtRep.signals.possible_overlay_redaction_risk, false, '/B gs /A gs restores /ca 1 -> clean');
+    assert.equal(restoredExtRep.risk_level, 'clean');
+    const stickyBmPdf = Buffer.from(
+      '%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n' +
+        '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n' +
+        '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 220 80] /Resources << /ExtGState << /A << /ca 1 >> /C << /ca 0.25 /BM /Multiply >> >> >> /Contents 4 0 R >> endobj\n' +
+        '4 0 obj << /Length 80 >>\nstream\n/C gs /A gs\n0 g 0 0 220 80 re f\n1 g BT /F1 12 Tf 20 30 Td (Summary) Tj ET\nendstream\nendobj\n%%EOF\n',
+      'latin1',
+    );
+    assert.equal(auditPdfBuffer(stickyBmPdf).risk_level, 'high', '/A (/ca 1) must not clear sticky /BM /Multiply from /C');
+
+    // R4 P2 regression: 450 pages sharing one dark-banner /Contents stream must stay clean without burning MAX_OVERLAP_CHECKS
+    const pageKids = Array.from({ length: 450 }, (_, idx) => `${idx + 4} 0 R`).join(' ');
+    const pageObjs = Array.from(
+      { length: 450 },
+      (_, idx) => `${idx + 4} 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 220 80] /Contents 3 0 R >> endobj\n`,
+    ).join('');
+    const manyPagePdf = Buffer.from(
+      '%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n' +
+        `2 0 obj << /Type /Pages /Kids [${pageKids}] /Count 450 >> endobj\n` +
+        '3 0 obj << /Length 64 >>\nstream\n0 g 0 0 220 80 re f\n1 g BT /F1 12 Tf 20 30 Td (Summary) Tj ET\nendstream\nendobj\n' +
+        pageObjs +
+        '%%EOF\n',
+      'latin1',
+    );
+    const manyPageRep = auditPdfBuffer(manyPagePdf);
+    assert.equal(manyPageRep.risk_level, 'clean', '450-page shared banner must stay clean');
+    assert.equal(manyPageRep.signals.uninspected_streams, 0, '450-page shared banner must not exhaust overlap budget');
 
     // 3. Non-OCR image-only PDF detection & SARIF SOPHON-PDF-006
     const imgOnlyPdf = Buffer.from(

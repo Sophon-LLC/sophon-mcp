@@ -880,25 +880,48 @@ function parseSingleIndirectRef(val) {
   return m ? `${m[1]} ${m[2]}` : null;
 }
 
-function isExtGStateDictSafe(rawVal, objMap) {
+function parseExtGStateSpec(rawVal, objMap) {
   const resolved = resolvePdfIndirectValue(rawVal, objMap);
-  if (!resolved || !resolved.includes('<<')) return false;
+  if (!resolved || !resolved.includes('<<')) {
+    return { caSafe: false, bmSafe: false, smaskSafe: false };
+  }
   const d = parsePdfDictEntries(resolved);
+  let caSafe = null;
+  let bmSafe = null;
+  let smaskSafe = null;
   if (d.has('ca')) {
     const caVal = resolvePdfIndirectValue(d.get('ca'), objMap);
-    if (!caVal || !NUM_TOKEN_RE.test(caVal)) return false;
-    const num = Number(caVal);
-    if (!Number.isFinite(num) || num < 0.5) return false;
+    if (!caVal || !NUM_TOKEN_RE.test(caVal)) {
+      caSafe = false;
+    } else {
+      const num = Number(caVal);
+      caSafe = Number.isFinite(num) && num >= 0.5;
+    }
   }
   if (d.has('BM')) {
     const bmName = resolveDictNameValue(d.get('BM'), objMap);
-    if (bmName !== '/Normal' && bmName !== '/Compatible') return false;
+    bmSafe = bmName === '/Normal' || bmName === '/Compatible';
   }
   if (d.has('SMask')) {
     const smName = resolveDictNameValue(d.get('SMask'), objMap);
-    if (smName !== '/None') return false;
+    smaskSafe = smName === '/None';
   }
-  return true;
+  return { caSafe, bmSafe, smaskSafe };
+}
+
+function mergeExtGStateSpec(a, b) {
+  const mergeProp = (x, y) => {
+    if (x === false || y === false) return false;
+    if (x === null && y === null) return null;
+    if (x === null) return y;
+    if (y === null) return x;
+    return x && y;
+  };
+  return {
+    caSafe: mergeProp(a.caSafe, b.caSafe),
+    bmSafe: mergeProp(a.bmSafe, b.bmSafe),
+    smaskSafe: mergeProp(a.smaskSafe, b.smaskSafe),
+  };
 }
 
 function extractExtGStateFromResources(resVal, objMap) {
@@ -913,7 +936,7 @@ function extractExtGStateFromResources(resVal, objMap) {
   const extDict = parsePdfDictEntries(extBody);
   for (const [k, v] of extDict.entries()) {
     const normName = '/' + decodePdfNameToken(k);
-    map.set(normName, isExtGStateDictSafe(v, objMap));
+    map.set(normName, parseExtGStateSpec(v, objMap));
   }
   return map;
 }
@@ -958,7 +981,9 @@ function extractContentSpansAndDarkRects(streamContent, state, fontTable = null,
   let darkFill = true; // ISO 32000-1 §8.4.1 Table 52 default non-stroking color is DeviceGray 0.0 (black)
   let lightFill = false;
   let fillCs = '/DeviceGray';
-  let fillOpacitySafe = true;
+  let caSafe = true;
+  let bmSafe = true;
+  let smaskSafe = true;
   let textRenderMode = 0; // ISO 32000-1 §9.3.6 Table 106 default 0 (fill text)
   let textHorizScale = 100; // ISO 32000-1 §9.3.3 Tz default 100%
   let fontSize = 12;
@@ -986,7 +1011,9 @@ function extractContentSpansAndDarkRects(streamContent, state, fontTable = null,
     darkFill = true;
     lightFill = false;
     fillCs = '/DeviceGray';
-    fillOpacitySafe = true;
+    caSafe = true;
+    bmSafe = true;
+    smaskSafe = true;
     textRenderMode = 0;
     textHorizScale = 100;
     fontSize = 12;
@@ -1035,7 +1062,9 @@ function extractContentSpansAndDarkRects(streamContent, state, fontTable = null,
     const isVisibleLightText =
       allowBannerExemption &&
       lightFill &&
-      fillOpacitySafe &&
+      caSafe &&
+      bmSafe &&
+      smaskSafe &&
       textRenderMode === 0 &&
       computeEffectiveFontPt() > 2.0;
     const curStreamKey = `${streamId}:${segId}`;
@@ -1322,12 +1351,15 @@ function extractContentSpansAndDarkRects(streamContent, state, fontTable = null,
       if (top && top.type === 'name') {
         const gsName = '/' + decodePdfNameToken(top.val.slice(1));
         if (extGStateMap && extGStateMap.has(gsName)) {
-          if (!extGStateMap.get(gsName)) fillOpacitySafe = false;
+          const spec = extGStateMap.get(gsName);
+          if (spec.caSafe !== null) caSafe = spec.caSafe;
+          if (spec.bmSafe !== null) bmSafe = spec.bmSafe;
+          if (spec.smaskSafe !== null) smaskSafe = spec.smaskSafe;
         } else if (pdfHasUnsafeExtGState) {
-          fillOpacitySafe = false;
+          caSafe = false;
         }
       } else if (pdfHasUnsafeExtGState) {
-        fillOpacitySafe = false;
+        caSafe = false;
       }
       opStack.length = 0;
     } else if (tok === 'q') {
@@ -1337,7 +1369,9 @@ function extractContentSpansAndDarkRects(streamContent, state, fontTable = null,
           darkFill,
           lightFill,
           fillCs,
-          fillOpacitySafe,
+          caSafe,
+          bmSafe,
+          smaskSafe,
           textRenderMode,
           textHorizScale,
           fontSize,
@@ -1356,7 +1390,9 @@ function extractContentSpansAndDarkRects(streamContent, state, fontTable = null,
         darkFill = prev.darkFill;
         lightFill = prev.lightFill;
         fillCs = prev.fillCs;
-        fillOpacitySafe = prev.fillOpacitySafe;
+        caSafe = prev.caSafe;
+        bmSafe = prev.bmSafe;
+        smaskSafe = prev.smaskSafe;
         textRenderMode = prev.textRenderMode;
         textHorizScale = prev.textHorizScale;
         fontSize = prev.fontSize;
@@ -1810,21 +1846,35 @@ function isBenignDarkBannerOverlap(sp, rc) {
 function hasAnySpanRectOverlap(spans, rects, state) {
   if (spans.length === 0 || rects.length === 0) return false;
   const CELL = 64;
-  const grid = new Map();
-  const largeRects = [];
+  const gridByPage = new Map();
+  const largeByPage = new Map();
+  const gridAll = new Map();
+  const largeAll = [];
+  const hasPagelessSpans = spans.some((sp) => !sp.pageId);
   let insertions = 0;
+  let allInsertions = 0;
 
   for (const rc of rects) {
+    const pKey = rc.pageId || '';
     const gx1 = Math.floor((rc.x1 - 8) / CELL);
     const gx2 = Math.floor((rc.x2 + 4) / CELL);
     const gy1 = Math.floor((rc.y1 - 8) / CELL);
     const gy2 = Math.floor((rc.y2 + 8) / CELL);
     const cellCount = (gx2 - gx1 + 1) * (gy2 - gy1 + 1);
     if (cellCount > 32) {
-      if (largeRects.length < MAX_LARGE_RECTS) {
-        largeRects.push(rc);
+      let lp = largeByPage.get(pKey);
+      if (!lp) {
+        lp = [];
+        largeByPage.set(pKey, lp);
+      }
+      if (lp.length < MAX_LARGE_RECTS) {
+        lp.push(rc);
       } else {
         state.hitCap = true;
+      }
+      if (hasPagelessSpans) {
+        if (largeAll.length < MAX_LARGE_RECTS) largeAll.push(rc);
+        else state.hitCap = true;
       }
       continue;
     }
@@ -1832,46 +1882,70 @@ function hasAnySpanRectOverlap(spans, rects, state) {
       state.hitCap = true;
       break;
     }
+    let pGrid = gridByPage.get(pKey);
+    if (!pGrid) {
+      pGrid = new Map();
+      gridByPage.set(pKey, pGrid);
+    }
     for (let gx = gx1; gx <= gx2; gx += 1) {
       for (let gy = gy1; gy <= gy2; gy += 1) {
         const key = `${gx},${gy}`;
-        let arr = grid.get(key);
+        let arr = pGrid.get(key);
         if (!arr) {
           arr = [];
-          grid.set(key, arr);
+          pGrid.set(key, arr);
         }
         arr.push(rc);
         insertions += 1;
+        if (hasPagelessSpans && allInsertions < MAX_GRID_INSERTIONS) {
+          let aArr = gridAll.get(key);
+          if (!aArr) {
+            aArr = [];
+            gridAll.set(key, aArr);
+          }
+          aArr.push(rc);
+          allInsertions += 1;
+        }
       }
     }
   }
 
   let checks = 0;
-  for (const sp of spans) {
-    if (isRedactionPlaceholder(sp.text)) continue;
-    const key = `${Math.floor(sp.x / CELL)},${Math.floor(sp.y / CELL)}`;
-    const arr = grid.get(key);
-    if (arr) {
-      for (const rc of arr) {
-        checks += 1;
-        if (!(sp.pageId && rc.pageId && sp.pageId !== rc.pageId) && spanOverlapsRect(sp, rc) && !isBenignDarkBannerOverlap(sp, rc)) {
-          return true;
-        }
-        if (checks >= MAX_OVERLAP_CHECKS) {
-          state.hitCap = true;
-          return false;
-        }
-      }
-    }
-    for (const rc of largeRects) {
+  const checkBucket = (sp, arr) => {
+    if (!arr) return 0;
+    for (let i = 0; i < arr.length; i += 1) {
+      const rc = arr[i];
       checks += 1;
-      if (!(sp.pageId && rc.pageId && sp.pageId !== rc.pageId) && spanOverlapsRect(sp, rc) && !isBenignDarkBannerOverlap(sp, rc)) {
-        return true;
-      }
+      if (spanOverlapsRect(sp, rc) && !isBenignDarkBannerOverlap(sp, rc)) return 1;
       if (checks >= MAX_OVERLAP_CHECKS) {
         state.hitCap = true;
-        return false;
+        return -1;
       }
+    }
+    return 0;
+  };
+
+  const globalGrid = gridByPage.get('');
+  const globalLarge = largeByPage.get('');
+
+  for (const sp of spans) {
+    if (isRedactionPlaceholder(sp.text)) continue;
+    const cellKey = `${Math.floor(sp.x / CELL)},${Math.floor(sp.y / CELL)}`;
+    if (sp.pageId) {
+      const pGrid = gridByPage.get(sp.pageId);
+      const r1 = checkBucket(sp, pGrid ? pGrid.get(cellKey) : null);
+      if (r1 !== 0) return r1 > 0;
+      const r2 = checkBucket(sp, largeByPage.get(sp.pageId));
+      if (r2 !== 0) return r2 > 0;
+      const r3 = checkBucket(sp, globalGrid ? globalGrid.get(cellKey) : null);
+      if (r3 !== 0) return r3 > 0;
+      const r4 = checkBucket(sp, globalLarge);
+      if (r4 !== 0) return r4 > 0;
+    } else {
+      const r1 = checkBucket(sp, gridAll.get(cellKey));
+      if (r1 !== 0) return r1 > 0;
+      const r2 = checkBucket(sp, largeAll);
+      if (r2 !== 0) return r2 > 0;
     }
   }
   return false;
@@ -2055,7 +2129,7 @@ export function auditPdfBuffer(buf, opts = {}) {
   }
 
   const objCap = { hitCap: false };
-  const objMap = indexPdfObjects(nonStreamLatin1, streamEntries, objCap);
+  const objMap = fontCtx.objMap || indexPdfObjects(nonStreamLatin1, streamEntries, objCap);
   const pdfHasUnsafeExtGState = detectUnsafeExtGState(annotCorpora);
 
   const pageContentGroups = [];
@@ -2074,13 +2148,13 @@ export function auditPdfBuffer(buf, opts = {}) {
       const m = extractExtGStateFromResources(d.get('Resources'), objMap);
       for (const [gk, gv] of m.entries()) {
         if (!globalExtGStateMap.has(gk)) globalExtGStateMap.set(gk, gv);
-        else if (!gv) globalExtGStateMap.set(gk, false);
+        else globalExtGStateMap.set(gk, mergeExtGStateSpec(globalExtGStateMap.get(gk), gv));
       }
     } else if (d.has('ExtGState')) {
       const m = extractExtGStateFromResources(body, objMap);
       for (const [gk, gv] of m.entries()) {
         if (!globalExtGStateMap.has(gk)) globalExtGStateMap.set(gk, gv);
-        else if (!gv) globalExtGStateMap.set(gk, false);
+        else globalExtGStateMap.set(gk, mergeExtGStateSpec(globalExtGStateMap.get(gk), gv));
       }
     }
     if (typeName === '/Page' || d.has('Contents')) {
