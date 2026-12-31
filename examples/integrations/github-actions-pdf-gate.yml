@@ -5,8 +5,7 @@ name: Sophon PDF & Document Security Gate
 on:
   pull_request:
     paths:
-      - '**/*.pdf'
-      - '**/*.PDF'
+      - '**/*.[pP][dD][fF]'
 
 permissions:
   contents: read
@@ -23,8 +22,9 @@ jobs:
         run: |
           set -euo pipefail
           # Explicit file list ensures PDFs in dist/, build/, or nested dirs are never skipped by directory recursion.
-          mapfile -t pdf_files < <(git -c core.quotepath=false ls-files -- '*.[pP][dD][fF]')
-          if [ "${#pdf_files[@]}" -eq 0 ]; then
+          # Capture git output directly (no process substitution) so any git failure fails closed immediately.
+          raw_pdfs="$(git -c core.quotepath=false ls-files -- '*.[pP][dD][fF]')"
+          if [ -z "$raw_pdfs" ]; then
             echo "No tracked PDF files remain in repository (e.g. PR deleted the last PDF)."
             echo "has_files=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -33,7 +33,7 @@ jobs:
           eof="SOPHON_EOF_$(date +%s%N)"
           {
             echo "files<<${eof}"
-            printf '%s\n' "${pdf_files[@]}"
+            printf '%s\n' "$raw_pdfs"
             echo "${eof}"
           } >> "$GITHUB_OUTPUT"
       - name: Audit tracked PDFs for redaction leaks and hidden metadata
