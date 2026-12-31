@@ -8,7 +8,7 @@
     "url": "https://github.com/Sophon-LLC/sophon-mcp",
     "source": "github"
   },
-  "websiteUrl": "https://cueoffice.ai/docs/mcp",
+  "websiteUrl": "https://github.com/Sophon-LLC/sophon-mcp",
   "packages": [
     {
       "registryType": "mcpb",

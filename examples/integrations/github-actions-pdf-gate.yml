@@ -1,5 +1,5 @@
-# Interactive CI/CD & Pre-Commit Gate Builder: https://cueoffice.ai/docs/security#ci-gate-builder
 # Supported action modes (9): pdf | ooxml | verify | reconcile | diff | pii | injection | prepare | redline
+# Docs: https://github.com/Sophon-LLC/sophon-mcp
 name: Sophon PDF & Document Security Gate
 
 on:
@@ -23,9 +23,12 @@ jobs:
           paths: 'docs/ public/'
           fail-on: 'high'
           sarif-file: 'sophon-pdf-audit.sarif'
-          allow-empty: 'true'
+          # Fail closed when paths match zero PDFs so empty globs are never mistaken for a clean audit.
+          allow-empty: 'false'
+      # Optional: remove this step if GitHub Code Scanning is not enabled on your repository.
       - name: Upload SARIF 2.1.0 alerts to GitHub Code Scanning
-        if: always()
-        uses: github/codeql-action/upload-sarif@v3
+        if: always() && hashFiles('sophon-pdf-audit.sarif') != ''
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: 'sophon-pdf-audit.sarif'
