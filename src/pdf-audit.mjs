@@ -4,8 +4,10 @@ import {
   buildPdfFontContext,
   decodePdfBytesWithFont,
   decodePdfNameToken,
+  indexPdfObjects,
   isPdfBinaryAssetStreamDict,
   isSafeToSkipBinaryStream,
+  parsePdfDictEntries,
 } from './pdf-cmap.mjs';
 
 const INFO_KEYS = ['Author', 'Creator', 'Producer', 'Title', 'Subject', 'Keywords', 'CreationDate', 'ModDate'];
@@ -201,12 +203,12 @@ function inspectPdfStreams(buf, latin1) {
   const orderedStreams = [];
   const streamEntries = [];
   const streamByObj = new Map();
-  const imageStreams = [];
+  const streamMeta = [];
   const filteredRanges = [];
   const allStreamRanges = [];
   let flateDecompressed = 0;
   let uninspectedStreams = 0;
-  let uninspectedNonImageStreams = 0;
+  let nonStreamUninspected = 0;
   let totalInflatedBytes = 0;
   let malformedParenResyncs = 0;
 
@@ -255,7 +257,7 @@ function inspectPdfStreams(buf, latin1) {
       }
       if (depth > 0) {
         uninspectedStreams += 1;
-        uninspectedNonImageStreams += 1;
+        nonStreamUninspected += 1;
         if (malformedParenResyncs < 8) {
           malformedParenResyncs += 1;
           i = openPos + 1;
@@ -356,10 +358,11 @@ function inspectPdfStreams(buf, latin1) {
         if (endIdx === -1) {
           if (normDict === null || classifyStreamFilter(normDict).hasFilter) {
             uninspectedStreams += 1;
-            const isImgTrunc =
-              normDict !== null &&
-              /\/Subtype[ \t\r\n\f\0]{0,16}\/Image(?![A-Za-z0-9_])/.test(stripPdfDictLiteralsForKeys(normDict));
-            if (!isImgTrunc) uninspectedNonImageStreams += 1;
+            if (normDict === null) {
+              nonStreamUninspected += 1;
+            } else {
+              streamMeta.push({ objKey: currentObjKey, dict: normDict, uninspected: true });
+            }
           }
           break;
         }
@@ -368,7 +371,7 @@ function inspectPdfStreams(buf, latin1) {
 
         if (normDict === null) {
           uninspectedStreams += 1;
-          uninspectedNonImageStreams += 1;
+          nonStreamUninspected += 1;
           if (endIdx > dataStart) {
             const rawStreamStr = latin1.slice(dataStart, endIdx);
             uncompressedParts.push(rawStreamStr);
@@ -387,10 +390,8 @@ function inspectPdfStreams(buf, latin1) {
         }
 
         const isBinaryAsset = isPdfBinaryAssetStreamDict(normDict);
-        const isImageStream = /\/Subtype[ \t\r\n\f\0]{0,16}\/Image(?![A-Za-z0-9_])/.test(stripPdfDictLiteralsForKeys(normDict));
-        if (isImageStream) {
-          imageStreams.push({ objKey: currentObjKey, dict: normDict });
-        }
+        const metaRec = { objKey: currentObjKey, dict: normDict, uninspected: false };
+        streamMeta.push(metaRec);
         const filterInfo = classifyStreamFilter(normDict);
         if (!filterInfo.hasFilter) {
           if (endIdx > dataStart) {
@@ -413,7 +414,7 @@ function inspectPdfStreams(buf, latin1) {
 
         if (!filterInfo.isSingleFlate || flateDecompressed >= MAX_FLATE_STREAMS || totalInflatedBytes >= MAX_TOTAL_INFLATED) {
           uninspectedStreams += 1;
-          if (!isImageStream) uninspectedNonImageStreams += 1;
+          metaRec.uninspected = true;
           continue;
         }
 
@@ -434,7 +435,7 @@ function inspectPdfStreams(buf, latin1) {
             inflated = zlib.inflateRawSync(rawSlice, { maxOutputLength: remainingBudget });
           } catch {
             uninspectedStreams += 1;
-            if (!isImageStream) uninspectedNonImageStreams += 1;
+            metaRec.uninspected = true;
           }
         }
         if (inflated) {
@@ -508,12 +509,12 @@ function inspectPdfStreams(buf, latin1) {
     orderedStreams,
     streamEntries,
     streamByObj,
-    imageStreams,
+    streamMeta,
     strippedLatin1,
     nonStreamLatin1,
     flateDecompressed,
     uninspectedStreams,
-    uninspectedNonImageStreams,
+    nonStreamUninspected,
   };
 }
 
@@ -780,16 +781,114 @@ const LIGHT_GRAY_CS = new Set(['/DeviceGray', '/CalGray', '/G']);
 const LIGHT_RGB_CS = new Set(['/DeviceRGB', '/CalRGB', '/RGB']);
 const LIGHT_CMYK_CS = new Set(['/DeviceCMYK', '/CMYK']);
 
-function extractContentSpansAndDarkRects(streamContent, state, fontTable = null, streamId = 0) {
+function resolvePdfIndirectValue(val, objMap, depth = 0, seen = null) {
+  if (!val || depth > 8) return null;
+  const trimmed = String(val).trim();
+  const rm = /^(\d+)\s+(\d+)\s+R$/.exec(trimmed);
+  if (!rm) return trimmed;
+  const key = `${rm[1]} ${rm[2]}`;
+  const visited = seen || new Set();
+  if (visited.has(key)) return null;
+  visited.add(key);
+  const body = objMap.get(key);
+  if (!body) return null;
+  return resolvePdfIndirectValue(body, objMap, depth + 1, visited);
+}
+
+function resolveDictNameValue(rawVal, objMap) {
+  const resolved = resolvePdfIndirectValue(rawVal, objMap);
+  if (!resolved || !resolved.startsWith('/')) return '';
+  let e = 1;
+  while (e < resolved.length && !isPdfDelimiter(resolved[e])) e += 1;
+  return '/' + decodePdfNameToken(resolved.slice(1, e));
+}
+
+function extractIndirectRefsList(text) {
+  const out = [];
+  if (!text) return out;
+  const re = /(\d+)\s+(\d+)\s+R\b/g;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    out.push(`${m[1]} ${m[2]}`);
+    if (out.length >= 256) break;
+  }
+  return out;
+}
+
+function detectUnsafeExtGState(corpora) {
+  for (let ci = 0; ci < corpora.length; ci += 1) {
+    const raw = corpora[ci];
+    if (!raw || (!raw.includes('/ca') && !raw.includes('/BM') && !raw.includes('/SMask') && !raw.includes('#'))) {
+      continue;
+    }
+    const keyOnly = stripPdfDictLiteralsForKeys(normalizePdfDictNames(raw));
+    // Check /ca (non-stroking fill opacity): fail-safe if not a direct number >= 0.5
+    const caRe = /\/ca(?=[ \t\r\n\f\0()<>[\]{}/%]|$)/g;
+    let m;
+    while ((m = caRe.exec(keyOnly)) !== null) {
+      let p = m.index + 3;
+      while (p < keyOnly.length && isPdfWhitespace(keyOnly[p])) p += 1;
+      const start = p;
+      while (p < keyOnly.length && !isPdfDelimiter(keyOnly[p])) p += 1;
+      const tok = keyOnly.slice(start, p);
+      // Indirect ref `/ca 7 0 R` has two trailing tokens `0 R` — check next non-ws token too
+      let q = p;
+      while (q < keyOnly.length && isPdfWhitespace(keyOnly[q])) q += 1;
+      let isRef = false;
+      if (q < keyOnly.length && keyOnly[q] >= '0' && keyOnly[q] <= '9') {
+        let q2 = q;
+        while (q2 < keyOnly.length && keyOnly[q2] >= '0' && keyOnly[q2] <= '9') q2 += 1;
+        while (q2 < keyOnly.length && isPdfWhitespace(keyOnly[q2])) q2 += 1;
+        if (q2 < keyOnly.length && keyOnly[q2] === 'R' && (q2 + 1 >= keyOnly.length || isPdfDelimiter(keyOnly[q2 + 1]))) {
+          isRef = true;
+        }
+      }
+      if (isRef || !NUM_TOKEN_RE.test(tok)) return true;
+      const v = Number(tok);
+      if (!Number.isFinite(v) || v < 0.5) return true;
+    }
+    // Check /BM (blend mode): only /Normal and /Compatible preserve white-over-black visibility
+    const bmRe = /\/BM(?=[ \t\r\n\f\0()<>[\]{}/%]|$)/g;
+    while ((m = bmRe.exec(keyOnly)) !== null) {
+      let p = m.index + 3;
+      while (p < keyOnly.length && isPdfWhitespace(keyOnly[p])) p += 1;
+      if (p >= keyOnly.length || keyOnly[p] !== '/') return true;
+      const start = p;
+      p += 1;
+      while (p < keyOnly.length && !isPdfDelimiter(keyOnly[p])) p += 1;
+      const bmName = keyOnly.slice(start, p);
+      if (bmName !== '/Normal' && bmName !== '/Compatible') return true;
+    }
+    // Check /SMask (soft mask): anything other than /None can hide text alpha
+    const smRe = /\/SMask(?=[ \t\r\n\f\0()<>[\]{}/%]|$)/g;
+    while ((m = smRe.exec(keyOnly)) !== null) {
+      let p = m.index + 6;
+      while (p < keyOnly.length && isPdfWhitespace(keyOnly[p])) p += 1;
+      if (p >= keyOnly.length || keyOnly[p] !== '/') return true;
+      const start = p;
+      p += 1;
+      while (p < keyOnly.length && !isPdfDelimiter(keyOnly[p])) p += 1;
+      if (keyOnly.slice(start, p) !== '/None') return true;
+    }
+  }
+  return false;
+}
+
+function extractContentSpansAndDarkRects(streamContent, state, fontTable = null, streamId = 0, scanOpts = null) {
   const spans = [];
   const rects = [];
+  const rawParts = [];
+  const allowBannerExemption = !scanOpts || scanOpts.allowBannerExemption !== false;
+  const pdfHasUnsafeExtGState = Boolean(scanOpts && scanOpts.pdfHasUnsafeExtGState);
   const n = streamContent.length;
   let i = 0;
   let dictDepth = 0;
   let darkFill = true; // ISO 32000-1 §8.4.1 Table 52 default non-stroking color is DeviceGray 0.0 (black)
   let lightFill = false;
   let fillCs = '/DeviceGray';
+  let fillOpacitySafe = true;
   let textRenderMode = 0; // ISO 32000-1 §9.3.6 Table 106 default 0 (fill text)
+  let textHorizScale = 100; // ISO 32000-1 §9.3.3 Tz default 100%
   let fontSize = 12;
   let paintOrder = 0;
   let segId = 0;
@@ -815,7 +914,9 @@ function extractContentSpansAndDarkRects(streamContent, state, fontTable = null,
     darkFill = true;
     lightFill = false;
     fillCs = '/DeviceGray';
+    fillOpacitySafe = true;
     textRenderMode = 0;
+    textHorizScale = 100;
     fontSize = 12;
     ctm = [1, 0, 0, 1, 0, 0];
     activeFont = null;
@@ -831,20 +932,39 @@ function extractContentSpansAndDarkRects(streamContent, state, fontTable = null,
   };
 
   const computeEffectiveFontPt = () => {
-    const tmScale = Math.min(Math.hypot(tm[0], tm[1]), Math.hypot(tm[2], tm[3]));
-    const ctmScale = Math.min(Math.hypot(ctm[0], ctm[1]), Math.hypot(ctm[2], ctm[3]));
-    const eff = Math.abs(fontSize) * tmScale * ctmScale;
+    const hz = Math.abs(textHorizScale) / 100;
+    if (!Number.isFinite(hz) || hz < 0.1) return 0;
+    const a = hz * (tm[0] * ctm[0] + tm[1] * ctm[2]);
+    const b = hz * (tm[0] * ctm[1] + tm[1] * ctm[3]);
+    const c = tm[2] * ctm[0] + tm[3] * ctm[2];
+    const d = tm[2] * ctm[1] + tm[3] * ctm[3];
+    const det = Math.abs(a * d - b * c);
+    const maxLen = Math.max(Math.hypot(a, b), Math.hypot(c, d));
+    const minPerpScale = maxLen > 0 ? det / maxLen : 0;
+    const eff = Math.abs(fontSize) * minPerpScale;
     return Number.isFinite(eff) ? eff : 0;
+  };
+
+  const pushRawBreak = () => {
+    if (rawParts.length > 0 && rawParts.length < 32768) {
+      const last = rawParts[rawParts.length - 1];
+      if (last && !/\s$/.test(last)) rawParts.push(' ');
+    }
   };
 
   const hasUnicodeTagSurrogate = (s) => /[\udb40][\udc00-\udc7f]/.test(s);
 
   const emitTextSpan = (text) => {
     if (!text) return;
+    if (text !== '<hex>' && rawParts.length < 32768) {
+      rawParts.push(text);
+    }
     const isTagSpan = hasUnicodeTagSurrogate(text);
     const isVisibleLightText =
+      allowBannerExemption &&
       lightFill &&
-      (textRenderMode === 0 || textRenderMode === 2) &&
+      fillOpacitySafe &&
+      textRenderMode === 0 &&
       computeEffectiveFontPt() > 2.0;
     const curStreamKey = `${streamId}:${segId}`;
     if (
@@ -1041,6 +1161,7 @@ function extractContentSpansAndDarkRects(streamContent, state, fontTable = null,
     } else if (tok === 'BT') {
       inText = true;
       canCoalesce = false;
+      pushRawBreak();
       tm = [1, 0, 0, 1, 0, 0];
       tlm = [1, 0, 0, 1, 0, 0];
       opStack.length = 0;
@@ -1054,6 +1175,7 @@ function extractContentSpansAndDarkRects(streamContent, state, fontTable = null,
         tm = vals;
         tlm = vals.slice();
         canCoalesce = false;
+        pushRawBreak();
       }
       opStack.length = 0;
     } else if (inText && (tok === 'Td' || tok === 'TD')) {
@@ -1063,6 +1185,7 @@ function extractContentSpansAndDarkRects(streamContent, state, fontTable = null,
         tlm = concatCtm([1, 0, 0, 1, vals[0], vals[1]], tlm);
         tm = tlm.slice();
         canCoalesce = false;
+        pushRawBreak();
       }
       opStack.length = 0;
     } else if (tok === 'TL') {
@@ -1073,6 +1196,7 @@ function extractContentSpansAndDarkRects(streamContent, state, fontTable = null,
       tlm = concatCtm([1, 0, 0, 1, 0, -tl], tlm);
       tm = tlm.slice();
       canCoalesce = false;
+      pushRawBreak();
       opStack.length = 0;
     } else if (inText && tok === 'Tj') {
       const top = opStack[opStack.length - 1];
@@ -1084,6 +1208,7 @@ function extractContentSpansAndDarkRects(streamContent, state, fontTable = null,
       tlm = concatCtm([1, 0, 0, 1, 0, -tl], tlm);
       tm = tlm.slice();
       canCoalesce = false;
+      pushRawBreak();
       const top = opStack[opStack.length - 1];
       if (top && (top.type === 'str' || top.type === 'hex') && top.text) {
         emitTextSpan(top.text);
@@ -1096,7 +1221,6 @@ function extractContentSpansAndDarkRects(streamContent, state, fontTable = null,
       }
       opStack.length = 0;
     } else if (tok === 'Tf') {
-      canCoalesce = false;
       if (opStack.length >= 1 && opStack[opStack.length - 1].type === 'num') {
         const fs = opStack[opStack.length - 1].val;
         if (Number.isFinite(fs)) fontSize = fs;
@@ -1110,16 +1234,37 @@ function extractContentSpansAndDarkRects(streamContent, state, fontTable = null,
       }
       opStack.length = 0;
     } else if (tok === 'Tr') {
-      canCoalesce = false;
       const vals = getTrailingNums(opStack, 1);
       if (vals && Number.isInteger(vals[0]) && vals[0] >= 0 && vals[0] <= 7) {
         textRenderMode = vals[0];
       }
       opStack.length = 0;
+    } else if (tok === 'Tz') {
+      const vals = getTrailingNums(opStack, 1);
+      if (vals && Number.isFinite(vals[0])) {
+        textHorizScale = vals[0];
+      }
+      opStack.length = 0;
+    } else if (tok === 'gs') {
+      if (pdfHasUnsafeExtGState) {
+        fillOpacitySafe = false;
+      }
+      opStack.length = 0;
     } else if (tok === 'q') {
       canCoalesce = false;
       if (gsStack.length < 64) {
-        gsStack.push({ darkFill, lightFill, fillCs, textRenderMode, fontSize, ctm: ctm.slice(), tl, activeFont });
+        gsStack.push({
+          darkFill,
+          lightFill,
+          fillCs,
+          fillOpacitySafe,
+          textRenderMode,
+          textHorizScale,
+          fontSize,
+          ctm: ctm.slice(),
+          tl,
+          activeFont,
+        });
       } else {
         state.hitCap = true;
       }
@@ -1131,7 +1276,9 @@ function extractContentSpansAndDarkRects(streamContent, state, fontTable = null,
         darkFill = prev.darkFill;
         lightFill = prev.lightFill;
         fillCs = prev.fillCs;
+        fillOpacitySafe = prev.fillOpacitySafe;
         textRenderMode = prev.textRenderMode;
+        textHorizScale = prev.textHorizScale;
         fontSize = prev.fontSize;
         ctm = prev.ctm;
         tl = prev.tl;
@@ -1144,7 +1291,6 @@ function extractContentSpansAndDarkRects(streamContent, state, fontTable = null,
       if (vals) ctm = concatCtm(vals, ctm);
       opStack.length = 0;
     } else if (tok === 'cs') {
-      canCoalesce = false;
       const top = opStack[opStack.length - 1];
       if (top && top.type === 'name') {
         const csNorm = '/' + decodePdfNameToken(top.val.slice(1));
@@ -1159,7 +1305,6 @@ function extractContentSpansAndDarkRects(streamContent, state, fontTable = null,
       }
       opStack.length = 0;
     } else if (tok === 'g') {
-      canCoalesce = false;
       const vals = getTrailingNums(opStack, 1);
       if (vals) {
         fillCs = '/DeviceGray';
@@ -1168,7 +1313,6 @@ function extractContentSpansAndDarkRects(streamContent, state, fontTable = null,
       }
       opStack.length = 0;
     } else if (tok === 'rg') {
-      canCoalesce = false;
       const vals = getTrailingNums(opStack, 3);
       if (vals) {
         fillCs = '/DeviceRGB';
@@ -1179,7 +1323,6 @@ function extractContentSpansAndDarkRects(streamContent, state, fontTable = null,
       }
       opStack.length = 0;
     } else if (tok === 'k') {
-      canCoalesce = false;
       const vals = getTrailingNums(opStack, 4);
       if (vals) {
         fillCs = '/DeviceCMYK';
@@ -1190,7 +1333,6 @@ function extractContentSpansAndDarkRects(streamContent, state, fontTable = null,
       }
       opStack.length = 0;
     } else if (tok === 'sc' || tok === 'scn') {
-      canCoalesce = false;
       const top = opStack[opStack.length - 1];
       if (top && top.type === 'name') {
         darkFill = false;
@@ -1334,7 +1476,7 @@ function extractContentSpansAndDarkRects(streamContent, state, fontTable = null,
       });
     }
   }
-  return { spans: finalSpans, rects };
+  return { spans: finalSpans, rects, rawJoinedText: rawParts.join('') };
 }
 
 function polygonMinThickness(pts) {
@@ -1747,15 +1889,16 @@ export function auditPdfBuffer(buf, opts = {}) {
   const {
     decodedParts,
     streamEntries,
-    imageStreams = [],
+    streamByObj,
+    streamMeta = [],
     nonStreamLatin1,
     flateDecompressed,
     uninspectedStreams: rawUninspected,
-    uninspectedNonImageStreams: rawUninspectedNonImage = 0,
+    nonStreamUninspected: rawNonStreamUninspected = 0,
   } = streams;
   const isEncrypted = /\/Encrypt\b/.test(latin1) || /\/Encrypt\b/.test(normalizePdfDictNames(nonStreamLatin1));
   let uninspectedStreams = rawUninspected;
-  let uninspectedNonImageStreams = rawUninspectedNonImage;
+  let uninspectedNonImageStreams = rawNonStreamUninspected;
   const corpora = [latin1, ...decodedParts];
   const annotCorpora = [nonStreamLatin1, ...decodedParts];
   const scanState = { hitCap: false, totalSpans: 0, totalRects: 0 };
@@ -1826,15 +1969,51 @@ export function auditPdfBuffer(buf, opts = {}) {
     for (const rc of annotRects) allDarkRects.push(rc);
   }
 
+  const objCap = { hitCap: false };
+  const objMap = indexPdfObjects(nonStreamLatin1, streamEntries, objCap);
+  const pdfHasUnsafeExtGState = detectUnsafeExtGState(annotCorpora);
+
+  const pageMultiStreamGroups = [];
+  const groupedStreamObjKeys = new Set();
+  const formObjKeys = new Set();
+  for (const [objKey, body] of objMap.entries()) {
+    if (!body || !body.includes('<<')) continue;
+    const d = parsePdfDictEntries(body);
+    const typeName = resolveDictNameValue(d.get('Type'), objMap);
+    const subtypeName = resolveDictNameValue(d.get('Subtype'), objMap);
+    if (subtypeName === '/Form') {
+      formObjKeys.add(objKey);
+    }
+    if (typeName === '/Page' || d.has('Contents')) {
+      const contentsVal = d.get('Contents');
+      if (contentsVal) {
+        const resolvedContents = resolvePdfIndirectValue(contentsVal, objMap) || contentsVal;
+        if (resolvedContents.trim().startsWith('[')) {
+          const refs = extractIndirectRefsList(resolvedContents);
+          if (refs.length >= 2) {
+            pageMultiStreamGroups.push(refs);
+            for (const r of refs) groupedStreamObjKeys.add(r);
+          }
+        }
+      }
+    }
+  }
+
   let nextStreamId = 1;
-  const scanOneStream = (content, fontTable) => {
+  const scanOneStream = (content, fontTable, allowBannerExemption = true) => {
     const sid = nextStreamId;
     nextStreamId += 1;
-    const { spans, rects } = extractContentSpansAndDarkRects(content, scanState, fontTable, sid);
+    const { spans, rects, rawJoinedText } = extractContentSpansAndDarkRects(content, scanState, fontTable, sid, {
+      allowBannerExemption,
+      pdfHasUnsafeExtGState,
+    });
     for (const sp of spans) allSpans.push(sp);
-    if (hasCanary && spans.length > 0) {
-      decodedStreamTexts.push(spans.map((s) => s.text).join(' '));
-      decodedStreamTexts.push(spans.map((s) => s.text).join(''));
+    if (hasCanary && (spans.length > 0 || rawJoinedText)) {
+      if (rawJoinedText) decodedStreamTexts.push(rawJoinedText);
+      if (spans.length > 0) {
+        decodedStreamTexts.push(spans.map((s) => s.text).join(' '));
+        decodedStreamTexts.push(spans.map((s) => s.text).join(''));
+      }
     }
     for (const rc of rects) allDarkRects.push(rc);
     if (!possibleOverlayRedactionRisk && spans.length > 0 && rects.length > 0) {
@@ -1843,24 +2022,62 @@ export function auditPdfBuffer(buf, opts = {}) {
   };
 
   if (nonStreamLatin1.includes('BT') || nonStreamLatin1.includes('re')) {
-    scanOneStream(nonStreamLatin1, fontCtx.globalFonts);
+    scanOneStream(nonStreamLatin1, fontCtx.globalFonts, true);
+  }
+  for (let gi = 0; gi < pageMultiStreamGroups.length; gi += 1) {
+    const refs = pageMultiStreamGroups[gi];
+    const parts = [];
+    let allPresent = true;
+    let groupFonts = fontCtx.globalFonts;
+    for (const ref of refs) {
+      const entry = streamByObj.get(ref);
+      if (!entry || !entry.content || isSafeToSkipBinaryStream(entry, fontCtx)) {
+        allPresent = false;
+        continue;
+      }
+      if (fontCtx.streamFontsByObjKey.has(ref)) {
+        groupFonts = fontCtx.streamFontsByObjKey.get(ref);
+      }
+      parts.push(entry.content);
+    }
+    if (parts.length > 0) {
+      scanOneStream(parts.join('\n'), groupFonts, allPresent);
+    }
   }
   for (let ei = 0; ei < streamEntries.length; ei += 1) {
     const entry = streamEntries[ei];
     if (!entry || !entry.content || isSafeToSkipBinaryStream(entry, fontCtx)) continue;
+    if (entry.objKey && groupedStreamObjKeys.has(entry.objKey)) continue;
     const ft = (entry.objKey && fontCtx.streamFontsByObjKey.get(entry.objKey)) || fontCtx.globalFonts;
-    scanOneStream(entry.content, ft);
+    const isForm = Boolean(entry.objKey && formObjKeys.has(entry.objKey));
+    scanOneStream(entry.content, ft, !isForm);
   }
   if (!possibleOverlayRedactionRisk && allSpans.length > 0 && allDarkRects.length > 0) {
     possibleOverlayRedactionRisk = hasAnySpanRectOverlap(allSpans, allDarkRects, scanState);
   }
-  if (scanState.hitCap || fontCtx.hitCap) {
+  if (scanState.hitCap || fontCtx.hitCap || objCap.hitCap) {
     uninspectedStreams += 1;
     uninspectedNonImageStreams += 1;
   }
 
   const contentObjKeys = fontCtx && fontCtx.contentStreamObjKeys ? fontCtx.contentStreamObjKeys : new Set();
-  const imageXObjectsCount = imageStreams.filter((img) => !(img.objKey && contentObjKeys.has(img.objKey))).length;
+  let imageXObjectsCount = 0;
+  for (let mi = 0; mi < streamMeta.length; mi += 1) {
+    const sm = streamMeta[mi];
+    let isRealImg = false;
+    if (sm && sm.dict) {
+      const d = parsePdfDictEntries(sm.dict);
+      const subName = resolveDictNameValue(d.get('Subtype'), objMap);
+      if (subName === '/Image' && !(sm.objKey && contentObjKeys.has(sm.objKey))) {
+        isRealImg = true;
+      }
+    }
+    if (isRealImg) {
+      imageXObjectsCount += 1;
+    } else if (sm && sm.uninspected) {
+      uninspectedNonImageStreams += 1;
+    }
+  }
   const imageOnlyUnverifiedWithoutOcr =
     !isEncrypted && uninspectedNonImageStreams === 0 && imageXObjectsCount > 0 && allSpans.length === 0;
 

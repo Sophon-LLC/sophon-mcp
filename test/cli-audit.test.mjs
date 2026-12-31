@@ -419,6 +419,19 @@ test('P1 pdf-audit paint-order dark-banner FP elimination, adversarial evasion d
       ['dark-on-dark-after-rect', '0 0 0 rg 50 700 400 32 re f\n0.1 0.1 0.1 rg BT /F1 14 Tf 64 712 Td (SECRET-DARK-ON-DARK) Tj ET', ''],
       ['invisible-3tr-white-after-rect', '0 0 0 rg 50 700 400 32 re f\n1 1 1 rg 3 Tr BT /F1 14 Tf 64 712 Td (SECRET-3TR) Tj ET', ''],
       ['stroked-1tr-white-after-rect', '0 0 0 rg 50 700 400 32 re f\n1 1 1 rg 1 Tr BT /F1 14 Tf 64 712 Td (SECRET-1TR) Tj ET', ''],
+      ['fill-and-thick-stroke-2tr-after-rect', '0 g 0 0 220 80 re f\n0 G 5 w 1 g BT 2 Tr /F1 12 Tf 20 30 Td (SECRET-2TR) Tj ET', ''],
+      ['zero-tz-white-after-rect', '0 g 0 0 220 80 re f\n1 g BT 0 Tz /F1 12 Tf 20 30 Td (SECRET-0TZ) Tj ET', ''],
+      ['degenerate-singular-tm-after-rect', '0 g 0 0 220 80 re f\n1 g BT /F1 12 Tf 1 0 1 0 20 30 Tm (SECRET-SINGULAR-TM) Tj ET', ''],
+      [
+        'extgstate-ca0-white-after-rect',
+        '0 g 0 0 220 80 re f\n/GS1 gs 1 g BT /F1 12 Tf 20 30 Td (SECRET-CA0) Tj ET',
+        '2 0 obj << /Type /ExtGState /ca 0 >> endobj\n',
+      ],
+      [
+        'extgstate-bm-multiply-after-rect',
+        '0 g 0 0 220 80 re f\n/GS1 gs 1 g BT /F1 12 Tf 20 30 Td (SECRET-BM-MULT) Tj ET',
+        '2 0 obj << /Type /ExtGState /BM /Multiply >> endobj\n',
+      ],
       ['micro-font-white-after-rect', '0 0 0 rg 50 700 400 32 re f\n1 1 1 rg BT /F1 0.5 Tf 64 712 Td (SECRET-MICRO) Tj ET', ''],
       ['y-collapsed-tm-white-after-rect', '0 0 0 rg 50 700 400 32 re f\n1 1 1 rg BT /F1 12 Tf 1 0 0 0.001 64 712 Tm (SECRET-COLLAPSED) Tj ET', ''],
       ['mid-bt-color-switch-no-coalesce', '0 0 0 rg 50 700 400 32 re f\nBT /F1 12 Tf 64 712 Td 1 1 1 rg (Public ) Tj 0 0 0 rg (SECRET-HIDDEN) Tj ET', ''],
@@ -439,6 +452,55 @@ test('P1 pdf-audit paint-order dark-banner FP elimination, adversarial evasion d
       assert.equal(rep.signals.possible_overlay_redaction_risk, true, `Adversarial case ${label} must flag overlay risk`);
       assert.equal(rep.risk_level, 'high', `Adversarial case ${label} must be HIGH`);
     }
+
+    // P1-01 regression: multi-stream /Contents [4 0 R 5 0 R] inherits 3 Tr from stream 4 into stream 5
+    const multiStreamTrPdf = Buffer.from(
+      '%PDF-1.7\n' +
+        '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n' +
+        '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n' +
+        '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 220 80] /Contents [4 0 R 5 0 R] >> endobj\n' +
+        '4 0 obj << /Length 10 >>\nstream\nBT 3 Tr ET\nendstream\nendobj\n' +
+        '5 0 obj << /Length 62 >>\nstream\n0 g 0 0 220 80 re f\n1 g BT /F1 12 Tf 20 30 Td (TEST) Tj ET\nendstream\nendobj\n%%EOF\n',
+      'latin1',
+    );
+    const multiTrRep = auditPdfBuffer(multiStreamTrPdf);
+    assert.equal(multiTrRep.signals.possible_overlay_redaction_risk, true, 'Multi-stream /Contents 3 Tr inheritance must flag HIGH');
+    assert.equal(multiTrRep.risk_level, 'high');
+
+    // P1-03 regression: repeated color/font ops AND mid-word color switches preserve canary string matching
+    const splitCanaryPdf = wrapStream('BT /F1 12 Tf 20 30 Td (Test ) Tj 0 g (D) Tj 0 g (oc) Tj ET');
+    const splitCanaryRep = auditPdfBuffer(splitCanaryPdf, { canary: 'Test Doc' });
+    assert.equal(splitCanaryRep.signals.canary_found_in_bytes, true, 'Repeated 0 g must not break canary coalescing');
+    assert.equal(splitCanaryRep.risk_level, 'high');
+
+    const switchCanaryPdf = wrapStream('BT /F1 12 Tf 20 30 Td 1 1 1 rg (Test ) Tj 0 0 0 rg (Doc) Tj ET');
+    const switchCanaryRep = auditPdfBuffer(switchCanaryPdf, { canary: 'Test Doc' });
+    assert.equal(switchCanaryRep.signals.canary_found_in_bytes, true, 'Mid-word color switch must still match canary via rawJoinedText');
+    assert.equal(switchCanaryRep.risk_level, 'high');
+
+    // P1-04 regression: indirect /Subtype 6 0 R -> /Image and >16 whitespace chars between /Subtype and /Image
+    const indirectImgPdf = Buffer.from(
+      '%PDF-1.7\n' +
+        '1 0 obj << /Length 28 >>\nstream\nq 100 0 0 100 0 0 cm /Im1 Do Q\nendstream\nendobj\n' +
+        '2 0 obj << /Type /XObject /Subtype 6 0 R /Width 2 /Height 2 /Length 4 >>\nstream\n\x00\x00\x00\x00\nendstream\nendobj\n' +
+        '6 0 obj /Image endobj\n%%EOF\n',
+      'latin1',
+    );
+    const indImgRep = auditPdfBuffer(indirectImgPdf);
+    assert.equal(indImgRep.risk_level, 'low');
+    assert.equal(indImgRep.signals.image_xobjects_count, 1);
+    assert.equal(indImgRep.signals.image_only_unverified_without_ocr, true);
+
+    const wideWsImgPdf = Buffer.from(
+      '%PDF-1.7\n' +
+        '1 0 obj << /Length 28 >>\nstream\nq 100 0 0 100 0 0 cm /Im1 Do Q\nendstream\nendobj\n' +
+        '2 0 obj << /Type /XObject /Subtype                         /Image /Width 2 /Height 2 /Length 4 >>\nstream\n\x00\x00\x00\x00\nendstream\nendobj\n%%EOF\n',
+      'latin1',
+    );
+    const wideWsRep = auditPdfBuffer(wideWsImgPdf);
+    assert.equal(wideWsRep.risk_level, 'low');
+    assert.equal(wideWsRep.signals.image_xobjects_count, 1);
+    assert.equal(wideWsRep.signals.image_only_unverified_without_ocr, true);
 
     // 3. Non-OCR image-only PDF detection & SARIF SOPHON-PDF-006
     const imgOnlyPdf = Buffer.from(

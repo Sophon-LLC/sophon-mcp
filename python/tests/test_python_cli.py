@@ -650,6 +650,19 @@ class TestSophonPdfAuditPython(unittest.TestCase):
             ("dark-on-dark-after-rect", "0 0 0 rg 50 700 400 32 re f\n0.1 0.1 0.1 rg BT /F1 14 Tf 64 712 Td (SECRET-DARK-ON-DARK) Tj ET", ""),
             ("invisible-3tr-white-after-rect", "0 0 0 rg 50 700 400 32 re f\n1 1 1 rg 3 Tr BT /F1 14 Tf 64 712 Td (SECRET-3TR) Tj ET", ""),
             ("stroked-1tr-white-after-rect", "0 0 0 rg 50 700 400 32 re f\n1 1 1 rg 1 Tr BT /F1 14 Tf 64 712 Td (SECRET-1TR) Tj ET", ""),
+            ("fill-and-thick-stroke-2tr-after-rect", "0 g 0 0 220 80 re f\n0 G 5 w 1 g BT 2 Tr /F1 12 Tf 20 30 Td (SECRET-2TR) Tj ET", ""),
+            ("zero-tz-white-after-rect", "0 g 0 0 220 80 re f\n1 g BT 0 Tz /F1 12 Tf 20 30 Td (SECRET-0TZ) Tj ET", ""),
+            ("degenerate-singular-tm-after-rect", "0 g 0 0 220 80 re f\n1 g BT /F1 12 Tf 1 0 1 0 20 30 Tm (SECRET-SINGULAR-TM) Tj ET", ""),
+            (
+                "extgstate-ca0-white-after-rect",
+                "0 g 0 0 220 80 re f\n/GS1 gs 1 g BT /F1 12 Tf 20 30 Td (SECRET-CA0) Tj ET",
+                "2 0 obj << /Type /ExtGState /ca 0 >> endobj\n",
+            ),
+            (
+                "extgstate-bm-multiply-after-rect",
+                "0 g 0 0 220 80 re f\n/GS1 gs 1 g BT /F1 12 Tf 20 30 Td (SECRET-BM-MULT) Tj ET",
+                "2 0 obj << /Type /ExtGState /BM /Multiply >> endobj\n",
+            ),
             ("micro-font-white-after-rect", "0 0 0 rg 50 700 400 32 re f\n1 1 1 rg BT /F1 0.5 Tf 64 712 Td (SECRET-MICRO) Tj ET", ""),
             ("y-collapsed-tm-white-after-rect", "0 0 0 rg 50 700 400 32 re f\n1 1 1 rg BT /F1 12 Tf 1 0 0 0.001 64 712 Tm (SECRET-COLLAPSED) Tj ET", ""),
             ("mid-bt-color-switch-no-coalesce", "0 0 0 rg 50 700 400 32 re f\nBT /F1 12 Tf 64 712 Td 1 1 1 rg (Public ) Tj 0 0 0 rg (SECRET-HIDDEN) Tj ET", ""),
@@ -671,6 +684,48 @@ class TestSophonPdfAuditPython(unittest.TestCase):
                 rep = fn(pdf)
                 self.assertTrue(rep["signals"]["possible_overlay_redaction_risk"], f"{eng} missed {label}")
                 self.assertEqual(rep["risk_level"], "high", f"{eng} risk on {label}")
+
+        multi_tr_pdf = (
+            b"%PDF-1.7\n"
+            b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
+            b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
+            b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 220 80] /Contents [4 0 R 5 0 R] >> endobj\n"
+            b"4 0 obj << /Length 10 >>\nstream\nBT 3 Tr ET\nendstream\nendobj\n"
+            b"5 0 obj << /Length 62 >>\nstream\n0 g 0 0 220 80 re f\n1 g BT /F1 12 Tf 20 30 Td (TEST) Tj ET\nendstream\nendobj\n%%EOF\n"
+        )
+        split_canary_pdf = wrap_stream("BT /F1 12 Tf 20 30 Td (Test ) Tj 0 g (D) Tj 0 g (oc) Tj ET")
+        switch_canary_pdf = wrap_stream("BT /F1 12 Tf 20 30 Td 1 1 1 rg (Test ) Tj 0 0 0 rg (Doc) Tj ET")
+        indirect_img_pdf = (
+            b"%PDF-1.7\n1 0 obj << /Length 28 >>\nstream\nq 100 0 0 100 0 0 cm /Im1 Do Q\nendstream\nendobj\n"
+            b"2 0 obj << /Type /XObject /Subtype 6 0 R /Width 2 /Height 2 /Length 4 >>\nstream\n\x00\x00\x00\x00\nendstream\nendobj\n"
+            b"6 0 obj /Image endobj\n%%EOF\n"
+        )
+        wide_ws_img_pdf = (
+            b"%PDF-1.7\n1 0 obj << /Length 28 >>\nstream\nq 100 0 0 100 0 0 cm /Im1 Do Q\nendstream\nendobj\n"
+            b"2 0 obj << /Type /XObject /Subtype                         /Image /Width 2 /Height 2 /Length 4 >>\nstream\n\x00\x00\x00\x00\nendstream\nendobj\n%%EOF\n"
+        )
+        for eng, fn in (("core", audit_pdf_bytes_stdlib), ("open-webui", ow.audit_pdf_bytes_stdlib)):
+            mt = fn(multi_tr_pdf)
+            self.assertTrue(mt["signals"]["possible_overlay_redaction_risk"], eng)
+            self.assertEqual(mt["risk_level"], "high", eng)
+
+            sc = fn(split_canary_pdf, canary="Test Doc")
+            self.assertTrue(sc["signals"]["canary_found_in_bytes"], eng)
+            self.assertEqual(sc["risk_level"], "high", eng)
+
+            sw = fn(switch_canary_pdf, canary="Test Doc")
+            self.assertTrue(sw["signals"]["canary_found_in_bytes"], eng)
+            self.assertEqual(sw["risk_level"], "high", eng)
+
+            ii = fn(indirect_img_pdf)
+            self.assertEqual(ii["risk_level"], "low", eng)
+            self.assertEqual(ii["signals"]["image_xobjects_count"], 1, eng)
+            self.assertTrue(ii["signals"]["image_only_unverified_without_ocr"], eng)
+
+            ww = fn(wide_ws_img_pdf)
+            self.assertEqual(ww["risk_level"], "low", eng)
+            self.assertEqual(ww["signals"]["image_xobjects_count"], 1, eng)
+            self.assertTrue(ww["signals"]["image_only_unverified_without_ocr"], eng)
 
         img_only_pdf = (
             b"%PDF-1.4\n1 0 obj << /Length 30 >>\nstream\nq 200 0 0 200 72 500 cm /Im1 Do Q\nendstream\nendobj\n"

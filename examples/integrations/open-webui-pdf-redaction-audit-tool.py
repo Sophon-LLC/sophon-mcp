@@ -1293,7 +1293,11 @@ DARK_RESET_CS = frozenset({"/DeviceGray", "/DeviceRGB", "/DeviceCMYK", "/CalGray
 LIGHT_GRAY_CS = frozenset({"/DeviceGray", "/CalGray", "/G"})
 LIGHT_RGB_CS = frozenset({"/DeviceRGB", "/CalRGB", "/RGB"})
 LIGHT_CMYK_CS = frozenset({"/DeviceCMYK", "/CMYK"})
-IMAGE_SUBTYPE_RE = re.compile(r"/Subtype[ \t\r\n\f\x00]{0,16}/Image(?![A-Za-z0-9_])")
+_RE_INDIRECT_REF_EXACT = re.compile(r"^(\d+)\s+(\d+)\s+R$")
+_RE_INDIRECT_REF_ANY = re.compile(r"(\d+)\s+(\d+)\s+R\b")
+_RE_EXTGS_CA = re.compile(r"/ca(?=[ \t\r\n\f\x00()<>[\]{}/%]|$)")
+_RE_EXTGS_BM = re.compile(r"/BM(?=[ \t\r\n\f\x00()<>[\]{}/%]|$)")
+_RE_EXTGS_SMASK = re.compile(r"/SMask(?=[ \t\r\n\f\x00()<>[\]{}/%]|$)")
 
 _PDF_WS = frozenset(" \t\r\n\f\x00")
 _PDF_DELIM = _PDF_WS | frozenset("()<>[]{}/%")
@@ -1468,8 +1472,8 @@ def _inspect_pdf_streams(
     entries_out: list[dict[str, Any]] | None = None,
     decoded_entries_out: list[dict[str, Any]] | None = None,
     by_obj_out: dict[str, dict[str, Any]] | None = None,
-    image_streams_out: list[dict[str, Any]] | None = None,
-    non_image_uninspected_out: list[int] | None = None,
+    stream_meta_out: list[dict[str, Any]] | None = None,
+    non_stream_uninspected_out: list[int] | None = None,
 ) -> tuple[list[str], str, str, int, int]:
     """Single-pass O(N) forward PDF stream scanner with ISO 32000-1 O(1) /Length probe & obj-id tracking."""
     decoded_parts: list[str] = []
@@ -1477,7 +1481,7 @@ def _inspect_pdf_streams(
     all_stream_ranges: list[tuple[int, int]] = []
     flate_decompressed = 0
     uninspected_streams = 0
-    uninspected_non_image = 0
+    non_stream_uninspected = 0
     total_inflated = 0
     malformed_paren_resyncs = 0
 
@@ -1517,7 +1521,7 @@ def _inspect_pdf_streams(
                 i += 1
             if depth > 0:
                 uninspected_streams += 1
-                uninspected_non_image += 1
+                non_stream_uninspected += 1
                 if malformed_paren_resyncs < 8:
                     malformed_paren_resyncs += 1
                     i = open_pos + 1
@@ -1591,18 +1595,17 @@ def _inspect_pdf_streams(
                 if end_idx == -1:
                     if norm_dict is None or _classify_stream_filter(norm_dict)[0]:
                         uninspected_streams += 1
-                        is_img_trunc = norm_dict is not None and bool(
-                            IMAGE_SUBTYPE_RE.search(_strip_pdf_dict_literals_for_keys(norm_dict))
-                        )
-                        if not is_img_trunc:
-                            uninspected_non_image += 1
+                        if norm_dict is None:
+                            non_stream_uninspected += 1
+                        elif stream_meta_out is not None:
+                            stream_meta_out.append({"obj_key": current_obj_key, "dict": norm_dict, "uninspected": True})
                     break
                 i = end_idx + 9
                 all_stream_ranges.append((data_start, end_idx))
 
                 if norm_dict is None:
                     uninspected_streams += 1
-                    uninspected_non_image += 1
+                    non_stream_uninspected += 1
                     if end_idx > data_start:
                         raw_stream_str = latin1[data_start:end_idx]
                         if uncompressed_out is not None:
@@ -1622,9 +1625,9 @@ def _inspect_pdf_streams(
                             by_obj_out[current_obj_key] = entry
                     continue
                 is_binary_asset = is_pdf_binary_asset_stream_dict(norm_dict)
-                is_image_stream = bool(IMAGE_SUBTYPE_RE.search(_strip_pdf_dict_literals_for_keys(norm_dict)))
-                if is_image_stream and image_streams_out is not None:
-                    image_streams_out.append({"obj_key": current_obj_key, "dict": norm_dict})
+                meta_rec: dict[str, Any] = {"obj_key": current_obj_key, "dict": norm_dict, "uninspected": False}
+                if stream_meta_out is not None:
+                    stream_meta_out.append(meta_rec)
                 has_filter, is_single_flate = _classify_stream_filter(norm_dict)
                 if not has_filter:
                     if end_idx > data_start:
@@ -1653,8 +1656,7 @@ def _inspect_pdf_streams(
                     or total_inflated >= MAX_TOTAL_INFLATED
                 ):
                     uninspected_streams += 1
-                    if not is_image_stream:
-                        uninspected_non_image += 1
+                    meta_rec["uninspected"] = True
                     continue
 
                 data_end = (data_start + declared_len) if (declared_len >= 0 and data_start + declared_len <= end_idx) else end_idx
@@ -1703,8 +1705,7 @@ def _inspect_pdf_streams(
                             by_obj_out[current_obj_key] = entry
                 else:
                     uninspected_streams += 1
-                    if not is_image_stream:
-                        uninspected_non_image += 1
+                    meta_rec["uninspected"] = True
                 continue
         if dict_depth == 0:
             last_dict = None
@@ -1745,8 +1746,8 @@ def _inspect_pdf_streams(
 
     stripped_latin1 = _strip_ranges(filtered_ranges)
     non_stream_latin1 = _strip_ranges(all_stream_ranges)
-    if non_image_uninspected_out is not None:
-        non_image_uninspected_out.append(uninspected_non_image)
+    if non_stream_uninspected_out is not None:
+        non_stream_uninspected_out.append(non_stream_uninspected)
 
     return decoded_parts, stripped_latin1, non_stream_latin1, flate_decompressed, uninspected_streams
 
@@ -1772,8 +1773,8 @@ def _get_pdf_streams_and_fonts(raw_bytes: bytes, cache: dict[str, Any] | None = 
     stream_entries: list[dict[str, Any]] = []
     decoded_entries: list[dict[str, Any]] = []
     stream_by_obj: dict[str, dict[str, Any]] = {}
-    image_streams: list[dict[str, Any]] = []
-    non_image_uninspected_box: list[int] = []
+    stream_meta: list[dict[str, Any]] = []
+    non_stream_uninspected_box: list[int] = []
     decoded_parts, stripped_latin1, non_stream_latin1, flate_decompressed, uninspected_streams = _inspect_pdf_streams(
         raw_bytes,
         latin1,
@@ -1782,8 +1783,8 @@ def _get_pdf_streams_and_fonts(raw_bytes: bytes, cache: dict[str, Any] | None = 
         entries_out=stream_entries,
         decoded_entries_out=decoded_entries,
         by_obj_out=stream_by_obj,
-        image_streams_out=image_streams,
-        non_image_uninspected_out=non_image_uninspected_box,
+        stream_meta_out=stream_meta,
+        non_stream_uninspected_out=non_stream_uninspected_box,
     )
     font_ctx = build_pdf_font_context(non_stream_latin1, stream_entries, stream_by_obj)
     parsed = {
@@ -1794,12 +1795,12 @@ def _get_pdf_streams_and_fonts(raw_bytes: bytes, cache: dict[str, Any] | None = 
         "ordered_streams": ordered_streams,
         "stream_entries": stream_entries,
         "stream_by_obj": stream_by_obj,
-        "image_streams": image_streams,
+        "stream_meta": stream_meta,
         "stripped_latin1": stripped_latin1,
         "non_stream_latin1": non_stream_latin1,
         "flate_decompressed": flate_decompressed,
         "uninspected_streams": uninspected_streams,
-        "uninspected_non_image_streams": non_image_uninspected_box[0] if non_image_uninspected_box else 0,
+        "non_stream_uninspected": non_stream_uninspected_box[0] if non_stream_uninspected_box else 0,
         "font_ctx": font_ctx,
     }
     if valid_cache is not None:
@@ -2034,29 +2035,133 @@ def _all_trailing_nums(op_stack: list[tuple[str, object]]) -> list[float]:
     return out
 
 
+def _resolve_pdf_indirect_value(
+    val: Optional[str], obj_map: dict[str, str], depth: int = 0, seen: Optional[set[str]] = None
+) -> Optional[str]:
+    if not val or depth > 8:
+        return None
+    trimmed = str(val).strip()
+    m = _RE_INDIRECT_REF_EXACT.match(trimmed)
+    if not m:
+        return trimmed
+    key = f"{m.group(1)} {m.group(2)}"
+    visited = seen if seen is not None else set()
+    if key in visited:
+        return None
+    visited.add(key)
+    body = obj_map.get(key)
+    if not body:
+        return None
+    return _resolve_pdf_indirect_value(body, obj_map, depth + 1, visited)
+
+
+def _resolve_dict_name_value(raw_val: Optional[str], obj_map: dict[str, str]) -> str:
+    resolved = _resolve_pdf_indirect_value(raw_val, obj_map)
+    if not resolved or not resolved.startswith("/"):
+        return ""
+    e = 1
+    while e < len(resolved) and resolved[e] not in _PDF_DELIM:
+        e += 1
+    return "/" + decode_pdf_name_token(resolved[1:e])
+
+
+def _extract_indirect_refs_list(text: Optional[str]) -> list[str]:
+    if not text:
+        return []
+    out: list[str] = []
+    for m in _RE_INDIRECT_REF_ANY.finditer(text):
+        out.append(f"{m.group(1)} {m.group(2)}")
+        if len(out) >= 256:
+            break
+    return out
+
+
+def _detect_unsafe_extgstate(corpora: list[str]) -> bool:
+    for raw in corpora:
+        if not raw or ("/ca" not in raw and "/BM" not in raw and "/SMask" not in raw and "#" not in raw):
+            continue
+        key_only = _strip_pdf_dict_literals_for_keys(_normalize_pdf_dict_names(raw))
+        n = len(key_only)
+        for m in _RE_EXTGS_CA.finditer(key_only):
+            p = m.end()
+            while p < n and key_only[p] in _PDF_WS:
+                p += 1
+            start = p
+            while p < n and key_only[p] not in _PDF_DELIM:
+                p += 1
+            tok = key_only[start:p]
+            q = p
+            while q < n and key_only[q] in _PDF_WS:
+                q += 1
+            is_ref = False
+            if q < n and "0" <= key_only[q] <= "9":
+                q2 = q
+                while q2 < n and "0" <= key_only[q2] <= "9":
+                    q2 += 1
+                while q2 < n and key_only[q2] in _PDF_WS:
+                    q2 += 1
+                if q2 < n and key_only[q2] == "R" and (q2 + 1 >= n or key_only[q2 + 1] in _PDF_DELIM):
+                    is_ref = True
+            if is_ref or not NUM_TOKEN_RE.match(tok):
+                return True
+            fv = _safe_float(tok)
+            if fv is None or fv < 0.5:
+                return True
+        for m in _RE_EXTGS_BM.finditer(key_only):
+            p = m.end()
+            while p < n and key_only[p] in _PDF_WS:
+                p += 1
+            if p >= n or key_only[p] != "/":
+                return True
+            start = p
+            p += 1
+            while p < n and key_only[p] not in _PDF_DELIM:
+                p += 1
+            if key_only[start:p] not in ("/Normal", "/Compatible"):
+                return True
+        for m in _RE_EXTGS_SMASK.finditer(key_only):
+            p = m.end()
+            while p < n and key_only[p] in _PDF_WS:
+                p += 1
+            if p >= n or key_only[p] != "/":
+                return True
+            start = p
+            p += 1
+            while p < n and key_only[p] not in _PDF_DELIM:
+                p += 1
+            if key_only[start:p] != "/None":
+                return True
+    return False
+
+
 def _extract_content_spans_and_dark_rects_with_meta(
     stream_content: str,
     state: dict,
     font_table: Optional[dict[str, dict[str, Any]]] = None,
     stream_id: int = 0,
-) -> tuple[list[tuple[str, float, float, str, int, bool]], list[tuple[float, float, float, float, str, int, bool]]]:
+    allow_banner_exemption: bool = True,
+    pdf_has_unsafe_extgstate: bool = False,
+) -> tuple[list[tuple[str, float, float, str, int, bool]], list[tuple[float, float, float, float, str, int, bool]], str]:
     """Unified single-pass O(N) CTM-aware & paint-order-aware PDF content-stream scanner matching Node."""
     spans: list[tuple[str, float, float, str, int, bool]] = []
     rects: list[tuple[float, float, float, float, str, int, bool]] = []
+    raw_parts: list[str] = []
     n = len(stream_content)
     i = 0
     dict_depth = 0
     dark_fill = True  # ISO 32000-1 §8.4.1 Table 52 default DeviceGray 0.0 (black)
     light_fill = False
     fill_cs = "/DeviceGray"
+    fill_opacity_safe = True
     text_render_mode = 0  # ISO 32000-1 §9.3.6 Table 106 default 0 (fill)
+    text_horiz_scale = 100.0  # ISO 32000-1 §9.3.3 Tz default 100%
     font_size = 12.0
     paint_order = 0
     seg_id = 0
     ctm: tuple[float, float, float, float, float, float] = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
     active_font: Optional[dict[str, Any]] = None
     gs_stack: list[
-        tuple[bool, bool, str, int, float, tuple[float, float, float, float, float, float], float, Optional[dict[str, Any]]]
+        tuple[bool, bool, str, bool, int, float, float, tuple[float, float, float, float, float, float], float, Optional[dict[str, Any]]]
     ] = []
     in_text = False
     can_coalesce = False
@@ -2076,17 +2181,37 @@ def _extract_content_spans_and_dark_rects_with_meta(
         return any(0xE0000 <= ord(c) <= 0xE007F for c in s)
 
     def _eff_font_pt() -> float:
-        tm_scale = min(math.hypot(tm[0], tm[1]), math.hypot(tm[2], tm[3]))
-        ctm_scale = min(math.hypot(ctm[0], ctm[1]), math.hypot(ctm[2], ctm[3]))
-        eff = abs(font_size) * tm_scale * ctm_scale
+        hz = abs(text_horiz_scale) / 100.0
+        if not math.isfinite(hz) or hz < 0.1:
+            return 0.0
+        a = hz * (tm[0] * ctm[0] + tm[1] * ctm[2])
+        b = hz * (tm[0] * ctm[1] + tm[1] * ctm[3])
+        c = tm[2] * ctm[0] + tm[3] * ctm[2]
+        d = tm[2] * ctm[1] + tm[3] * ctm[3]
+        det = abs(a * d - b * c)
+        max_len = max(math.hypot(a, b), math.hypot(c, d))
+        min_perp = (det / max_len) if max_len > 0.0 else 0.0
+        eff = abs(font_size) * min_perp
         return eff if math.isfinite(eff) else 0.0
+
+    def _push_raw_break() -> None:
+        if raw_parts and len(raw_parts) < 32768 and not raw_parts[-1][-1:].isspace():
+            raw_parts.append(" ")
 
     def emit_span(text: str) -> None:
         nonlocal can_coalesce, paint_order
         if not text:
             return
+        if text != "<hex>" and len(raw_parts) < 32768:
+            raw_parts.append(text)
         is_tag = _has_unicode_tag(text)
-        is_vis_light = light_fill and (text_render_mode in (0, 2)) and (_eff_font_pt() > 2.0)
+        is_vis_light = (
+            allow_banner_exemption
+            and light_fill
+            and fill_opacity_safe
+            and (text_render_mode == 0)
+            and (_eff_font_pt() > 2.0)
+        )
         cur_stream_key = f"{stream_id}:{seg_id}"
         if (
             can_coalesce
@@ -2270,7 +2395,9 @@ def _extract_content_spans_and_dark_rects_with_meta(
             dark_fill = True
             light_fill = False
             fill_cs = "/DeviceGray"
+            fill_opacity_safe = True
             text_render_mode = 0
+            text_horiz_scale = 100.0
             font_size = 12.0
             ctm = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
             active_font = None
@@ -2286,6 +2413,7 @@ def _extract_content_spans_and_dark_rects_with_meta(
         elif tok == "BT":
             in_text = True
             can_coalesce = False
+            _push_raw_break()
             tm = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
             tlm = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
             op_stack.clear()
@@ -2299,6 +2427,7 @@ def _extract_content_spans_and_dark_rects_with_meta(
                 tm = (vals[0], vals[1], vals[2], vals[3], vals[4], vals[5])
                 tlm = tm
                 can_coalesce = False
+                _push_raw_break()
             op_stack.clear()
         elif in_text and tok in ("Td", "TD"):
             vals = _trailing_nums(op_stack, 2)
@@ -2308,6 +2437,7 @@ def _extract_content_spans_and_dark_rects_with_meta(
                 tlm = _concat_ctm((1.0, 0.0, 0.0, 1.0, vals[0], vals[1]), tlm)
                 tm = tlm
                 can_coalesce = False
+                _push_raw_break()
             op_stack.clear()
         elif tok == "TL":
             vals = _trailing_nums(op_stack, 1)
@@ -2318,6 +2448,7 @@ def _extract_content_spans_and_dark_rects_with_meta(
             tlm = _concat_ctm((1.0, 0.0, 0.0, 1.0, 0.0, -tl), tlm)
             tm = tlm
             can_coalesce = False
+            _push_raw_break()
             op_stack.clear()
         elif in_text and tok == "Tj":
             if op_stack and op_stack[-1][0] in ("str", "hex") and op_stack[-1][1]:
@@ -2327,6 +2458,7 @@ def _extract_content_spans_and_dark_rects_with_meta(
             tlm = _concat_ctm((1.0, 0.0, 0.0, 1.0, 0.0, -tl), tlm)
             tm = tlm
             can_coalesce = False
+            _push_raw_break()
             if op_stack and op_stack[-1][0] in ("str", "hex") and op_stack[-1][1]:
                 emit_span(str(op_stack[-1][1]))
             op_stack.clear()
@@ -2335,7 +2467,6 @@ def _extract_content_spans_and_dark_rects_with_meta(
                 emit_span(str(op_stack[-1][1]))
             op_stack.clear()
         elif tok == "Tf":
-            can_coalesce = False
             if op_stack and op_stack[-1][0] == "num":
                 fs_val = float(op_stack[-1][1])  # type: ignore[arg-type]
                 if math.isfinite(fs_val):
@@ -2346,22 +2477,32 @@ def _extract_content_spans_and_dark_rects_with_meta(
                 active_font = font_table.get(norm_name)
             op_stack.clear()
         elif tok == "Tr":
-            can_coalesce = False
             vals = _trailing_nums(op_stack, 1)
             if vals is not None and vals[0].is_integer() and 0 <= int(vals[0]) <= 7:
                 text_render_mode = int(vals[0])
             op_stack.clear()
+        elif tok == "Tz":
+            vals = _trailing_nums(op_stack, 1)
+            if vals is not None and math.isfinite(vals[0]):
+                text_horiz_scale = vals[0]
+            op_stack.clear()
+        elif tok == "gs":
+            if pdf_has_unsafe_extgstate:
+                fill_opacity_safe = False
+            op_stack.clear()
         elif tok == "q":
             can_coalesce = False
             if len(gs_stack) < 64:
-                gs_stack.append((dark_fill, light_fill, fill_cs, text_render_mode, font_size, ctm, tl, active_font))
+                gs_stack.append(
+                    (dark_fill, light_fill, fill_cs, fill_opacity_safe, text_render_mode, text_horiz_scale, font_size, ctm, tl, active_font)
+                )
             else:
                 state["hit_cap"] = True
             op_stack.clear()
         elif tok == "Q":
             can_coalesce = False
             if gs_stack:
-                dark_fill, light_fill, fill_cs, text_render_mode, font_size, ctm, tl, active_font = gs_stack.pop()
+                dark_fill, light_fill, fill_cs, fill_opacity_safe, text_render_mode, text_horiz_scale, font_size, ctm, tl, active_font = gs_stack.pop()
             op_stack.clear()
         elif tok == "cm":
             can_coalesce = False
@@ -2370,7 +2511,6 @@ def _extract_content_spans_and_dark_rects_with_meta(
                 ctm = _concat_ctm(vals, ctm)
             op_stack.clear()
         elif tok == "cs":
-            can_coalesce = False
             if op_stack and op_stack[-1][0] == "name":
                 raw_cs = str(op_stack[-1][1])
                 cs_name = "/" + decode_pdf_name_token(raw_cs[1:])
@@ -2384,7 +2524,6 @@ def _extract_content_spans_and_dark_rects_with_meta(
                     light_fill = False
             op_stack.clear()
         elif tok == "g":
-            can_coalesce = False
             vals = _trailing_nums(op_stack, 1)
             if vals is not None:
                 fill_cs = "/DeviceGray"
@@ -2392,7 +2531,6 @@ def _extract_content_spans_and_dark_rects_with_meta(
                 light_fill = 0.65 <= vals[0] <= 1.0
             op_stack.clear()
         elif tok == "rg":
-            can_coalesce = False
             vals = _trailing_nums(op_stack, 3)
             if vals is not None:
                 fill_cs = "/DeviceRGB"
@@ -2402,7 +2540,6 @@ def _extract_content_spans_and_dark_rects_with_meta(
                 light_fill = in_range and (0.2126 * r_v + 0.7152 * g_v + 0.0722 * b_v) >= 0.55
             op_stack.clear()
         elif tok == "k":
-            can_coalesce = False
             vals = _trailing_nums(op_stack, 4)
             if vals is not None:
                 fill_cs = "/DeviceCMYK"
@@ -2412,7 +2549,6 @@ def _extract_content_spans_and_dark_rects_with_meta(
                 light_fill = in_range and k_v <= 0.2 and c_v <= 0.3 and m_v <= 0.3 and y_v <= 0.3
             op_stack.clear()
         elif tok in ("sc", "scn"):
-            can_coalesce = False
             if op_stack and op_stack[-1][0] == "name":
                 dark_fill = False
                 light_fill = False
@@ -2520,14 +2656,14 @@ def _extract_content_spans_and_dark_rects_with_meta(
         else:
             op_stack.clear()
     final_spans = [(t.strip(), x, y, sk, ord_i, is_l) for (t, x, y, sk, ord_i, is_l) in spans if t.strip()]
-    return final_spans, rects
+    return final_spans, rects, "".join(raw_parts)
 
 
 def _extract_content_spans_and_dark_rects(
     stream_content: str, state: dict, font_table: Optional[dict[str, dict[str, Any]]] = None
 ) -> tuple[list[tuple[str, float, float]], list[tuple[float, float, float, float]]]:
     """Backward-compatible wrapper returning 3-tuple spans and 4-tuple dark rects."""
-    meta_spans, meta_rects = _extract_content_spans_and_dark_rects_with_meta(stream_content, state, font_table, 0)
+    meta_spans, meta_rects, _ = _extract_content_spans_and_dark_rects_with_meta(stream_content, state, font_table, 0)
     return [(t, x, y) for (t, x, y, _, _, _) in meta_spans], [(x1, y1, x2, y2) for (x1, y1, x2, y2, _, _, _) in meta_rects]
 
 
@@ -2868,11 +3004,12 @@ def audit_pdf_bytes_stdlib(
     latin1 = parsed_pdf["latin1"]
     decoded_parts = parsed_pdf["decoded_parts"]
     stream_entries = parsed_pdf["stream_entries"]
-    image_streams = parsed_pdf.get("image_streams") or []
+    stream_by_obj = parsed_pdf.get("stream_by_obj") or {}
+    stream_meta = parsed_pdf.get("stream_meta") or []
     non_stream_latin1 = parsed_pdf["non_stream_latin1"]
     flate_decompressed = parsed_pdf["flate_decompressed"]
     uninspected_streams = parsed_pdf["uninspected_streams"]
-    uninspected_non_image_streams = int(parsed_pdf.get("uninspected_non_image_streams") or 0)
+    uninspected_non_image_streams = int(parsed_pdf.get("non_stream_uninspected") or 0)
     font_ctx = parsed_pdf["font_ctx"]
     corpora = [latin1, *decoded_parts]
     annot_corpora = [non_stream_latin1, *decoded_parts]
@@ -2967,40 +3104,97 @@ def audit_pdf_bytes_stdlib(
         for (x1, y1, x2, y2) in _extract_dark_annot_rects(ac, scan_state):
             all_rects.append((x1, y1, x2, y2, "annot", 0, True))
 
+    obj_cap = {"hit_cap": False}
+    obj_map = index_pdf_objects(non_stream_latin1, stream_entries, obj_cap)
+    pdf_has_unsafe_extgstate = _detect_unsafe_extgstate(annot_corpora)
+
+    page_multi_stream_groups: list[list[str]] = []
+    grouped_stream_obj_keys: set[str] = set()
+    form_obj_keys: set[str] = set()
+    for obj_key, body in obj_map.items():
+        if not body or "<<" not in body:
+            continue
+        d = parse_pdf_dict_entries(body)
+        type_name = _resolve_dict_name_value(d.get("Type"), obj_map)
+        subtype_name = _resolve_dict_name_value(d.get("Subtype"), obj_map)
+        if subtype_name == "/Form":
+            form_obj_keys.add(obj_key)
+        if type_name == "/Page" or "Contents" in d:
+            contents_val = d.get("Contents")
+            if contents_val:
+                resolved_contents = _resolve_pdf_indirect_value(contents_val, obj_map) or contents_val
+                if resolved_contents.strip().startswith("["):
+                    refs = _extract_indirect_refs_list(resolved_contents)
+                    if len(refs) >= 2:
+                        page_multi_stream_groups.append(refs)
+                        grouped_stream_obj_keys.update(refs)
+
     next_stream_id = 1
 
-    def _scan_one_stream(content: str, ft: dict[str, dict[str, Any]]) -> None:
+    def _scan_one_stream(content: str, ft: dict[str, dict[str, Any]], allow_banner_exemption: bool = True) -> None:
         nonlocal overlay_risk, next_stream_id
         sid = next_stream_id
         next_stream_id += 1
-        spans, rects = _extract_content_spans_and_dark_rects_with_meta(content, scan_state, ft, sid)
+        spans, rects, raw_joined = _extract_content_spans_and_dark_rects_with_meta(
+            content, scan_state, ft, sid, allow_banner_exemption, pdf_has_unsafe_extgstate
+        )
         all_spans.extend(spans)
-        if has_canary and spans:
-            decoded_stream_texts.append(" ".join(sp[0] for sp in spans))
-            decoded_stream_texts.append("".join(sp[0] for sp in spans))
+        if has_canary and (spans or raw_joined):
+            if raw_joined:
+                decoded_stream_texts.append(raw_joined)
+            if spans:
+                decoded_stream_texts.append(" ".join(sp[0] for sp in spans))
+                decoded_stream_texts.append("".join(sp[0] for sp in spans))
         all_rects.extend(rects)
         if not overlay_risk and spans and rects:
             overlay_risk = _has_any_overlap(spans, rects, scan_state)
 
     if "BT" in non_stream_latin1 or "re" in non_stream_latin1:
-        _scan_one_stream(non_stream_latin1, global_fonts)
+        _scan_one_stream(non_stream_latin1, global_fonts, True)
+    for refs in page_multi_stream_groups:
+        parts: list[str] = []
+        all_present = True
+        group_fonts = global_fonts
+        for ref in refs:
+            entry = stream_by_obj.get(ref)
+            if not entry or not entry.get("content") or is_safe_to_skip_binary_stream(entry, font_ctx):
+                all_present = False
+                continue
+            if ref in stream_fonts_map:
+                group_fonts = stream_fonts_map[ref]
+            parts.append(entry["content"])
+        if parts:
+            _scan_one_stream("\n".join(parts), group_fonts, all_present)
     for entry in stream_entries:
         if not entry or not entry.get("content") or is_safe_to_skip_binary_stream(entry, font_ctx):
             continue
         obj_k = entry.get("obj_key")
+        if obj_k and obj_k in grouped_stream_obj_keys:
+            continue
         ft = (stream_fonts_map.get(obj_k) if obj_k else None) or global_fonts
-        _scan_one_stream(entry["content"], ft)
+        is_form = bool(obj_k and obj_k in form_obj_keys)
+        _scan_one_stream(entry["content"], ft, not is_form)
 
     if not overlay_risk and all_spans and all_rects:
         overlay_risk = _has_any_overlap(all_spans, all_rects, scan_state)
-    if scan_state["hit_cap"] or font_ctx.get("hit_cap"):
+    if scan_state["hit_cap"] or font_ctx.get("hit_cap") or obj_cap.get("hit_cap"):
         uninspected_streams += 1
         uninspected_non_image_streams += 1
 
     content_obj_keys = font_ctx.get("content_stream_obj_keys") or set()
-    image_xobjects_count = sum(
-        1 for img in image_streams if not (img.get("obj_key") and img.get("obj_key") in content_obj_keys)
-    )
+    image_xobjects_count = 0
+    for sm in stream_meta:
+        is_real_img = False
+        sm_dict = sm.get("dict") if sm else ""
+        if sm_dict:
+            d = parse_pdf_dict_entries(sm_dict)
+            sub_name = _resolve_dict_name_value(d.get("Subtype"), obj_map)
+            if sub_name == "/Image" and not (sm.get("obj_key") and sm.get("obj_key") in content_obj_keys):
+                is_real_img = True
+        if is_real_img:
+            image_xobjects_count += 1
+        elif sm and sm.get("uninspected"):
+            uninspected_non_image_streams += 1
     image_only_unverified_without_ocr = (
         (not is_encrypted)
         and (uninspected_non_image_streams == 0)
