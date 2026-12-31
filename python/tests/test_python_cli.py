@@ -603,6 +603,128 @@ class TestSophonPdfAuditPython(unittest.TestCase):
             self.assertEqual(ooxml_sanitize.main(["--help", "doc.docx"]), 2)
         self.assertIn("cannot be combined", help_err.getvalue())
 
+    def test_p1_paint_order_dark_banner_evasions_and_non_ocr_image_only_parity(self):
+        import importlib.util as _ilu
+        import tempfile
+        import zlib
+        from sophon_pdf_audit import cli as _cli
+
+        spec = _ilu.spec_from_file_location(
+            "open_webui_tool_p1",
+            str(pathlib.Path(__file__).resolve().parents[2] / "examples" / "integrations" / "open-webui-pdf-redaction-audit-tool.py"),
+        )
+        ow = _ilu.module_from_spec(spec)
+        spec.loader.exec_module(ow)
+
+        def wrap_stream(body: str, extra: str = "") -> bytes:
+            b = body.encode("latin-1")
+            return (
+                b"%PDF-1.4\n1 0 obj << /Length "
+                + str(len(b)).encode("ascii")
+                + b" >>\nstream\n"
+                + b
+                + b"\nendstream\nendobj\n"
+                + extra.encode("latin-1")
+                + b"%%EOF\n"
+            )
+
+        benign = [
+            ("charcoal-banner-white-rgb", "0.05 0.05 0.05 rg 50 700 512 44 re f\n1 1 1 rg BT /F1 16 Tf 64 716 Td (QUARTERLY PUBLIC SUMMARY) Tj ET"),
+            ("black-table-white-rgb", "0 0 0 rg 50 680 512 24 re f\n1 1 1 rg BT /F1 11 Tf 64 688 Td (Region Q1 Revenue Status) Tj ET"),
+            ("gray-black-banner-light-gray", "0 g 50 700 400 32 re f\n0.9 g BT /F1 14 Tf 64 712 Td (Executive Header) Tj ET"),
+            ("cmyk-black-banner-white-cmyk", "0 0 0 1 k 50 700 400 32 re f\n0 0 0 0 k BT /F1 14 Tf 64 712 Td (CMYK White Header) Tj ET"),
+            ("explicit-rgb-cs-scn", "0 0 0 rg 50 700 400 32 re f\n/DeviceRGB cs 1 1 1 scn BT /F1 14 Tf 64 712 Td (SCN White Header) Tj ET"),
+            ("tm-scaled-font-size", "0 0 0 rg 50 700 400 32 re f\n1 1 1 rg BT /F1 1 Tf 12 0 0 12 64 712 Tm (Tm Scaled Header) Tj ET"),
+            ("saved-gs-banner-white", "0 0 0 rg 50 700 400 32 re f\nq 1 1 1 rg BT /F1 14 Tf 64 712 Td (Scoped White Header) Tj ET Q"),
+        ]
+        for label, body in benign:
+            pdf = wrap_stream(body)
+            for eng, fn in (("core", audit_pdf_bytes_stdlib), ("open-webui", ow.audit_pdf_bytes_stdlib)):
+                rep = fn(pdf)
+                self.assertFalse(rep["signals"]["possible_overlay_redaction_risk"], f"{eng} FP on {label}")
+                self.assertEqual(rep["risk_level"], "clean", f"{eng} risk on {label}")
+
+        evasions = [
+            ("white-text-before-black-box", "1 1 1 rg BT /F1 14 Tf 64 712 Td (SECRET-BEFORE-BOX) Tj ET\n0 0 0 rg 50 700 400 32 re f", ""),
+            ("sandwich-second-black-box", "0 0 0 rg 50 700 400 32 re f\n1 1 1 rg BT /F1 14 Tf 64 712 Td (SECRET-SANDWICH) Tj ET\n0 0 0 rg 55 704 220 20 re f", ""),
+            ("dark-on-dark-after-rect", "0 0 0 rg 50 700 400 32 re f\n0.1 0.1 0.1 rg BT /F1 14 Tf 64 712 Td (SECRET-DARK-ON-DARK) Tj ET", ""),
+            ("invisible-3tr-white-after-rect", "0 0 0 rg 50 700 400 32 re f\n1 1 1 rg 3 Tr BT /F1 14 Tf 64 712 Td (SECRET-3TR) Tj ET", ""),
+            ("stroked-1tr-white-after-rect", "0 0 0 rg 50 700 400 32 re f\n1 1 1 rg 1 Tr BT /F1 14 Tf 64 712 Td (SECRET-1TR) Tj ET", ""),
+            ("micro-font-white-after-rect", "0 0 0 rg 50 700 400 32 re f\n1 1 1 rg BT /F1 0.5 Tf 64 712 Td (SECRET-MICRO) Tj ET", ""),
+            ("y-collapsed-tm-white-after-rect", "0 0 0 rg 50 700 400 32 re f\n1 1 1 rg BT /F1 12 Tf 1 0 0 0.001 64 712 Tm (SECRET-COLLAPSED) Tj ET", ""),
+            ("mid-bt-color-switch-no-coalesce", "0 0 0 rg 50 700 400 32 re f\nBT /F1 12 Tf 64 712 Td 1 1 1 rg (Public ) Tj 0 0 0 rg (SECRET-HIDDEN) Tj ET", ""),
+            ("separation-cs-1-scn-failsafe", "0 0 0 rg 50 700 400 32 re f\n/Separation cs 1 scn BT /F1 12 Tf 64 712 Td (SECRET-SEP-INK) Tj ET", ""),
+            (
+                "annot-over-white-text",
+                "1 1 1 rg BT /F1 14 Tf 64 712 Td (SECRET-UNDER-ANNOT) Tj ET",
+                "2 0 obj << /Type /Annot /Subtype /Square /Rect [50 700 300 732] /IC [0 0 0] >> endobj\n",
+            ),
+            (
+                "cross-stream-black-overlay",
+                "1 1 1 rg BT /F1 14 Tf 64 712 Td (SECRET-CROSS-STREAM) Tj ET",
+                "2 0 obj << /Length 30 >>\nstream\n0 0 0 rg 50 700 300 32 re f\nendstream\nendobj\n",
+            ),
+        ]
+        for label, body, extra in evasions:
+            pdf = wrap_stream(body, extra)
+            for eng, fn in (("core", audit_pdf_bytes_stdlib), ("open-webui", ow.audit_pdf_bytes_stdlib)):
+                rep = fn(pdf)
+                self.assertTrue(rep["signals"]["possible_overlay_redaction_risk"], f"{eng} missed {label}")
+                self.assertEqual(rep["risk_level"], "high", f"{eng} risk on {label}")
+
+        img_only_pdf = (
+            b"%PDF-1.4\n1 0 obj << /Length 30 >>\nstream\nq 200 0 0 200 72 500 cm /Im1 Do Q\nendstream\nendobj\n"
+            b"2 0 obj << /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length 12 >>\n"
+            b"stream\n\xf0\xf0\xf0\x14\x14\x14\x14\x14\x14\xf0\xf0\xf0\nendstream\nendobj\n%%EOF\n"
+        )
+        z_img = zlib.compress(bytes([240, 240, 240, 20, 20, 20]))
+        flate_img_pdf = (
+            b"%PDF-1.4\n1 0 obj << /Length 28 >>\nstream\nq 100 0 0 100 0 0 cm /Im1 Do Q\nendstream\nendobj\n"
+            + f"2 0 obj << /Type /XObject /Sub#74ype /Im#61ge /Width 2 /Height 1 /Filter /FlateDecode /Length {len(z_img)} >>\nstream\n".encode("ascii")
+            + z_img
+            + b"\nendstream\nendobj\n%%EOF\n"
+        )
+        img_with_text_pdf = (
+            b"%PDF-1.4\n1 0 obj << /Length 48 >>\nstream\nBT /F1 12 Tf 72 720 Td (Visible Document Text) Tj ET\nendstream\nendobj\n"
+            b"2 0 obj << /Type /XObject /Subtype /Image /Width 2 /Height 2 /Length 4 >>\nstream\n\x00\x00\x00\x00\nendstream\nendobj\n%%EOF\n"
+        )
+        a85_img_pdf = (
+            b"%PDF-1.4\n1 0 obj << /Filter /ASCII85Decode /Length 4 >>\nstream\n!!!!\nendstream\nendobj\n"
+            b"2 0 obj << /Type /XObject /Subtype /Image /Width 2 /Height 2 /Length 4 >>\nstream\n\x00\x00\x00\x00\nendstream\nendobj\n%%EOF\n"
+        )
+
+        for eng, fn in (("core", audit_pdf_bytes_stdlib), ("open-webui", ow.audit_pdf_bytes_stdlib)):
+            r1 = fn(img_only_pdf)
+            self.assertEqual(r1["risk_level"], "low", eng)
+            self.assertTrue(r1["signals"]["image_only_unverified_without_ocr"], eng)
+            self.assertEqual(r1["signals"]["image_xobjects_count"], 1, eng)
+            self.assertEqual(r1["signals"]["extracted_text_spans_count"], 0, eng)
+
+            r2 = fn(flate_img_pdf)
+            self.assertEqual(r2["risk_level"], "low", eng)
+            self.assertTrue(r2["signals"]["image_only_unverified_without_ocr"], eng)
+
+            r3 = fn(img_with_text_pdf)
+            self.assertEqual(r3["risk_level"], "clean", eng)
+            self.assertFalse(r3["signals"]["image_only_unverified_without_ocr"], eng)
+
+            r4 = fn(a85_img_pdf)
+            self.assertEqual(r4["risk_level"], "low", eng)
+            self.assertFalse(r4["signals"]["image_only_unverified_without_ocr"], eng)
+
+        # Python CLI SARIF SOPHON-PDF-006 parity
+        with tempfile.TemporaryDirectory() as td:
+            p_pdf = pathlib.Path(td) / "scanned-image-only.pdf"
+            p_sarif = pathlib.Path(td) / "img-only.sarif"
+            p_pdf.write_bytes(img_only_pdf)
+            self.assertEqual(_cli.main(["--fail-on", "high", "--sarif", str(p_sarif), str(p_pdf)]), 0)
+            self.assertEqual(_cli.main(["--fail-on", "low", str(p_pdf)]), 1)
+            sarif = json.loads(p_sarif.read_text(encoding="utf-8"))
+            pdf006 = [x for x in sarif["runs"][0]["results"] if x["ruleId"] == "SOPHON-PDF-006"]
+            self.assertEqual(len(pdf006), 1)
+            self.assertEqual(pdf006[0]["level"], "note")
+            self.assertIn("Image-only PDF", pdf006[0]["message"]["text"])
+
 
 if __name__ == "__main__":
     unittest.main()

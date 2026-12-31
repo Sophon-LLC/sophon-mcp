@@ -201,10 +201,12 @@ function inspectPdfStreams(buf, latin1) {
   const orderedStreams = [];
   const streamEntries = [];
   const streamByObj = new Map();
+  const imageStreams = [];
   const filteredRanges = [];
   const allStreamRanges = [];
   let flateDecompressed = 0;
   let uninspectedStreams = 0;
+  let uninspectedNonImageStreams = 0;
   let totalInflatedBytes = 0;
   let malformedParenResyncs = 0;
 
@@ -253,6 +255,7 @@ function inspectPdfStreams(buf, latin1) {
       }
       if (depth > 0) {
         uninspectedStreams += 1;
+        uninspectedNonImageStreams += 1;
         if (malformedParenResyncs < 8) {
           malformedParenResyncs += 1;
           i = openPos + 1;
@@ -353,6 +356,10 @@ function inspectPdfStreams(buf, latin1) {
         if (endIdx === -1) {
           if (normDict === null || classifyStreamFilter(normDict).hasFilter) {
             uninspectedStreams += 1;
+            const isImgTrunc =
+              normDict !== null &&
+              /\/Subtype[ \t\r\n\f\0]{0,16}\/Image(?![A-Za-z0-9_])/.test(stripPdfDictLiteralsForKeys(normDict));
+            if (!isImgTrunc) uninspectedNonImageStreams += 1;
           }
           break;
         }
@@ -361,6 +368,7 @@ function inspectPdfStreams(buf, latin1) {
 
         if (normDict === null) {
           uninspectedStreams += 1;
+          uninspectedNonImageStreams += 1;
           if (endIdx > dataStart) {
             const rawStreamStr = latin1.slice(dataStart, endIdx);
             uncompressedParts.push(rawStreamStr);
@@ -379,6 +387,10 @@ function inspectPdfStreams(buf, latin1) {
         }
 
         const isBinaryAsset = isPdfBinaryAssetStreamDict(normDict);
+        const isImageStream = /\/Subtype[ \t\r\n\f\0]{0,16}\/Image(?![A-Za-z0-9_])/.test(stripPdfDictLiteralsForKeys(normDict));
+        if (isImageStream) {
+          imageStreams.push({ objKey: currentObjKey, dict: normDict });
+        }
         const filterInfo = classifyStreamFilter(normDict);
         if (!filterInfo.hasFilter) {
           if (endIdx > dataStart) {
@@ -401,6 +413,7 @@ function inspectPdfStreams(buf, latin1) {
 
         if (!filterInfo.isSingleFlate || flateDecompressed >= MAX_FLATE_STREAMS || totalInflatedBytes >= MAX_TOTAL_INFLATED) {
           uninspectedStreams += 1;
+          if (!isImageStream) uninspectedNonImageStreams += 1;
           continue;
         }
 
@@ -421,6 +434,7 @@ function inspectPdfStreams(buf, latin1) {
             inflated = zlib.inflateRawSync(rawSlice, { maxOutputLength: remainingBudget });
           } catch {
             uninspectedStreams += 1;
+            if (!isImageStream) uninspectedNonImageStreams += 1;
           }
         }
         if (inflated) {
@@ -494,10 +508,12 @@ function inspectPdfStreams(buf, latin1) {
     orderedStreams,
     streamEntries,
     streamByObj,
+    imageStreams,
     strippedLatin1,
     nonStreamLatin1,
     flateDecompressed,
     uninspectedStreams,
+    uninspectedNonImageStreams,
   };
 }
 
@@ -760,13 +776,23 @@ function getAllTrailingNums(opStack) {
  * lexical `BT`/`ET` text state with full 6-element `Tm`/`Tlm`/`Td`/`TD`/`TL`/`T*` projected through CTM,
  * and O(1)-memory unlimited-vertex path bounding boxes (`re`, `m`/`l`/`c`/`v`/`y`/`h`) in shared page space.
  */
-function extractContentSpansAndDarkRects(streamContent, state, fontTable = null) {
+const LIGHT_GRAY_CS = new Set(['/DeviceGray', '/CalGray', '/G']);
+const LIGHT_RGB_CS = new Set(['/DeviceRGB', '/CalRGB', '/RGB']);
+const LIGHT_CMYK_CS = new Set(['/DeviceCMYK', '/CMYK']);
+
+function extractContentSpansAndDarkRects(streamContent, state, fontTable = null, streamId = 0) {
   const spans = [];
   const rects = [];
   const n = streamContent.length;
   let i = 0;
   let dictDepth = 0;
   let darkFill = true; // ISO 32000-1 §8.4.1 Table 52 default non-stroking color is DeviceGray 0.0 (black)
+  let lightFill = false;
+  let fillCs = '/DeviceGray';
+  let textRenderMode = 0; // ISO 32000-1 §9.3.6 Table 106 default 0 (fill text)
+  let fontSize = 12;
+  let paintOrder = 0;
+  let segId = 0;
   let ctm = [1, 0, 0, 1, 0, 0];
   let activeFont = null;
   const gsStack = [];
@@ -785,7 +811,12 @@ function extractContentSpansAndDarkRects(streamContent, state, fontTable = null)
   };
 
   const resetStreamState = () => {
+    segId += 1;
     darkFill = true;
+    lightFill = false;
+    fillCs = '/DeviceGray';
+    textRenderMode = 0;
+    fontSize = 12;
     ctm = [1, 0, 0, 1, 0, 0];
     activeFont = null;
     gsStack.length = 0;
@@ -799,17 +830,31 @@ function extractContentSpansAndDarkRects(streamContent, state, fontTable = null)
     currentBbox = null;
   };
 
+  const computeEffectiveFontPt = () => {
+    const tmScale = Math.min(Math.hypot(tm[0], tm[1]), Math.hypot(tm[2], tm[3]));
+    const ctmScale = Math.min(Math.hypot(ctm[0], ctm[1]), Math.hypot(ctm[2], ctm[3]));
+    const eff = Math.abs(fontSize) * tmScale * ctmScale;
+    return Number.isFinite(eff) ? eff : 0;
+  };
+
   const hasUnicodeTagSurrogate = (s) => /[\udb40][\udc00-\udc7f]/.test(s);
 
   const emitTextSpan = (text) => {
     if (!text) return;
     const isTagSpan = hasUnicodeTagSurrogate(text);
+    const isVisibleLightText =
+      lightFill &&
+      (textRenderMode === 0 || textRenderMode === 2) &&
+      computeEffectiveFontPt() > 2.0;
+    const curStreamKey = `${streamId}:${segId}`;
     if (
       canCoalesce &&
       !isTagSpan &&
       spans.length > 0 &&
       text !== '<hex>' &&
       spans[spans.length - 1].text !== '<hex>' &&
+      spans[spans.length - 1].isVisibleLightText === isVisibleLightText &&
+      spans[spans.length - 1].streamId === curStreamKey &&
       !hasUnicodeTagSurrogate(spans[spans.length - 1].text)
     ) {
       const prev = spans[spans.length - 1];
@@ -825,7 +870,9 @@ function extractContentSpansAndDarkRects(streamContent, state, fontTable = null)
       return;
     }
     state.totalSpans += 1;
-    spans.push({ text, x: px, y: py });
+    const order = paintOrder;
+    paintOrder += 1;
+    spans.push({ text, x: px, y: py, streamId: curStreamKey, order, isVisibleLightText });
     canCoalesce = !isTagSpan && text !== '<hex>';
   };
 
@@ -1049,6 +1096,11 @@ function extractContentSpansAndDarkRects(streamContent, state, fontTable = null)
       }
       opStack.length = 0;
     } else if (tok === 'Tf') {
+      canCoalesce = false;
+      if (opStack.length >= 1 && opStack[opStack.length - 1].type === 'num') {
+        const fs = opStack[opStack.length - 1].val;
+        if (Number.isFinite(fs)) fontSize = fs;
+      }
       if (fontTable && opStack.length >= 2) {
         const fNameItem = opStack[opStack.length - 2];
         if (fNameItem && fNameItem.type === 'name') {
@@ -1057,10 +1109,17 @@ function extractContentSpansAndDarkRects(streamContent, state, fontTable = null)
         }
       }
       opStack.length = 0;
+    } else if (tok === 'Tr') {
+      canCoalesce = false;
+      const vals = getTrailingNums(opStack, 1);
+      if (vals && Number.isInteger(vals[0]) && vals[0] >= 0 && vals[0] <= 7) {
+        textRenderMode = vals[0];
+      }
+      opStack.length = 0;
     } else if (tok === 'q') {
       canCoalesce = false;
       if (gsStack.length < 64) {
-        gsStack.push({ darkFill, ctm: ctm.slice(), tl, activeFont });
+        gsStack.push({ darkFill, lightFill, fillCs, textRenderMode, fontSize, ctm: ctm.slice(), tl, activeFont });
       } else {
         state.hitCap = true;
       }
@@ -1070,6 +1129,10 @@ function extractContentSpansAndDarkRects(streamContent, state, fontTable = null)
       if (gsStack.length > 0) {
         const prev = gsStack.pop();
         darkFill = prev.darkFill;
+        lightFill = prev.lightFill;
+        fillCs = prev.fillCs;
+        textRenderMode = prev.textRenderMode;
+        fontSize = prev.fontSize;
         ctm = prev.ctm;
         tl = prev.tl;
         activeFont = prev.activeFont;
@@ -1081,49 +1144,75 @@ function extractContentSpansAndDarkRects(streamContent, state, fontTable = null)
       if (vals) ctm = concatCtm(vals, ctm);
       opStack.length = 0;
     } else if (tok === 'cs') {
+      canCoalesce = false;
       const top = opStack[opStack.length - 1];
       if (top && top.type === 'name') {
-        if (DARK_RESET_CS.has(top.val)) darkFill = true;
-        else if (top.val === '/Pattern') darkFill = false;
+        const csNorm = '/' + decodePdfNameToken(top.val.slice(1));
+        fillCs = csNorm;
+        if (DARK_RESET_CS.has(csNorm)) {
+          darkFill = true;
+          lightFill = false;
+        } else {
+          if (csNorm === '/Pattern') darkFill = false;
+          lightFill = false;
+        }
       }
       opStack.length = 0;
     } else if (tok === 'g') {
+      canCoalesce = false;
       const vals = getTrailingNums(opStack, 1);
-      if (vals) darkFill = vals[0] >= 0 && vals[0] <= 0.15;
+      if (vals) {
+        fillCs = '/DeviceGray';
+        darkFill = vals[0] >= 0 && vals[0] <= 0.15;
+        lightFill = vals[0] >= 0.65 && vals[0] <= 1.0;
+      }
       opStack.length = 0;
     } else if (tok === 'rg') {
+      canCoalesce = false;
       const vals = getTrailingNums(opStack, 3);
       if (vals) {
-        darkFill =
-          vals[0] >= 0 && vals[0] <= 0.15 &&
-          vals[1] >= 0 && vals[1] <= 0.15 &&
-          vals[2] >= 0 && vals[2] <= 0.15;
+        fillCs = '/DeviceRGB';
+        const [r, g, b] = vals;
+        darkFill = r >= 0 && r <= 0.15 && g >= 0 && g <= 0.15 && b >= 0 && b <= 0.15;
+        const inRange = r >= 0 && r <= 1 && g >= 0 && g <= 1 && b >= 0 && b <= 1;
+        lightFill = inRange && 0.2126 * r + 0.7152 * g + 0.0722 * b >= 0.55;
       }
       opStack.length = 0;
     } else if (tok === 'k') {
+      canCoalesce = false;
       const vals = getTrailingNums(opStack, 4);
       if (vals) {
-        darkFill = vals[3] >= 0.85 || (vals[0] >= 0.7 && vals[1] >= 0.7 && vals[2] >= 0.7);
+        fillCs = '/DeviceCMYK';
+        const [c, m, y, k] = vals;
+        darkFill = k >= 0.85 || (c >= 0.7 && m >= 0.7 && y >= 0.7);
+        const inRange = c >= 0 && c <= 1 && m >= 0 && m <= 1 && y >= 0 && y <= 1 && k >= 0 && k <= 1;
+        lightFill = inRange && k <= 0.2 && c <= 0.3 && m <= 0.3 && y <= 0.3;
       }
       opStack.length = 0;
     } else if (tok === 'sc' || tok === 'scn') {
+      canCoalesce = false;
       const top = opStack[opStack.length - 1];
       if (top && top.type === 'name') {
         darkFill = false;
+        lightFill = false;
       } else {
         const vals = getAllTrailingNums(opStack);
         if (vals.length === 1) {
           darkFill = vals[0] >= 0 && vals[0] <= 0.15;
+          lightFill = LIGHT_GRAY_CS.has(fillCs) && vals[0] >= 0.65 && vals[0] <= 1.0;
         } else if (vals.length === 3) {
-          darkFill =
-            vals[0] >= 0 && vals[0] <= 0.15 &&
-            vals[1] >= 0 && vals[1] <= 0.15 &&
-            vals[2] >= 0 && vals[2] <= 0.15;
+          const [r, g, b] = vals;
+          darkFill = r >= 0 && r <= 0.15 && g >= 0 && g <= 0.15 && b >= 0 && b <= 0.15;
+          const inRange = r >= 0 && r <= 1 && g >= 0 && g <= 1 && b >= 0 && b <= 1;
+          lightFill = LIGHT_RGB_CS.has(fillCs) && inRange && 0.2126 * r + 0.7152 * g + 0.0722 * b >= 0.55;
         } else if (vals.length >= 4) {
           const [c, m, y, k] = vals.slice(-4);
           darkFill = k >= 0.85 || (c >= 0.7 && m >= 0.7 && y >= 0.7);
+          const inRange = c >= 0 && c <= 1 && m >= 0 && m <= 1 && y >= 0 && y <= 1 && k >= 0 && k <= 1;
+          lightFill = LIGHT_CMYK_CS.has(fillCs) && inRange && k <= 0.2 && c <= 0.3 && m <= 0.3 && y <= 0.3;
         } else {
           darkFill = false;
+          lightFill = false;
         }
       }
       opStack.length = 0;
@@ -1206,6 +1295,7 @@ function extractContentSpansAndDarkRects(streamContent, state, fontTable = null)
     } else if (tok === 'f' || tok === 'F' || tok === 'f*' || tok === 'B' || tok === 'B*' || tok === 'b' || tok === 'b*') {
       canCoalesce = false;
       if (darkFill && pendingPaths.length > 0) {
+        const curStreamKey = `${streamId}:${segId}`;
         for (const box of pendingPaths) {
           if (box.count < 3 || box.x2 - box.x1 < 4 || box.y2 - box.y1 < 4) continue;
           if (box.pts && !box.hasCurve && !box.truncated && polygonMinThickness(box.pts) < 3.99) continue;
@@ -1214,7 +1304,9 @@ function extractContentSpansAndDarkRects(streamContent, state, fontTable = null)
             break;
           }
           state.totalRects += 1;
-          rects.push({ x1: box.x1, y1: box.y1, x2: box.x2, y2: box.y2 });
+          const order = paintOrder;
+          paintOrder += 1;
+          rects.push({ x1: box.x1, y1: box.y1, x2: box.x2, y2: box.y2, streamId: curStreamKey, order, isAnnot: false });
         }
       }
       pendingPaths = [];
@@ -1231,7 +1323,16 @@ function extractContentSpansAndDarkRects(streamContent, state, fontTable = null)
   const finalSpans = [];
   for (let si = 0; si < spans.length; si += 1) {
     const trimmed = spans[si].text.trim();
-    if (trimmed) finalSpans.push({ text: trimmed, x: spans[si].x, y: spans[si].y });
+    if (trimmed) {
+      finalSpans.push({
+        text: trimmed,
+        x: spans[si].x,
+        y: spans[si].y,
+        streamId: spans[si].streamId,
+        order: spans[si].order,
+        isVisibleLightText: spans[si].isVisibleLightText,
+      });
+    }
   }
   return { spans: finalSpans, rects };
 }
@@ -1471,9 +1572,16 @@ function extractDarkAnnotationRects(text, state) {
       break;
     }
     state.totalRects += 1;
-    rects.push({ x1, y1, x2, y2 });
+    rects.push({ x1, y1, x2, y2, streamId: 'annot', order: Infinity, isAnnot: true });
   }
   return rects;
+}
+
+function isBenignDarkBannerOverlap(sp, rc) {
+  if (!sp || !rc || rc.isAnnot) return false;
+  if (sp.streamId === undefined || rc.streamId === undefined || sp.streamId !== rc.streamId) return false;
+  if (typeof sp.order !== 'number' || typeof rc.order !== 'number') return false;
+  return Boolean(sp.isVisibleLightText) && rc.order < sp.order;
 }
 
 function hasAnySpanRectOverlap(spans, rects, state) {
@@ -1523,7 +1631,7 @@ function hasAnySpanRectOverlap(spans, rects, state) {
     if (arr) {
       for (const rc of arr) {
         checks += 1;
-        if (spanOverlapsRect(sp, rc)) return true;
+        if (spanOverlapsRect(sp, rc) && !isBenignDarkBannerOverlap(sp, rc)) return true;
         if (checks >= MAX_OVERLAP_CHECKS) {
           state.hitCap = true;
           return false;
@@ -1532,7 +1640,7 @@ function hasAnySpanRectOverlap(spans, rects, state) {
     }
     for (const rc of largeRects) {
       checks += 1;
-      if (spanOverlapsRect(sp, rc)) return true;
+      if (spanOverlapsRect(sp, rc) && !isBenignDarkBannerOverlap(sp, rc)) return true;
       if (checks >= MAX_OVERLAP_CHECKS) {
         state.hitCap = true;
         return false;
@@ -1636,9 +1744,18 @@ export function auditPdfBuffer(buf, opts = {}) {
   const eofCount = (latin1.match(/%%EOF/g) || []).length;
   const hasIncrementalUpdates = eofCount > 1;
 
-  const { decodedParts, streamEntries, nonStreamLatin1, flateDecompressed, uninspectedStreams: rawUninspected } = streams;
+  const {
+    decodedParts,
+    streamEntries,
+    imageStreams = [],
+    nonStreamLatin1,
+    flateDecompressed,
+    uninspectedStreams: rawUninspected,
+    uninspectedNonImageStreams: rawUninspectedNonImage = 0,
+  } = streams;
   const isEncrypted = /\/Encrypt\b/.test(latin1) || /\/Encrypt\b/.test(normalizePdfDictNames(nonStreamLatin1));
   let uninspectedStreams = rawUninspected;
+  let uninspectedNonImageStreams = rawUninspectedNonImage;
   const corpora = [latin1, ...decodedParts];
   const annotCorpora = [nonStreamLatin1, ...decodedParts];
   const scanState = { hitCap: false, totalSpans: 0, totalRects: 0 };
@@ -1709,8 +1826,11 @@ export function auditPdfBuffer(buf, opts = {}) {
     for (const rc of annotRects) allDarkRects.push(rc);
   }
 
+  let nextStreamId = 1;
   const scanOneStream = (content, fontTable) => {
-    const { spans, rects } = extractContentSpansAndDarkRects(content, scanState, fontTable);
+    const sid = nextStreamId;
+    nextStreamId += 1;
+    const { spans, rects } = extractContentSpansAndDarkRects(content, scanState, fontTable, sid);
     for (const sp of spans) allSpans.push(sp);
     if (hasCanary && spans.length > 0) {
       decodedStreamTexts.push(spans.map((s) => s.text).join(' '));
@@ -1736,7 +1856,13 @@ export function auditPdfBuffer(buf, opts = {}) {
   }
   if (scanState.hitCap || fontCtx.hitCap) {
     uninspectedStreams += 1;
+    uninspectedNonImageStreams += 1;
   }
+
+  const contentObjKeys = fontCtx && fontCtx.contentStreamObjKeys ? fontCtx.contentStreamObjKeys : new Set();
+  const imageXObjectsCount = imageStreams.filter((img) => !(img.objKey && contentObjKeys.has(img.objKey))).length;
+  const imageOnlyUnverifiedWithoutOcr =
+    !isEncrypted && uninspectedNonImageStreams === 0 && imageXObjectsCount > 0 && allSpans.length === 0;
 
   // Extract unflattened annotation /Contents (...) (with escaped parens) and hex <FEFF...>/<FFFE...> strings
   const annotContents = extractKeyStringValues(corpora, 'Contents', 200);
@@ -1781,6 +1907,11 @@ export function auditPdfBuffer(buf, opts = {}) {
   if (uninspectedStreams > 0) {
     findings.push(`INFO: ${uninspectedStreams} stream(s) used non-FlateDecode filters, failed inflation, or exceeded static decode caps — inspect with qpdf/pdftotext for full coverage.`);
   }
+  if (imageOnlyUnverifiedWithoutOcr) {
+    findings.push(
+      `INFO: Image-only PDF detected (${imageXObjectsCount} /Subtype /Image stream(s), 0 extractable text spans) — static non-OCR inspection cannot verify rasterized content; run OCR or visual inspection before sharing.`
+    );
+  }
   if (hasCropBox && hasMediaBox) {
     findings.push('INFO: Both /MediaBox and /CropBox present — verify sensitive text outside /CropBox margins was purged.');
   }
@@ -1797,12 +1928,12 @@ export function auditPdfBuffer(buf, opts = {}) {
     annotationContentsCount > 0
   ) {
     riskLevel = 'medium';
-  } else if (hasOptionalContent || uninspectedStreams > 0 || (hasCropBox && hasMediaBox)) {
+  } else if (hasOptionalContent || uninspectedStreams > 0 || (hasCropBox && hasMediaBox) || imageOnlyUnverifiedWithoutOcr) {
     riskLevel = 'low';
   }
 
   const scopeNote =
-    'Static audit inspects raw PDF bytes and single-stage /FlateDecode streams (including PDF 1.5+ compressed /ObjStm objects and ISO 32000-1 /ToUnicode CMap + standard /Encoding font decoding) via built-in node:zlib, checking geometric overlap between literal, hex, or CMap-decoded text spans (global cap 25,000) and dark rectangles/annotations (grayscale, RGB, CMYK; ignoring <4pt rules; global cap 10,000; 2D spatial index with bounded comparison budget). Exceeding static caps, encrypted streams, non-FlateDecode/multi-filter streams, and rasterized image text are flagged as uninspected rather than silently passed clean.';
+    'Static audit inspects raw PDF bytes and single-stage /FlateDecode streams (including PDF 1.5+ compressed /ObjStm objects and ISO 32000-1 /ToUnicode CMap + standard /Encoding font decoding) via built-in node:zlib, checking paint-order-aware geometric overlap between literal, hex, or CMap-decoded text spans (global cap 25,000) and dark rectangles/annotations (grayscale, RGB, CMYK; ignoring <4pt rules and visible light text painted after an earlier dark banner in the same stream; global cap 10,000; 2D spatial index with bounded comparison budget). Exceeding static caps, encrypted streams, non-FlateDecode/multi-filter streams, and image-only PDFs with zero extractable text spans are flagged rather than silently passed clean.';
 
   const report = {
     valid_pdf_header: true,
@@ -1817,6 +1948,9 @@ export function auditPdfBuffer(buf, opts = {}) {
       flate_streams_decompressed: flateDecompressed,
       uninspected_streams: uninspectedStreams,
       cmap_fonts_decoded: fontCtx.cmapFontsCount,
+      image_xobjects_count: imageXObjectsCount,
+      extracted_text_spans_count: allSpans.length,
+      image_only_unverified_without_ocr: imageOnlyUnverifiedWithoutOcr,
       info_metadata: infoMetadata,
       has_xmp_metadata: hasXmpMetadata,
       has_acroform: hasAcroForm,

@@ -385,3 +385,155 @@ test('v1.0.8 adversarial hardening: stream trailing space, stateful dark fill, h
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('P1 pdf-audit paint-order dark-banner FP elimination, adversarial evasion defenses, and non-OCR image-only signal + SARIF parity', async () => {
+  const { auditPdfBuffer } = await import('../src/pdf-audit.mjs');
+  const dir = makeTempDir();
+  const env = cleanEnv();
+  const wrapStream = (streamBody, extraObjs = '') =>
+    Buffer.from(
+      `%PDF-1.4\n1 0 obj << /Length ${Buffer.byteLength(streamBody, 'latin1')} >>\nstream\n${streamBody}\nendstream\nendobj\n${extraObjs}%%EOF\n`,
+      'latin1',
+    );
+  try {
+    // 1. Benign dark-banner controls (dark rect painted BEFORE visible light text -> CLEAN)
+    const benignControls = [
+      ['charcoal-banner-white-rgb', '0.05 0.05 0.05 rg 50 700 512 44 re f\n1 1 1 rg BT /F1 16 Tf 64 716 Td (QUARTERLY PUBLIC SUMMARY) Tj ET'],
+      ['black-table-white-rgb', '0 0 0 rg 50 680 512 24 re f\n1 1 1 rg BT /F1 11 Tf 64 688 Td (Region Q1 Revenue Status) Tj ET'],
+      ['gray-black-banner-light-gray', '0 g 50 700 400 32 re f\n0.9 g BT /F1 14 Tf 64 712 Td (Executive Header) Tj ET'],
+      ['cmyk-black-banner-white-cmyk', '0 0 0 1 k 50 700 400 32 re f\n0 0 0 0 k BT /F1 14 Tf 64 712 Td (CMYK White Header) Tj ET'],
+      ['explicit-rgb-cs-scn', '0 0 0 rg 50 700 400 32 re f\n/DeviceRGB cs 1 1 1 scn BT /F1 14 Tf 64 712 Td (SCN White Header) Tj ET'],
+      ['tm-scaled-font-size', '0 0 0 rg 50 700 400 32 re f\n1 1 1 rg BT /F1 1 Tf 12 0 0 12 64 712 Tm (Tm Scaled Header) Tj ET'],
+      ['saved-gs-banner-white', '0 0 0 rg 50 700 400 32 re f\nq 1 1 1 rg BT /F1 14 Tf 64 712 Td (Scoped White Header) Tj ET Q'],
+    ];
+    for (const [label, body] of benignControls) {
+      const rep = auditPdfBuffer(wrapStream(body));
+      assert.equal(rep.signals.possible_overlay_redaction_risk, false, `Benign control ${label} must not flag overlay`);
+      assert.equal(rep.risk_level, 'clean', `Benign control ${label} must be clean, got ${rep.risk_level}`);
+    }
+
+    // 2. Adversarial evasions (MUST STILL FLAG HIGH)
+    const evasionCases = [
+      ['white-text-before-black-box', '1 1 1 rg BT /F1 14 Tf 64 712 Td (SECRET-BEFORE-BOX) Tj ET\n0 0 0 rg 50 700 400 32 re f', ''],
+      ['sandwich-second-black-box', '0 0 0 rg 50 700 400 32 re f\n1 1 1 rg BT /F1 14 Tf 64 712 Td (SECRET-SANDWICH) Tj ET\n0 0 0 rg 55 704 220 20 re f', ''],
+      ['dark-on-dark-after-rect', '0 0 0 rg 50 700 400 32 re f\n0.1 0.1 0.1 rg BT /F1 14 Tf 64 712 Td (SECRET-DARK-ON-DARK) Tj ET', ''],
+      ['invisible-3tr-white-after-rect', '0 0 0 rg 50 700 400 32 re f\n1 1 1 rg 3 Tr BT /F1 14 Tf 64 712 Td (SECRET-3TR) Tj ET', ''],
+      ['stroked-1tr-white-after-rect', '0 0 0 rg 50 700 400 32 re f\n1 1 1 rg 1 Tr BT /F1 14 Tf 64 712 Td (SECRET-1TR) Tj ET', ''],
+      ['micro-font-white-after-rect', '0 0 0 rg 50 700 400 32 re f\n1 1 1 rg BT /F1 0.5 Tf 64 712 Td (SECRET-MICRO) Tj ET', ''],
+      ['y-collapsed-tm-white-after-rect', '0 0 0 rg 50 700 400 32 re f\n1 1 1 rg BT /F1 12 Tf 1 0 0 0.001 64 712 Tm (SECRET-COLLAPSED) Tj ET', ''],
+      ['mid-bt-color-switch-no-coalesce', '0 0 0 rg 50 700 400 32 re f\nBT /F1 12 Tf 64 712 Td 1 1 1 rg (Public ) Tj 0 0 0 rg (SECRET-HIDDEN) Tj ET', ''],
+      ['separation-cs-1-scn-failsafe', '0 0 0 rg 50 700 400 32 re f\n/Separation cs 1 scn BT /F1 12 Tf 64 712 Td (SECRET-SEP-INK) Tj ET', ''],
+      [
+        'annot-over-white-text',
+        '1 1 1 rg BT /F1 14 Tf 64 712 Td (SECRET-UNDER-ANNOT) Tj ET',
+        '2 0 obj << /Type /Annot /Subtype /Square /Rect [50 700 300 732] /IC [0 0 0] >> endobj\n',
+      ],
+      [
+        'cross-stream-black-overlay',
+        '1 1 1 rg BT /F1 14 Tf 64 712 Td (SECRET-CROSS-STREAM) Tj ET',
+        '2 0 obj << /Length 30 >>\nstream\n0 0 0 rg 50 700 300 32 re f\nendstream\nendobj\n',
+      ],
+    ];
+    for (const [label, body, extra] of evasionCases) {
+      const rep = auditPdfBuffer(wrapStream(body, extra));
+      assert.equal(rep.signals.possible_overlay_redaction_risk, true, `Adversarial case ${label} must flag overlay risk`);
+      assert.equal(rep.risk_level, 'high', `Adversarial case ${label} must be HIGH`);
+    }
+
+    // 3. Non-OCR image-only PDF detection & SARIF SOPHON-PDF-006
+    const imgOnlyPdf = Buffer.from(
+      '%PDF-1.4\n' +
+        '1 0 obj << /Length 30 >>\nstream\nq 200 0 0 200 72 500 cm /Im1 Do Q\nendstream\nendobj\n' +
+        '2 0 obj << /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length 12 >>\nstream\n\xf0\xf0\xf0\x14\x14\x14\x14\x14\x14\xf0\xf0\xf0\nendstream\nendobj\n' +
+        '%%EOF\n',
+      'latin1',
+    );
+    const imgRep = auditPdfBuffer(imgOnlyPdf);
+    assert.equal(imgRep.risk_level, 'low');
+    assert.equal(imgRep.signals.image_xobjects_count, 1);
+    assert.equal(imgRep.signals.extracted_text_spans_count, 0);
+    assert.equal(imgRep.signals.image_only_unverified_without_ocr, true);
+    assert.ok(imgRep.findings.some((f) => /Image-only PDF detected/i.test(f)));
+
+    // Flate-compressed image-only PDF (e.g. gs pdfimage24) + hex-obfuscated /Sub#74ype /Im#61ge
+    const zImg = zlib.deflateSync(Buffer.from([240, 240, 240, 20, 20, 20]));
+    const flateImgPdf = Buffer.concat([
+      Buffer.from('%PDF-1.4\n1 0 obj << /Length 28 >>\nstream\nq 100 0 0 100 0 0 cm /Im1 Do Q\nendstream\nendobj\n', 'latin1'),
+      Buffer.from(`2 0 obj << /Type /XObject /Sub#74ype /Im#61ge /Width 2 /Height 1 /Filter /FlateDecode /Length ${zImg.length} >>\nstream\n`, 'latin1'),
+      zImg,
+      Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+    const flateImgRep = auditPdfBuffer(flateImgPdf);
+    assert.equal(flateImgRep.risk_level, 'low');
+    assert.equal(flateImgRep.signals.image_only_unverified_without_ocr, true);
+
+    // JPEG /DCTDecode image-only PDF
+    const dctImgPdf = Buffer.from(
+      '%PDF-1.4\n1 0 obj << /Length 28 >>\nstream\nq 100 0 0 100 0 0 cm /Im1 Do Q\nendstream\nendobj\n' +
+        '2 0 obj << /Type /XObject /Subtype /Image /Width 2 /Height 2 /Filter /DCTDecode /Length 4 >>\nstream\n\xff\xd8\xff\xd9\nendstream\nendobj\n%%EOF\n',
+      'latin1',
+    );
+    const dctRep = auditPdfBuffer(dctImgPdf);
+    assert.equal(dctRep.risk_level, 'low');
+    assert.equal(dctRep.signals.uninspected_streams, 1);
+    assert.equal(dctRep.signals.image_only_unverified_without_ocr, true);
+
+    // Normal PDF with BOTH image logo and visible text -> NOT image-only -> CLEAN
+    const imgWithTextPdf = Buffer.from(
+      '%PDF-1.4\n1 0 obj << /Length 48 >>\nstream\nBT /F1 12 Tf 72 720 Td (Visible Document Text) Tj ET\nendstream\nendobj\n' +
+        '2 0 obj << /Type /XObject /Subtype /Image /Width 2 /Height 2 /Length 4 >>\nstream\n\x00\x00\x00\x00\nendstream\nendobj\n%%EOF\n',
+      'latin1',
+    );
+    const imgTextRep = auditPdfBuffer(imgWithTextPdf);
+    assert.equal(imgTextRep.risk_level, 'clean');
+    assert.equal(imgTextRep.signals.image_xobjects_count, 1);
+    assert.equal(imgTextRep.signals.extracted_text_spans_count, 1);
+    assert.equal(imgTextRep.signals.image_only_unverified_without_ocr, false);
+
+    // Streamless dummy /Subtype /Image + comment spoof -> NOT image-only
+    const dummyImgPdf = Buffer.from(
+      '%PDF-1.4\n% /Subtype /Image\n1 0 obj << /Type /XObject /Subtype /Image /Width 10 /Height 10 >> endobj\n%%EOF\n',
+      'latin1',
+    );
+    const dummyRep = auditPdfBuffer(dummyImgPdf);
+    assert.equal(dummyRep.signals.image_xobjects_count, 0);
+    assert.equal(dummyRep.signals.image_only_unverified_without_ocr, false);
+
+    // Encrypted PDF with image stream -> NOT classified as image-only (text stream could be encrypted)
+    const encImgPdf = Buffer.from(
+      '%PDF-1.4\n1 0 obj << /Encrypt 9 0 R >> endobj\n' +
+        '2 0 obj << /Type /XObject /Subtype /Image /Width 2 /Height 2 /Length 4 >>\nstream\n\x00\x00\x00\x00\nendstream\nendobj\n%%EOF\n',
+      'latin1',
+    );
+    const encImgRep = auditPdfBuffer(encImgPdf);
+    assert.equal(encImgRep.risk_level, 'medium');
+    assert.equal(encImgRep.signals.image_only_unverified_without_ocr, false);
+
+    // Image + uninspected non-image /ASCII85Decode stream -> NOT classified as image-only
+    const a85ImgPdf = Buffer.from(
+      '%PDF-1.4\n1 0 obj << /Filter /ASCII85Decode /Length 4 >>\nstream\n!!!!\nendstream\nendobj\n' +
+        '2 0 obj << /Type /XObject /Subtype /Image /Width 2 /Height 2 /Length 4 >>\nstream\n\x00\x00\x00\x00\nendstream\nendobj\n%%EOF\n',
+      'latin1',
+    );
+    const a85Rep = auditPdfBuffer(a85ImgPdf);
+    assert.equal(a85Rep.risk_level, 'low');
+    assert.equal(a85Rep.signals.uninspected_streams, 1);
+    assert.equal(a85Rep.signals.image_only_unverified_without_ocr, false);
+
+    // CLI exit codes & SARIF SOPHON-PDF-006 on image-only PDF
+    const imgFile = path.join(dir, 'scanned-image-only.pdf');
+    const sarifFile = path.join(dir, 'img-only.sarif');
+    fs.writeFileSync(imgFile, imgOnlyPdf);
+    const rHigh = spawnSync(process.execPath, [CLI, '--fail-on', 'high', '--sarif', sarifFile, imgFile], { encoding: 'utf8', env });
+    assert.equal(rHigh.status, 0, `Default --fail-on high must pass image-only low PDF: ${rHigh.stderr}`);
+    const rLow = spawnSync(process.execPath, [CLI, '--fail-on', 'low', imgFile], { encoding: 'utf8', env });
+    assert.equal(rLow.status, 1, '--fail-on low must fail image-only unverified PDF');
+    const sarif = JSON.parse(fs.readFileSync(sarifFile, 'utf8'));
+    const pdf006 = sarif.runs[0].results.filter((x) => x.ruleId === 'SOPHON-PDF-006');
+    assert.equal(pdf006.length, 1);
+    assert.equal(pdf006[0].level, 'note');
+    assert.match(pdf006[0].message.text, /Image-only PDF.*without OCR/i);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
