@@ -20,7 +20,7 @@ jobs:
         uses: Sophon-LLC/sophon-mcp@v1.14.5
         with:
           mode: 'pdf'
-          paths: 'docs/ public/'
+          paths: '.'
           fail-on: 'high'
           sarif-file: 'sophon-pdf-audit.sarif'
           # Fail closed when paths match zero PDFs so empty globs are never mistaken for a clean audit.

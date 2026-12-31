@@ -22,7 +22,7 @@ jobs:
         run: |
           node --test
           npm run build:ui -- --check
-      - name: Pin npm version for OIDC Trusted Publishing & Staged Publishing
+      - name: Pin npm >= 11.15.0 for OIDC Trusted Publishing (staged-ready)
         run: npm install -g npm@11.15.0
       - name: Dry-run pack check
         run: npm pack --dry-run
