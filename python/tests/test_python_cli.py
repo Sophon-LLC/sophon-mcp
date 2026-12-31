@@ -727,6 +727,41 @@ class TestSophonPdfAuditPython(unittest.TestCase):
             self.assertEqual(ww["signals"]["image_xobjects_count"], 1, eng)
             self.assertTrue(ww["signals"]["image_only_unverified_without_ocr"], eng)
 
+        shared_hdr_pdf = (
+            b"%PDF-1.7\n"
+            b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
+            b"2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >> endobj\n"
+            b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 220 80] /Contents [6 0 R 7 0 R] >> endobj\n"
+            b"4 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 220 80] /Contents [6 0 R 8 0 R] >> endobj\n"
+            b"6 0 obj << /Length 64 >>\nstream\n0 g 0 50 220 30 re f\n1 g BT /F1 12 Tf 20 60 Td (Summary) Tj ET\nendstream\nendobj\n"
+            b"7 0 obj << /Length 42 >>\nstream\n0 g BT /F1 12 Tf 20 20 Td (Page 1) Tj ET\nendstream\nendobj\n"
+            b"8 0 obj << /Length 42 >>\nstream\n0 g BT /F1 12 Tf 20 20 Td (Page 2) Tj ET\nendstream\nendobj\n%%EOF\n"
+        )
+
+        def build_extgs_pdf(gs_inv: str) -> bytes:
+            body = f"{gs_inv}\n0 g 0 0 220 80 re f\n1 g BT /F1 12 Tf 20 30 Td (Summary) Tj ET".encode("latin-1")
+            return (
+                b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
+                b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
+                b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 220 80] /Resources << /ExtGState << /A << /ca 1 >> /B << /ca 0.25 >> >> >> /Contents 4 0 R >> endobj\n"
+                + f"4 0 obj << /Length {len(body)} >>\nstream\n".encode("ascii")
+                + body
+                + b"\nendstream\nendobj\n%%EOF\n"
+            )
+
+        for eng, fn in (("core", audit_pdf_bytes_stdlib), ("open-webui", ow.audit_pdf_bytes_stdlib)):
+            sh = fn(shared_hdr_pdf)
+            self.assertFalse(sh["signals"]["possible_overlay_redaction_risk"], eng)
+            self.assertEqual(sh["risk_level"], "clean", eng)
+
+            ok_gs = fn(build_extgs_pdf("/A gs"))
+            self.assertFalse(ok_gs["signals"]["possible_overlay_redaction_risk"], eng)
+            self.assertEqual(ok_gs["risk_level"], "clean", eng)
+
+            bad_gs = fn(build_extgs_pdf("/B gs"))
+            self.assertTrue(bad_gs["signals"]["possible_overlay_redaction_risk"], eng)
+            self.assertEqual(bad_gs["risk_level"], "high", eng)
+
         img_only_pdf = (
             b"%PDF-1.4\n1 0 obj << /Length 30 >>\nstream\nq 200 0 0 200 72 500 cm /Im1 Do Q\nendstream\nendobj\n"
             b"2 0 obj << /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length 12 >>\n"

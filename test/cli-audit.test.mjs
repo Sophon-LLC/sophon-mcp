@@ -502,6 +502,39 @@ test('P1 pdf-audit paint-order dark-banner FP elimination, adversarial evasion d
     assert.equal(wideWsRep.signals.image_xobjects_count, 1);
     assert.equal(wideWsRep.signals.image_only_unverified_without_ocr, true);
 
+    // R3 P1-01 regression: 2-page PDF sharing a dark header stream across pages must NOT cross-page FP HIGH
+    const sharedHeaderTwoPagePdf = Buffer.from(
+      '%PDF-1.7\n' +
+        '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n' +
+        '2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >> endobj\n' +
+        '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 220 80] /Contents [6 0 R 7 0 R] >> endobj\n' +
+        '4 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 220 80] /Contents [6 0 R 8 0 R] >> endobj\n' +
+        '6 0 obj << /Length 64 >>\nstream\n0 g 0 50 220 30 re f\n1 g BT /F1 12 Tf 20 60 Td (Summary) Tj ET\nendstream\nendobj\n' +
+        '7 0 obj << /Length 42 >>\nstream\n0 g BT /F1 12 Tf 20 20 Td (Page 1) Tj ET\nendstream\nendobj\n' +
+        '8 0 obj << /Length 42 >>\nstream\n0 g BT /F1 12 Tf 20 20 Td (Page 2) Tj ET\nendstream\nendobj\n%%EOF\n',
+      'latin1',
+    );
+    const sharedHdrRep = auditPdfBuffer(sharedHeaderTwoPagePdf);
+    assert.equal(sharedHdrRep.signals.possible_overlay_redaction_risk, false, 'Shared header across 2 pages must not cross-page FP');
+    assert.equal(sharedHdrRep.risk_level, 'clean');
+
+    // R3 P1-02 regression: unused /ExtGState /B (/ca 0.25) must NOT taint opaque /A (/ca 1) gs, while calling /B gs MUST flag HIGH
+    const buildExtGsPdf = (gsInv) =>
+      Buffer.from(
+        '%PDF-1.7\n' +
+          '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n' +
+          '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n' +
+          '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 220 80] /Resources << /ExtGState << /A << /ca 1 >> /B << /ca 0.25 >> >> >> /Contents 4 0 R >> endobj\n' +
+          `4 0 obj << /Length ${69 + gsInv.length} >>\nstream\n${gsInv}\n0 g 0 0 220 80 re f\n1 g BT /F1 12 Tf 20 30 Td (Summary) Tj ET\nendstream\nendobj\n%%EOF\n`,
+        'latin1',
+      );
+    const unusedBadExtRep = auditPdfBuffer(buildExtGsPdf('/A gs'));
+    assert.equal(unusedBadExtRep.signals.possible_overlay_redaction_risk, false, 'Unused /B (/ca 0.25) must not taint opaque /A gs');
+    assert.equal(unusedBadExtRep.risk_level, 'clean');
+    const usedBadExtRep = auditPdfBuffer(buildExtGsPdf('/B gs'));
+    assert.equal(usedBadExtRep.signals.possible_overlay_redaction_risk, true, 'Invoking /B (/ca 0.25) gs must flag HIGH');
+    assert.equal(usedBadExtRep.risk_level, 'high');
+
     // 3. Non-OCR image-only PDF detection & SARIF SOPHON-PDF-006
     const imgOnlyPdf = Buffer.from(
       '%PDF-1.4\n' +

@@ -900,6 +900,82 @@ def _detect_unsafe_extgstate(corpora: list[str]) -> bool:
     return False
 
 
+def _parse_single_indirect_ref(val: Optional[str]) -> Optional[str]:
+    if not val:
+        return None
+    m = _RE_INDIRECT_REF_EXACT.match(str(val).strip())
+    return f"{m.group(1)} {m.group(2)}" if m else None
+
+
+def _is_extgstate_dict_safe(raw_val: Optional[str], obj_map: dict[str, str]) -> bool:
+    resolved = _resolve_pdf_indirect_value(raw_val, obj_map)
+    if not resolved or "<<" not in resolved:
+        return False
+    d = parse_pdf_dict_entries(resolved)
+    if "ca" in d:
+        ca_val = _resolve_pdf_indirect_value(d.get("ca"), obj_map)
+        if not ca_val or not NUM_TOKEN_RE.match(ca_val):
+            return False
+        fv = _safe_float(ca_val)
+        if fv is None or fv < 0.5:
+            return False
+    if "BM" in d:
+        bm_name = _resolve_dict_name_value(d.get("BM"), obj_map)
+        if bm_name not in ("/Normal", "/Compatible"):
+            return False
+    if "SMask" in d:
+        sm_name = _resolve_dict_name_value(d.get("SMask"), obj_map)
+        if sm_name != "/None":
+            return False
+    return True
+
+
+def _extract_extgstate_from_resources(res_val: Optional[str], obj_map: dict[str, str]) -> dict[str, bool]:
+    out: dict[str, bool] = {}
+    res_body = _resolve_pdf_indirect_value(res_val, obj_map)
+    if not res_body or "<<" not in res_body:
+        return out
+    res_dict = parse_pdf_dict_entries(res_body)
+    ext_val = res_dict.get("ExtGState")
+    if not ext_val:
+        return out
+    ext_body = _resolve_pdf_indirect_value(ext_val, obj_map)
+    if not ext_body or "<<" not in ext_body:
+        return out
+    ext_dict = parse_pdf_dict_entries(ext_body)
+    for k, v in ext_dict.items():
+        norm_name = "/" + decode_pdf_name_token(k)
+        out[norm_name] = _is_extgstate_dict_safe(v, obj_map)
+    return out
+
+
+def _resolve_page_extgstate_map(page_dict: dict[str, str], obj_map: dict[str, str]) -> dict[str, bool]:
+    merged: dict[str, bool] = {}
+    chain: list[dict[str, str]] = []
+    cur_dict: Optional[dict[str, str]] = page_dict
+    seen_parents: set[str] = set()
+    for _ in range(16):
+        if not cur_dict:
+            break
+        chain.append(cur_dict)
+        parent_val = cur_dict.get("Parent")
+        if not parent_val:
+            break
+        p_ref = _parse_single_indirect_ref(parent_val)
+        if not p_ref or p_ref in seen_parents:
+            break
+        seen_parents.add(p_ref)
+        p_body = obj_map.get(p_ref)
+        if not p_body or "<<" not in p_body:
+            break
+        cur_dict = parse_pdf_dict_entries(p_body)
+    for d in reversed(chain):
+        res_val = d.get("Resources")
+        if res_val:
+            merged.update(_extract_extgstate_from_resources(res_val, obj_map))
+    return merged
+
+
 def _extract_content_spans_and_dark_rects_with_meta(
     stream_content: str,
     state: dict,
@@ -907,10 +983,16 @@ def _extract_content_spans_and_dark_rects_with_meta(
     stream_id: int = 0,
     allow_banner_exemption: bool = True,
     pdf_has_unsafe_extgstate: bool = False,
-) -> tuple[list[tuple[str, float, float, str, int, bool]], list[tuple[float, float, float, float, str, int, bool]], str]:
+    ext_gstate_map: Optional[dict[str, bool]] = None,
+    page_id: Optional[str] = None,
+) -> tuple[
+    list[tuple[str, float, float, str, int, bool, Optional[str]]],
+    list[tuple[float, float, float, float, str, int, bool, Optional[str]]],
+    str,
+]:
     """Unified single-pass O(N) CTM-aware & paint-order-aware PDF content-stream scanner matching Node."""
-    spans: list[tuple[str, float, float, str, int, bool]] = []
-    rects: list[tuple[float, float, float, float, str, int, bool]] = []
+    spans: list[tuple[str, float, float, str, int, bool, Optional[str]]] = []
+    rects: list[tuple[float, float, float, float, str, int, bool, Optional[str]]] = []
     raw_parts: list[str] = []
     n = len(stream_content)
     i = 0
@@ -989,9 +1071,9 @@ def _extract_content_spans_and_dark_rects_with_meta(
             and spans[-1][3] == cur_stream_key
             and not _has_unicode_tag(spans[-1][0])
         ):
-            prev_t, prev_x, prev_y, prev_sk, prev_ord, prev_light = spans[-1]
+            prev_t, prev_x, prev_y, prev_sk, prev_ord, prev_light, prev_pid = spans[-1]
             if len(prev_t) + len(text) <= 16384:
-                spans[-1] = (prev_t + text, prev_x, prev_y, prev_sk, prev_ord, prev_light)
+                spans[-1] = (prev_t + text, prev_x, prev_y, prev_sk, prev_ord, prev_light, prev_pid)
                 return
         px, py = _apply_ctm(ctm, tm[4], tm[5])
         if not (math.isfinite(px) and math.isfinite(py)):
@@ -1002,7 +1084,7 @@ def _extract_content_spans_and_dark_rects_with_meta(
         state["total_spans"] += 1
         order = paint_order
         paint_order += 1
-        spans.append((text, px, py, cur_stream_key, order, is_vis_light))
+        spans.append((text, px, py, cur_stream_key, order, is_vis_light, page_id))
         can_coalesce = (not is_tag) and (text != "<hex>")
 
     while i < n:
@@ -1253,7 +1335,15 @@ def _extract_content_spans_and_dark_rects_with_meta(
                 text_horiz_scale = vals[0]
             op_stack.clear()
         elif tok == "gs":
-            if pdf_has_unsafe_extgstate:
+            if op_stack and op_stack[-1][0] == "name":
+                raw_gs = str(op_stack[-1][1])
+                gs_name = "/" + decode_pdf_name_token(raw_gs[1:])
+                if ext_gstate_map is not None and gs_name in ext_gstate_map:
+                    if not ext_gstate_map[gs_name]:
+                        fill_opacity_safe = False
+                elif pdf_has_unsafe_extgstate:
+                    fill_opacity_safe = False
+            elif pdf_has_unsafe_extgstate:
                 fill_opacity_safe = False
             op_stack.clear()
         elif tok == "q":
@@ -1411,7 +1501,7 @@ def _extract_content_spans_and_dark_rects_with_meta(
                     state["total_rects"] += 1
                     order = paint_order
                     paint_order += 1
-                    rects.append((box[1], box[2], box[3], box[4], cur_stream_key, order, False))
+                    rects.append((box[1], box[2], box[3], box[4], cur_stream_key, order, False, page_id))
             pending_paths.clear()
             current_bbox = None
             op_stack.clear()
@@ -1421,7 +1511,7 @@ def _extract_content_spans_and_dark_rects_with_meta(
             op_stack.clear()
         else:
             op_stack.clear()
-    final_spans = [(t.strip(), x, y, sk, ord_i, is_l) for (t, x, y, sk, ord_i, is_l) in spans if t.strip()]
+    final_spans = [(t.strip(), x, y, sk, ord_i, is_l, pid) for (t, x, y, sk, ord_i, is_l, pid) in spans if t.strip()]
     return final_spans, rects, "".join(raw_parts)
 
 
@@ -1430,7 +1520,7 @@ def _extract_content_spans_and_dark_rects(
 ) -> tuple[list[tuple[str, float, float]], list[tuple[float, float, float, float]]]:
     """Backward-compatible wrapper returning 3-tuple spans and 4-tuple dark rects."""
     meta_spans, meta_rects, _ = _extract_content_spans_and_dark_rects_with_meta(stream_content, state, font_table, 0)
-    return [(t, x, y) for (t, x, y, _, _, _) in meta_spans], [(x1, y1, x2, y2) for (x1, y1, x2, y2, _, _, _) in meta_rects]
+    return [(t, x, y) for (t, x, y, _, _, _, _) in meta_spans], [(x1, y1, x2, y2) for (x1, y1, x2, y2, _, _, _, _) in meta_rects]
 
 
 def _polygon_min_thickness(pts: list[tuple[float, float]]) -> float:
@@ -1729,14 +1819,18 @@ def _has_any_overlap(
         if arr:
             for rc in arr:
                 checks += 1
-                if _overlaps(sp, rc) and not _is_benign_dark_banner_overlap(sp, rc):
+                sp_pid = sp[6] if len(sp) >= 7 else None
+                rc_pid = rc[7] if len(rc) >= 8 else None
+                if not (sp_pid and rc_pid and sp_pid != rc_pid) and _overlaps(sp, rc) and not _is_benign_dark_banner_overlap(sp, rc):
                     return True
                 if checks >= MAX_OVERLAP_CHECKS:
                     state["hit_cap"] = True
                     return False
         for rc in large_rects:
             checks += 1
-            if _overlaps(sp, rc) and not _is_benign_dark_banner_overlap(sp, rc):
+            sp_pid = sp[6] if len(sp) >= 7 else None
+            rc_pid = rc[7] if len(rc) >= 8 else None
+            if not (sp_pid and rc_pid and sp_pid != rc_pid) and _overlaps(sp, rc) and not _is_benign_dark_banner_overlap(sp, rc):
                 return True
             if checks >= MAX_OVERLAP_CHECKS:
                 state["hit_cap"] = True
@@ -1859,8 +1953,8 @@ def audit_pdf_bytes_stdlib(
             if cleaned_val:
                 info_metadata[key] = cleaned_val
 
-    all_spans: list[tuple[str, float, float, str, int, bool]] = []
-    all_rects: list[tuple[float, float, float, float, str, int, bool]] = []
+    all_spans: list[tuple[str, float, float, str, int, bool, Optional[str]]] = []
+    all_rects: list[tuple[float, float, float, float, str, int, bool, Optional[str]]] = []
     decoded_stream_texts: list[str] = []
     overlay_risk = False
     global_fonts = font_ctx["global_fonts"]
@@ -1868,15 +1962,16 @@ def audit_pdf_bytes_stdlib(
 
     for ac in annot_corpora:
         for (x1, y1, x2, y2) in _extract_dark_annot_rects(ac, scan_state):
-            all_rects.append((x1, y1, x2, y2, "annot", 0, True))
+            all_rects.append((x1, y1, x2, y2, "annot", 0, True, None))
 
     obj_cap = {"hit_cap": False}
     obj_map = index_pdf_objects(non_stream_latin1, stream_entries, obj_cap)
     pdf_has_unsafe_extgstate = _detect_unsafe_extgstate(annot_corpora)
 
-    page_multi_stream_groups: list[list[str]] = []
+    page_content_groups: list[tuple[str, list[str], dict[str, bool]]] = []
     grouped_stream_obj_keys: set[str] = set()
     form_obj_keys: set[str] = set()
+    global_ext_gstate_map: dict[str, bool] = {}
     for obj_key, body in obj_map.items():
         if not body or "<<" not in body:
             continue
@@ -1885,24 +1980,48 @@ def audit_pdf_bytes_stdlib(
         subtype_name = _resolve_dict_name_value(d.get("Subtype"), obj_map)
         if subtype_name == "/Form":
             form_obj_keys.add(obj_key)
+        if "Resources" in d:
+            for gk, gv in _extract_extgstate_from_resources(d.get("Resources"), obj_map).items():
+                if gk not in global_ext_gstate_map:
+                    global_ext_gstate_map[gk] = gv
+                elif not gv:
+                    global_ext_gstate_map[gk] = False
+        elif "ExtGState" in d:
+            for gk, gv in _extract_extgstate_from_resources(body, obj_map).items():
+                if gk not in global_ext_gstate_map:
+                    global_ext_gstate_map[gk] = gv
+                elif not gv:
+                    global_ext_gstate_map[gk] = False
         if type_name == "/Page" or "Contents" in d:
             contents_val = d.get("Contents")
             if contents_val:
                 resolved_contents = _resolve_pdf_indirect_value(contents_val, obj_map) or contents_val
+                refs: list[str] = []
                 if resolved_contents.strip().startswith("["):
                     refs = _extract_indirect_refs_list(resolved_contents)
-                    if len(refs) >= 2:
-                        page_multi_stream_groups.append(refs)
-                        grouped_stream_obj_keys.update(refs)
+                else:
+                    sref = _parse_single_indirect_ref(contents_val)
+                    if sref:
+                        refs = [sref]
+                if refs:
+                    page_ext_gs = _resolve_page_extgstate_map(d, obj_map)
+                    page_content_groups.append((obj_key, refs, page_ext_gs))
+                    grouped_stream_obj_keys.update(refs)
 
     next_stream_id = 1
 
-    def _scan_one_stream(content: str, ft: dict[str, dict[str, Any]], allow_banner_exemption: bool = True) -> None:
+    def _scan_one_stream(
+        content: str,
+        ft: dict[str, dict[str, Any]],
+        allow_banner_exemption: bool = True,
+        ext_gstate_map: Optional[dict[str, bool]] = None,
+        page_id: Optional[str] = None,
+    ) -> None:
         nonlocal overlay_risk, next_stream_id
         sid = next_stream_id
         next_stream_id += 1
         spans, rects, raw_joined = _extract_content_spans_and_dark_rects_with_meta(
-            content, scan_state, ft, sid, allow_banner_exemption, pdf_has_unsafe_extgstate
+            content, scan_state, ft, sid, allow_banner_exemption, pdf_has_unsafe_extgstate, ext_gstate_map, page_id
         )
         all_spans.extend(spans)
         if has_canary and (spans or raw_joined):
@@ -1916,8 +2035,8 @@ def audit_pdf_bytes_stdlib(
             overlay_risk = _has_any_overlap(spans, rects, scan_state)
 
     if "BT" in non_stream_latin1 or "re" in non_stream_latin1:
-        _scan_one_stream(non_stream_latin1, global_fonts, True)
-    for refs in page_multi_stream_groups:
+        _scan_one_stream(non_stream_latin1, global_fonts, True, global_ext_gstate_map, None)
+    for page_id, refs, page_ext_gs in page_content_groups:
         parts: list[str] = []
         all_present = True
         group_fonts = global_fonts
@@ -1930,7 +2049,7 @@ def audit_pdf_bytes_stdlib(
                 group_fonts = stream_fonts_map[ref]
             parts.append(entry["content"])
         if parts:
-            _scan_one_stream("\n".join(parts), group_fonts, all_present)
+            _scan_one_stream("\n".join(parts), group_fonts, all_present, page_ext_gs, page_id)
     for entry in stream_entries:
         if not entry or not entry.get("content") or is_safe_to_skip_binary_stream(entry, font_ctx):
             continue
@@ -1939,7 +2058,7 @@ def audit_pdf_bytes_stdlib(
             continue
         ft = (stream_fonts_map.get(obj_k) if obj_k else None) or global_fonts
         is_form = bool(obj_k and obj_k in form_obj_keys)
-        _scan_one_stream(entry["content"], ft, not is_form)
+        _scan_one_stream(entry["content"], ft, not is_form, global_ext_gstate_map, None)
 
     if not overlay_risk and all_spans and all_rects:
         overlay_risk = _has_any_overlap(all_spans, all_rects, scan_state)

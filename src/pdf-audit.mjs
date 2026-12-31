@@ -874,12 +874,84 @@ function detectUnsafeExtGState(corpora) {
   return false;
 }
 
+function parseSingleIndirectRef(val) {
+  if (!val) return null;
+  const m = /^(\d+)\s+(\d+)\s+R$/.exec(String(val).trim());
+  return m ? `${m[1]} ${m[2]}` : null;
+}
+
+function isExtGStateDictSafe(rawVal, objMap) {
+  const resolved = resolvePdfIndirectValue(rawVal, objMap);
+  if (!resolved || !resolved.includes('<<')) return false;
+  const d = parsePdfDictEntries(resolved);
+  if (d.has('ca')) {
+    const caVal = resolvePdfIndirectValue(d.get('ca'), objMap);
+    if (!caVal || !NUM_TOKEN_RE.test(caVal)) return false;
+    const num = Number(caVal);
+    if (!Number.isFinite(num) || num < 0.5) return false;
+  }
+  if (d.has('BM')) {
+    const bmName = resolveDictNameValue(d.get('BM'), objMap);
+    if (bmName !== '/Normal' && bmName !== '/Compatible') return false;
+  }
+  if (d.has('SMask')) {
+    const smName = resolveDictNameValue(d.get('SMask'), objMap);
+    if (smName !== '/None') return false;
+  }
+  return true;
+}
+
+function extractExtGStateFromResources(resVal, objMap) {
+  const map = new Map();
+  const resBody = resolvePdfIndirectValue(resVal, objMap);
+  if (!resBody || !resBody.includes('<<')) return map;
+  const resDict = parsePdfDictEntries(resBody);
+  const extVal = resDict.get('ExtGState');
+  if (!extVal) return map;
+  const extBody = resolvePdfIndirectValue(extVal, objMap);
+  if (!extBody || !extBody.includes('<<')) return map;
+  const extDict = parsePdfDictEntries(extBody);
+  for (const [k, v] of extDict.entries()) {
+    const normName = '/' + decodePdfNameToken(k);
+    map.set(normName, isExtGStateDictSafe(v, objMap));
+  }
+  return map;
+}
+
+function resolvePageExtGStateMap(pageDict, objMap) {
+  const merged = new Map();
+  const chain = [];
+  let curDict = pageDict;
+  const seenParents = new Set();
+  for (let depth = 0; depth < 16 && curDict; depth += 1) {
+    chain.push(curDict);
+    const parentVal = curDict.get('Parent');
+    if (!parentVal) break;
+    const pRef = parseSingleIndirectRef(parentVal);
+    if (!pRef || seenParents.has(pRef)) break;
+    seenParents.add(pRef);
+    const pBody = objMap.get(pRef);
+    if (!pBody || !pBody.includes('<<')) break;
+    curDict = parsePdfDictEntries(pBody);
+  }
+  for (let k = chain.length - 1; k >= 0; k -= 1) {
+    const resVal = chain[k].get('Resources');
+    if (resVal) {
+      const m = extractExtGStateFromResources(resVal, objMap);
+      for (const [gk, gv] of m.entries()) merged.set(gk, gv);
+    }
+  }
+  return merged;
+}
+
 function extractContentSpansAndDarkRects(streamContent, state, fontTable = null, streamId = 0, scanOpts = null) {
   const spans = [];
   const rects = [];
   const rawParts = [];
   const allowBannerExemption = !scanOpts || scanOpts.allowBannerExemption !== false;
   const pdfHasUnsafeExtGState = Boolean(scanOpts && scanOpts.pdfHasUnsafeExtGState);
+  const extGStateMap = scanOpts && scanOpts.extGStateMap ? scanOpts.extGStateMap : null;
+  const pageId = scanOpts && scanOpts.pageId ? scanOpts.pageId : null;
   const n = streamContent.length;
   let i = 0;
   let dictDepth = 0;
@@ -992,7 +1064,7 @@ function extractContentSpansAndDarkRects(streamContent, state, fontTable = null,
     state.totalSpans += 1;
     const order = paintOrder;
     paintOrder += 1;
-    spans.push({ text, x: px, y: py, streamId: curStreamKey, order, isVisibleLightText });
+    spans.push({ text, x: px, y: py, streamId: curStreamKey, order, isVisibleLightText, pageId });
     canCoalesce = !isTagSpan && text !== '<hex>';
   };
 
@@ -1246,7 +1318,15 @@ function extractContentSpansAndDarkRects(streamContent, state, fontTable = null,
       }
       opStack.length = 0;
     } else if (tok === 'gs') {
-      if (pdfHasUnsafeExtGState) {
+      const top = opStack[opStack.length - 1];
+      if (top && top.type === 'name') {
+        const gsName = '/' + decodePdfNameToken(top.val.slice(1));
+        if (extGStateMap && extGStateMap.has(gsName)) {
+          if (!extGStateMap.get(gsName)) fillOpacitySafe = false;
+        } else if (pdfHasUnsafeExtGState) {
+          fillOpacitySafe = false;
+        }
+      } else if (pdfHasUnsafeExtGState) {
         fillOpacitySafe = false;
       }
       opStack.length = 0;
@@ -1448,7 +1528,7 @@ function extractContentSpansAndDarkRects(streamContent, state, fontTable = null,
           state.totalRects += 1;
           const order = paintOrder;
           paintOrder += 1;
-          rects.push({ x1: box.x1, y1: box.y1, x2: box.x2, y2: box.y2, streamId: curStreamKey, order, isAnnot: false });
+          rects.push({ x1: box.x1, y1: box.y1, x2: box.x2, y2: box.y2, streamId: curStreamKey, order, isAnnot: false, pageId });
         }
       }
       pendingPaths = [];
@@ -1473,6 +1553,7 @@ function extractContentSpansAndDarkRects(streamContent, state, fontTable = null,
         streamId: spans[si].streamId,
         order: spans[si].order,
         isVisibleLightText: spans[si].isVisibleLightText,
+        pageId: spans[si].pageId,
       });
     }
   }
@@ -1773,7 +1854,9 @@ function hasAnySpanRectOverlap(spans, rects, state) {
     if (arr) {
       for (const rc of arr) {
         checks += 1;
-        if (spanOverlapsRect(sp, rc) && !isBenignDarkBannerOverlap(sp, rc)) return true;
+        if (!(sp.pageId && rc.pageId && sp.pageId !== rc.pageId) && spanOverlapsRect(sp, rc) && !isBenignDarkBannerOverlap(sp, rc)) {
+          return true;
+        }
         if (checks >= MAX_OVERLAP_CHECKS) {
           state.hitCap = true;
           return false;
@@ -1782,7 +1865,9 @@ function hasAnySpanRectOverlap(spans, rects, state) {
     }
     for (const rc of largeRects) {
       checks += 1;
-      if (spanOverlapsRect(sp, rc) && !isBenignDarkBannerOverlap(sp, rc)) return true;
+      if (!(sp.pageId && rc.pageId && sp.pageId !== rc.pageId) && spanOverlapsRect(sp, rc) && !isBenignDarkBannerOverlap(sp, rc)) {
+        return true;
+      }
       if (checks >= MAX_OVERLAP_CHECKS) {
         state.hitCap = true;
         return false;
@@ -1973,9 +2058,10 @@ export function auditPdfBuffer(buf, opts = {}) {
   const objMap = indexPdfObjects(nonStreamLatin1, streamEntries, objCap);
   const pdfHasUnsafeExtGState = detectUnsafeExtGState(annotCorpora);
 
-  const pageMultiStreamGroups = [];
+  const pageContentGroups = [];
   const groupedStreamObjKeys = new Set();
   const formObjKeys = new Set();
+  const globalExtGStateMap = new Map();
   for (const [objKey, body] of objMap.entries()) {
     if (!body || !body.includes('<<')) continue;
     const d = parsePdfDictEntries(body);
@@ -1984,28 +2070,48 @@ export function auditPdfBuffer(buf, opts = {}) {
     if (subtypeName === '/Form') {
       formObjKeys.add(objKey);
     }
+    if (d.has('Resources')) {
+      const m = extractExtGStateFromResources(d.get('Resources'), objMap);
+      for (const [gk, gv] of m.entries()) {
+        if (!globalExtGStateMap.has(gk)) globalExtGStateMap.set(gk, gv);
+        else if (!gv) globalExtGStateMap.set(gk, false);
+      }
+    } else if (d.has('ExtGState')) {
+      const m = extractExtGStateFromResources(body, objMap);
+      for (const [gk, gv] of m.entries()) {
+        if (!globalExtGStateMap.has(gk)) globalExtGStateMap.set(gk, gv);
+        else if (!gv) globalExtGStateMap.set(gk, false);
+      }
+    }
     if (typeName === '/Page' || d.has('Contents')) {
       const contentsVal = d.get('Contents');
       if (contentsVal) {
         const resolvedContents = resolvePdfIndirectValue(contentsVal, objMap) || contentsVal;
+        let refs = [];
         if (resolvedContents.trim().startsWith('[')) {
-          const refs = extractIndirectRefsList(resolvedContents);
-          if (refs.length >= 2) {
-            pageMultiStreamGroups.push(refs);
-            for (const r of refs) groupedStreamObjKeys.add(r);
-          }
+          refs = extractIndirectRefsList(resolvedContents);
+        } else {
+          const singleRef = parseSingleIndirectRef(contentsVal);
+          if (singleRef) refs = [singleRef];
+        }
+        if (refs.length >= 1) {
+          const pageExtGs = resolvePageExtGStateMap(d, objMap);
+          pageContentGroups.push({ pageId: objKey, refs, extGStateMap: pageExtGs });
+          for (const r of refs) groupedStreamObjKeys.add(r);
         }
       }
     }
   }
 
   let nextStreamId = 1;
-  const scanOneStream = (content, fontTable, allowBannerExemption = true) => {
+  const scanOneStream = (content, fontTable, allowBannerExemption = true, extGStateMap = null, pageId = null) => {
     const sid = nextStreamId;
     nextStreamId += 1;
     const { spans, rects, rawJoinedText } = extractContentSpansAndDarkRects(content, scanState, fontTable, sid, {
       allowBannerExemption,
       pdfHasUnsafeExtGState,
+      extGStateMap,
+      pageId,
     });
     for (const sp of spans) allSpans.push(sp);
     if (hasCanary && (spans.length > 0 || rawJoinedText)) {
@@ -2022,10 +2128,10 @@ export function auditPdfBuffer(buf, opts = {}) {
   };
 
   if (nonStreamLatin1.includes('BT') || nonStreamLatin1.includes('re')) {
-    scanOneStream(nonStreamLatin1, fontCtx.globalFonts, true);
+    scanOneStream(nonStreamLatin1, fontCtx.globalFonts, true, globalExtGStateMap, null);
   }
-  for (let gi = 0; gi < pageMultiStreamGroups.length; gi += 1) {
-    const refs = pageMultiStreamGroups[gi];
+  for (let gi = 0; gi < pageContentGroups.length; gi += 1) {
+    const { pageId, refs, extGStateMap } = pageContentGroups[gi];
     const parts = [];
     let allPresent = true;
     let groupFonts = fontCtx.globalFonts;
@@ -2041,7 +2147,7 @@ export function auditPdfBuffer(buf, opts = {}) {
       parts.push(entry.content);
     }
     if (parts.length > 0) {
-      scanOneStream(parts.join('\n'), groupFonts, allPresent);
+      scanOneStream(parts.join('\n'), groupFonts, allPresent, extGStateMap, pageId);
     }
   }
   for (let ei = 0; ei < streamEntries.length; ei += 1) {
@@ -2050,7 +2156,7 @@ export function auditPdfBuffer(buf, opts = {}) {
     if (entry.objKey && groupedStreamObjKeys.has(entry.objKey)) continue;
     const ft = (entry.objKey && fontCtx.streamFontsByObjKey.get(entry.objKey)) || fontCtx.globalFonts;
     const isForm = Boolean(entry.objKey && formObjKeys.has(entry.objKey));
-    scanOneStream(entry.content, ft, !isForm);
+    scanOneStream(entry.content, ft, !isForm, globalExtGStateMap, null);
   }
   if (!possibleOverlayRedactionRisk && allSpans.length > 0 && allDarkRects.length > 0) {
     possibleOverlayRedactionRisk = hasAnySpanRectOverlap(allSpans, allDarkRects, scanState);
