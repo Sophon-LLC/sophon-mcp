@@ -1507,5 +1507,5 @@ test('Wave 93: /favicon.svg (200 SVG), /favicon.ico (301), and HTML icon + RSS l
   assert.match(htmlRes.headers.get('content-security-policy') || '', /img-src 'self' https:\/\/cueoffice\.ai data:/);
   const html = await htmlRes.text();
   assert.ok(html.includes('<link rel="icon" type="image/svg+xml" href="/favicon.svg" />'));
-  assert.ok(html.includes('href="https://cueoffice.ai/feed.xml"'));
+  assert.ok(html.includes('href="https://sophon-llc.github.io/feed.xml"'));
 });

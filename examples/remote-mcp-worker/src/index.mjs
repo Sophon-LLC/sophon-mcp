@@ -846,7 +846,7 @@ function renderStatusHtml(origin) {
 <meta name="description" content="Stateless, zero-persistence Streamable HTTP MCP server for Cue Office: 17 read-only OOXML, PDF, and invisible Unicode security tools plus an interactive SEP-1865 workbench." />
 <link rel="canonical" href="${escapeHtml(origin)}/" />
 <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-<link rel="alternate" type="application/rss+xml" title="Cue Office Updates &amp; Security Releases" href="https://cueoffice.ai/feed.xml" />
+<link rel="alternate" type="application/rss+xml" title="Sophon LLC Updates &amp; Security Releases" href="https://sophon-llc.github.io/feed.xml" />
 <meta property="og:type" content="website" />
 <meta property="og:site_name" content="Cue Office" />
 <meta property="og:url" content="${escapeHtml(origin)}/" />
