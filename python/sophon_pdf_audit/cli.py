@@ -167,12 +167,16 @@ def build_sarif_log(results: List[dict[str, Any]]) -> dict[str, Any]:
             sig.get("is_encrypted")
             or sig.get("is_invalid_or_unreadable")
             or (sig.get("uninspected_streams") or 0) > 0
+            or sig.get("image_only_unverified_without_ocr")
         ):
             invalid_reason = sig.get("invalid_reason")
             if invalid_reason:
                 reason = f"Could not statically inspect {uri}: {invalid_reason}"
             elif sig.get("is_encrypted"):
                 reason = f"Encrypted PDF limited static byte-level inspection of {uri}."
+            elif sig.get("image_only_unverified_without_ocr"):
+                img_cnt = int(sig.get("image_xobjects_count") or 1)
+                reason = f"Image-only PDF ({img_cnt} image stream(s), 0 extractable text spans) cannot be verified without OCR for {uri}."
             else:
                 reason = f"Non-FlateDecode streams or static audit safety caps limited inspection of {uri}."
             level = "error" if sig.get("is_invalid_or_unreadable") else ("warning" if sig.get("is_encrypted") else "note")

@@ -154,12 +154,19 @@ function buildSarifLog(results) {
       const extra = cnt > 0 ? ` (${cnt} non-empty annotation /Contents string(s))` : '';
       emit('SOPHON-PDF-005', lvl, `Unflattened annotations, AcroForm fields, or optional content layers present${extra} in ${uri}.`);
     }
-    if (sig.is_encrypted || sig.is_invalid_or_unreadable || (sig.uninspected_streams || 0) > 0) {
+    if (
+      sig.is_encrypted ||
+      sig.is_invalid_or_unreadable ||
+      (sig.uninspected_streams || 0) > 0 ||
+      sig.image_only_unverified_without_ocr
+    ) {
       const reason = sig.invalid_reason
         ? `Could not statically inspect ${uri}: ${sig.invalid_reason}`
         : sig.is_encrypted
           ? `Encrypted PDF limited static byte-level inspection of ${uri}.`
-          : `Non-FlateDecode streams or static audit safety caps limited inspection of ${uri}.`;
+          : sig.image_only_unverified_without_ocr
+            ? `Image-only PDF (${sig.image_xobjects_count || 1} image stream(s), 0 extractable text spans) cannot be verified without OCR for ${uri}.`
+            : `Non-FlateDecode streams or static audit safety caps limited inspection of ${uri}.`;
       const level = sig.is_invalid_or_unreadable ? 'error' : sig.is_encrypted ? 'warning' : 'note';
       emit('SOPHON-PDF-006', level, reason);
     }
